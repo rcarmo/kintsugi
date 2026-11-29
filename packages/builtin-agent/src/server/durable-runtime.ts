@@ -69,6 +69,8 @@ export async function openDurableAgentRuntime(
   await tokenOptimizer?.attach();
   await harnessOptions.mcp?.attach();
   const agents = new Map<string, Promise<Awaited<ReturnType<typeof controller>>>>();
+  // Host inputs may still be preparing outside the journal when Stop is saved.
+  const inputEpochs = new Map<string, number>();
   const observers = new Set<() => Promise<void>>();
   observers.add(await registerDurableTelemetry(harness, workspaceId));
   const commandDrains = new Set<() => Promise<void>>();
@@ -428,23 +430,38 @@ export async function openDurableAgentRuntime(
         return command(async () => Boolean(await known(requestId)));
       },
       submit(input: DurableInput) {
+        const epoch = inputEpochs.get(identity.agentId) ?? 0;
+        function assertInputAdmission() {
+          assertAdmission();
+          if ((inputEpochs.get(identity.agentId) ?? 0) !== epoch) throw new Error("Input was stopped before admission");
+        }
         return command(async () => {
+          assertInputAdmission();
           if (!input.requestId.trim()) throw new Error("A request ID is required for durable input");
+          const savedEpoch = (await harness.snapshot(WorkspaceStops, context))?.inputEpochs?.[String(conversation.id)] ?? 0;
           const existing = await known(input.requestId);
           // The original admission wins even if the skill or model has gone
           // away, or a retry arrives with different text/attachments/settings.
           if (existing) return (await harness.submission(existing.id, context))!;
           await load.validateModel((await conversation.agent(context)).model);
           await readyForExecution();
-          assertAdmission();
+          assertInputAdmission();
           // The task judge sees what the Agent will: the prompt, attachment notes and attached file types.
           if (!identity.readOnly) await tokenOptimizer?.preparePrompt(conversation.id, [input.text, ...input.attachmentNotes ?? []].join("\n\n"), (input.images ?? []).map(image => ({ extension: image.mimeType.split("/")[1] ?? "", mimeType: image.mimeType })));
-          assertAdmission();
+          assertInputAdmission();
           return submitDurableInput(conversation, workspaceId, harnessOptions.models, input, context, async (id, text) => {
             const expanded = await load.expand(id, text);
-            assertAdmission();
+            assertInputAdmission();
             return expanded;
-          }, assertAdmission,files=>storeDurableAttachments(directory,files));
+          }, assertInputAdmission,files=>storeDurableAttachments(directory,files), async draft => {
+            const id = await harness.commit(async tx => {
+              assertInputAdmission();
+              const stops = await tx.doc(WorkspaceStops);
+              if ((stops.inputEpochs?.[String(conversation.id)] ?? 0) !== savedEpoch) throw new Error("Input was stopped before admission");
+              return conversation.admit(tx, draft);
+            }, context);
+            return (await harness.submission(id, context))!;
+          });
         });
       },
       configure(change: SettingsChange) {
@@ -516,20 +533,25 @@ export async function openDurableAgentRuntime(
         await harness.abortTask(taskId, context);
         return true;
       },
-      /** Explicit Stop withdraws queued input and cancels owned work. */
-      stop() {
-        return command(async () => {
-          // Persist before probing Docker/providers. Recovery applies this exact
-          // scope before any progress; later genuine admissions remain allowed.
-          await harness.commit(tx => commitDurableStop(tx, conversation.id, !identity.parentId), context);
-          await markGatedDurableWork(harness);
-          try {
-            const stopped = new Set(Object.values((await harness.snapshot(WorkspaceStops, context))?.tasks ?? {}).flat());
-            if ((await harness.inspect(context)).tasks.some(({ record }) => stopped.has(record.id))) await readyForExecution();
-          } catch (cause) {
-            throw new Error("Stop saved. Workspace cleanup is pending until execution is available.", { cause });
-          }
-        });
+      /** Explicit Stop bypasses preparation, withdraws queued input and cancels owned work. */
+      async stop() {
+        assertAdmission();
+        if (identity.readOnly) throw new KintsugiCoreError("invalid_arguments", "This conversation is read-only. Start a new Agent to continue.");
+        const selected = conversation.id;
+        const scope = stopScope();
+        for (const record of catalogWatch!.value.agents) if (scope.has(record.durableId)) {
+          inputEpochs.set(record.agentId, (inputEpochs.get(record.agentId) ?? 0) + 1);
+        }
+        // Persist before probing Docker/providers. Recovery applies this exact
+        // scope before any progress; later genuine admissions remain allowed.
+        await harness.commit(tx => commitDurableStop(tx, selected, !identity.parentId), context);
+        await markGatedDurableWork(harness);
+        try {
+          const stopped = new Set(Object.values((await harness.snapshot(WorkspaceStops, context))?.tasks ?? {}).flat());
+          if ((await harness.inspect(context)).tasks.some(({ record }) => stopped.has(record.id))) await readyForExecution();
+        } catch (cause) {
+          throw new Error("Stop saved. Workspace cleanup is pending until execution is available.", { cause });
+        }
       },
       compact(instructions?: string) {
         return command(async () => {

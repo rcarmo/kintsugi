@@ -15,8 +15,8 @@ export const WorkspaceAdmission = defineDoc<{
 });
 
 /** Exact work at the Stop boundary, not a permanent conversation admission gate. */
-export const WorkspaceStops = defineDoc<{ tasks: Record<string, TaskId[]> }>({
-  kind: "kintsugi.stops", version: 1, scope: "session", initial: () => ({ tasks: {} }), checkpointWhen: () => false,
+export const WorkspaceStops = defineDoc<{ tasks: Record<string, TaskId[]>; inputEpochs?: Record<string, number> }>({
+  kind: "kintsugi.stops", version: 1, scope: "session", initial: () => ({ tasks: {}, inputEpochs: {} }), checkpointWhen: () => false,
 });
 
 /** A background dispatcher can admit native input after its own task was captured
@@ -61,7 +61,11 @@ export async function commitDurableStop(tx: Tx, conversationId: ConversationId, 
     if ((await tx.doc(LiveDoc, id)).run) await tx.appendEntry(durableStopEntry, id, { data: { at: Date.now() } });
     for (const item of inbox.items) tx.settleSubmission(item.id, { status: "unanswered", reason: "aborted" });
     inbox.items = [];
-    (await tx.doc(WorkspaceStops)).tasks[String(id)] = tasks;
+    const stops = await tx.doc(WorkspaceStops);
+    stops.tasks[String(id)] = tasks;
+    // Fence inputs preparing outside the journal, also for background/tool Stop.
+    stops.inputEpochs ??= {};
+    stops.inputEpochs[String(id)] = (stops.inputEpochs[String(id)] ?? 0) + 1;
   }
 }
 

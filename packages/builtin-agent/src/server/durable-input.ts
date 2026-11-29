@@ -2,7 +2,7 @@ import type { StagedAttachments } from "./durable-upload-store.ts";
 import type { Context } from "@earendil-works/chord/context";
 import type { ImageContent, Models, TextContent } from "@earendil-works/pi-ai";
 import { formatDimensionNote, resizeImage } from "@earendil-works/pi-coding-agent";
-import type { Conversation, InputSubmissionDraft, EntryRecord } from "@earendil-works/pi-durable";
+import type { Conversation, InputSubmissionDraft, EntryRecord, Submission } from "@earendil-works/pi-durable";
 import { expandWorkspaceSkillCommand } from "@kintsugi/agent/server/skills";
 import { listPromptTemplates } from "@kintsugi/agent/server/prompt-templates";
 import { assertNoTemplateAttachments } from "./durable-codemode-templates.ts";
@@ -29,6 +29,8 @@ export async function submitDurableInput(
   expand: typeof expandWorkspaceSkillCommand = expandWorkspaceSkillCommand,
   beforeAdmit: () => void = () => {},
   storeFiles?: (files:readonly DurableAttachment[])=>Promise<StagedAttachments>,
+  // The runtime checks Stop/close at the same journal boundary as admission.
+  admit: (draft: InputSubmissionDraft) => Promise<Submission> = draft => conversation.submit(draft, context),
 ) {
   if (!input.requestId.trim()) throw new Error("A request ID is required for durable input");
   const text = [input.text.trim(), ...(input.attachmentNotes?.length ? input.attachmentNotes : input.files?.filter(file => !file.mimeType.startsWith("image/")).map(file => `[Attached file: ${file.filename}]`) ?? [])].filter(Boolean).join("\n\n");
@@ -54,6 +56,6 @@ export async function submitDurableInput(
   const staged = input.files?.length ? await storeFiles!(input.files) : undefined;
   try {
   beforeAdmit();
-  return await conversation.submit({ type: "input", requestId: input.requestId, content, entry: staged?.files.length ? {kind:"kintsugi.user",data:{files:staged.files}} : undefined, whenBusy: input.whenBusy ?? "steer" }, context);
+  return await admit({ type: "input", requestId: input.requestId, content, entry: staged?.files.length ? {kind:"kintsugi.user",data:{files:staged.files}} : undefined, whenBusy: input.whenBusy ?? "steer" });
   } finally {await staged?.release();}
 }

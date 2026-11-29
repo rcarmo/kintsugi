@@ -1382,3 +1382,145 @@ test("tree UI projections omit complete tool catalogs and other non-text model p
   const tree=await agent.tree({filter:"all",query:"huge-system-schema",limit:500});
   expect(tree.nodes).toHaveLength(1);expect(JSON.stringify(tree.nodes[0]!.entry).length).toBeLessThan(700);
 });
+
+test("root Stop bypasses stalled input readiness and withdraws that unadmitted input", async () => {
+  const { runtime, faux, load } = await setup();
+  const agent = await runtime.agent(record);
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  load.ready = async () => { started.resolve(); await release.promise; };
+  const admission = agent.submit({ requestId: "stalled-input", text: "Must not run after Stop" });
+  const result = admission.then(() => "admitted", error => String(error));
+  await started.promise;
+  const stopped = agent.stop();
+  try {
+    expect(await Promise.race([stopped.then(() => true), Bun.sleep(1000).then(() => false)])).toBe(true);
+  } finally { release.resolve(); }
+  await stopped;
+  expect(await result).toContain("stopped before admission");
+  expect(await agent.knownRequest("stalled-input")).toBe(false);
+  expect(faux.state.callCount).toBe(0);
+  load.ready = async () => {};
+  faux.setResponses([fauxAssistantMessage("Later input works")]);
+  expect((await (await agent.submit({ requestId: "later-input", text: "New work" })).wait(context)).status).toBe("done");
+});
+
+test("root Stop withdraws input already preparing and commands queued before its boundary", async () => {
+  const { runtime, faux, load } = await setup();
+  const agent = await runtime.agent(record);
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  load.expand = async (_workspace, text) => { started.resolve(); await release.promise; return text; };
+  const first = agent.submit({ requestId: "preparing", text: "Must not run" });
+  const second = agent.submit({ requestId: "queued-command", text: "Must not run either" });
+  const outcomes = Promise.all([first, second].map(input => input.then(() => "admitted", error => String(error))));
+  await started.promise;
+  const stopped = agent.stop();
+  try {
+    expect(await Promise.race([stopped.then(() => true), Bun.sleep(1000).then(() => false)])).toBe(true);
+  } finally { release.resolve(); }
+  await stopped;
+  expect((await outcomes).every(outcome => outcome.includes("stopped before admission"))).toBe(true);
+  expect(await agent.knownRequest("preparing")).toBe(false);
+  expect(await agent.knownRequest("queued-command")).toBe(false);
+  expect(faux.state.callCount).toBe(0);
+});
+
+test("Stop remains local to a child while root Stop fences preparing descendants", async () => {
+  const { runtime, faux, load } = await setup();
+  const root = await runtime.agent(record);
+  const childRecord = { agentId: "child", label: "Child", title: "Child work", parentId: record.agentId, rootId: record.agentId, taskName: "child" };
+  const siblingRecord = { ...childRecord, agentId: "sibling", taskName: "sibling" };
+  const child = await runtime.agent(childRecord);
+  const sibling = await runtime.agent(siblingRecord);
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  load.expand = async (_workspace, text) => { started.resolve(); await release.promise; return text; };
+  const pending = child.submit({ requestId: "child-preparing", text: "Preparing child input" });
+  const outcome = pending.then(() => "admitted", error => String(error));
+  await started.promise;
+  await child.stop();
+  load.expand = async (_workspace, text) => text;
+  faux.setResponses([fauxAssistantMessage("Sibling works")]);
+  expect((await (await sibling.submit({ requestId: "sibling-input", text: "Independent input" })).wait(context)).status).toBe("done");
+  release.resolve();
+  expect(await outcome).toContain("stopped before admission");
+
+  const treeStarted = Promise.withResolvers<void>();
+  const treeRelease = Promise.withResolvers<void>();
+  load.expand = async (_workspace, text) => { treeStarted.resolve(); await treeRelease.promise; return text; };
+  const descendant = sibling.submit({ requestId: "descendant-preparing", text: "Pending in tree" });
+  const descendantOutcome = descendant.then(() => "admitted", error => String(error));
+  await treeStarted.promise;
+  await root.stop();
+  treeRelease.resolve();
+  expect(await descendantOutcome).toContain("stopped before admission");
+  expect(faux.state.callCount).toBe(1);
+});
+
+test("Stop still permits duplicate lookup and new input but rejects read-only mutation", async () => {
+  const { runtime, faux } = await setup();
+  const agent = await runtime.agent(record);
+  faux.setResponses([fauxAssistantMessage("First"), fauxAssistantMessage("Second")]);
+  const first = await agent.submit({ requestId: "known-before-stop", text: "First input" });
+  await first.wait(context);
+  await agent.stop();
+  expect((await agent.submit({ requestId: "known-before-stop", text: "Retry" })).id).toBe(first.id);
+  expect((await (await agent.submit({ requestId: "new-after-stop", text: "New input" })).wait(context)).status).toBe("done");
+  expect(faux.state.callCount).toBe(2);
+  await runtime.importHistory({ agentId: "import", label: "Import", title: "Read-only" }, []);
+  const imported = await runtime.agent({ agentId: "import", label: "Import", title: "Read-only" });
+  await expect(imported.stop()).rejects.toThrow("read-only");
+});
+
+test("Stop wins when prepared input is waiting for its journal admission transaction", async () => {
+  const { runtime, faux } = await setup();
+  const agent = await runtime.agent(record);
+  const { submitDurableInput: original } = await import("../../src/server/durable-input.ts");
+  const module = await import("../../src/server/durable-input.ts");
+  const waiting = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const admissionSpy = spyOn(module, "submitDurableInput").mockImplementation(async (...args) => {
+    const admit = args[8]!;
+    args[8] = async draft => {
+      const blocked = runtime.harness.commit(async () => { waiting.resolve(); await release.promise; }, context);
+      const admission = admit(draft);
+      await blocked;
+      return admission;
+    };
+    return original(...args);
+  });
+  try {
+    const pending = agent.submit({ requestId: "at-journal-boundary", text: "Prepared input" });
+    const outcome = pending.then(() => "admitted", error => String(error));
+    await waiting.promise;
+    const stopped = agent.stop();
+    release.resolve();
+    await stopped;
+    expect(await outcome).toContain("stopped before admission");
+    expect(await agent.knownRequest("at-journal-boundary")).toBe(false);
+    expect(faux.state.callCount).toBe(0);
+  } finally { release.resolve(); admissionSpy.mockRestore(); }
+});
+
+test("a background Stop commit fences input preparation and retains compatibility with prior Stop documents", async () => {
+  const { runtime, faux, load } = await setup();
+  const agent = await runtime.agent(record);
+  const { WorkspaceStops, commitDurableStop, markGatedDurableWork } = await import("../../src/server/durable-lifecycle.ts");
+  await runtime.harness.commit(async tx => { delete (await tx.doc(WorkspaceStops)).inputEpochs; }, context);
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  load.expand = async (_workspace, text) => { started.resolve(); await release.promise; return text; };
+  const pending = agent.submit({ requestId: "background-stop", text: "Preparing input" });
+  const outcome = pending.then(() => "admitted", error => String(error));
+  await started.promise;
+  await runtime.harness.commit(tx => commitDurableStop(tx, agent.id), context);
+  await markGatedDurableWork(runtime.harness);
+  release.resolve();
+  expect(await outcome).toContain("stopped before admission");
+  expect(faux.state.callCount).toBe(0);
+  expect((await runtime.harness.snapshot(WorkspaceStops, context))?.inputEpochs?.[String(agent.id)]).toBe(1);
+  load.expand = async (_workspace, text) => text;
+  faux.setResponses([fauxAssistantMessage("New input works")]);
+  expect((await (await agent.submit({ requestId: "after-background-stop", text: "New input" })).wait(context)).status).toBe("done");
+});

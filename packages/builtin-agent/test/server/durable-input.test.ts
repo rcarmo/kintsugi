@@ -89,3 +89,26 @@ test("invalid admission and preparation failures commit no input or model reques
   expect((await conversation.entries({}, 100, undefined, context)).items).toHaveLength(0);
   expect(faux.state.callCount).toBe(0);
 });
+
+test("Stop after attachment staging releases staged bytes without admitting an input", async () => {
+  const { workspace, faux, models } = await setup();
+  const conversation = await workspace.agent(record, { model: { provider: "faux", modelId: "small" } });
+  const staged = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let stopped = false, released = 0, admitted = 0;
+  const input = submitDurableInput(conversation, "images-workspace", models,
+    { requestId: "staged-file", text: "Attached", files: [{ type: "attachment", filename: "example.txt", mimeType: "text/plain", data: "aGVsbG8=" }] }, context,
+    async (_workspace, text) => text,
+    () => { if (stopped) throw new Error("Input was stopped before admission"); },
+    async () => { staged.resolve(); await release.promise; return { files: [], async release() { released++; } }; },
+    async draft => { admitted++; return conversation.submit(draft, context); });
+  const result = input.then(() => "admitted", error => String(error));
+  await staged.promise;
+  stopped = true;
+  release.resolve();
+  expect(await result).toContain("stopped before admission");
+  expect(released).toBe(1);
+  expect(admitted).toBe(0);
+  expect((await conversation.entries({}, 100, undefined, context)).items).toHaveLength(0);
+  expect(faux.state.callCount).toBe(0);
+});
