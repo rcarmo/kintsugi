@@ -58,3 +58,29 @@ test("invalidation between publication and the read continuation waits for fresh
   expect(loads).toBe(2);
   resource.dispose();
 });
+
+test("transient panes share active state and discard it after their last viewer", async () => {
+  let loads = 0;
+  const resource = createLiveResource(async () => ++loads, () => [], reportError, true);
+  const first = await resource.subscribe(() => {});
+  const second = await resource.subscribe(() => {});
+  first.unsubscribe();
+  expect(await resource.read()).toBe(1);
+  second.unsubscribe();
+  expect(await resource.read()).toBe(2);
+  expect(await resource.read()).toBe(3);
+  resource.dispose();
+});
+
+test("an in-flight refresh does not leave an idle pane cached", async () => {
+  const pending = Promise.withResolvers<number>();
+  let loads = 0;
+  const resource = createLiveResource(() => ++loads === 2 ? pending.promise : Promise.resolve(loads), () => [], reportError, true);
+  const viewer = await resource.subscribe(() => {});
+  resource.invalidate();
+  viewer.unsubscribe();
+  pending.resolve(2);
+  await Bun.sleep(0);
+  expect(await resource.read()).toBe(3);
+  resource.dispose();
+});

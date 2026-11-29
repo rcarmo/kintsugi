@@ -11,13 +11,33 @@ import { findTranscriptItem, type TranscriptItem } from "@kintsugi/agent/server/
 import { activeConversationView, durableViewState, projectDurableTranscript } from "./durable-transcript.ts";
 import { onValues } from "./durable-watch.ts";
 import { readScrollbackPage } from "./durable-scrollback.ts";
+import { durableHistoryPageBytes } from "./durable-history-page.ts";
+import { estimateDurableContextTokens } from "./durable-accounting.ts";
 import type { EntryId, EntryRecord } from "@earendil-works/pi-durable";
 
-/**
- * A window that never drops entries: the transcript shows the whole active context, not only its newest entries.
- * Durable scans one entry more than the window holds, which must stay a safe integer.
- */
-const wholeWindow = Number.MAX_SAFE_INTEGER - 1;
+// Keep attachment and live observation independent of active model-context size.
+const liveWindow = { min: 24, max: 48 };
+const entrySizes = new WeakMap<EntryRecord, number>();
+function entrySize(entry: EntryRecord): number {
+  let size = entrySizes.get(entry);
+  if (size === undefined) {
+    size = Buffer.byteLength(JSON.stringify(entry));
+    entrySizes.set(entry, size);
+  }
+  return size;
+}
+
+/** The display also has a byte budget. A single journal record is its minimum unit. */
+export function recentTranscript(view: ConversationView): ConversationView {
+  let start = view.entries.length, bytes = 0;
+  while (start > 0) {
+    const size = entrySize(view.entries[start - 1]);
+    if (start < view.entries.length && bytes + size > durableHistoryPageBytes) break;
+    bytes += size;
+    start--;
+  }
+  return start === 0 ? view : { ...view, entries: view.entries.slice(start), before: view.entries[start - 1].id };
+}
 
 /**
  * Server-rendered native transcript adapter. The execution owner outlives this
@@ -30,20 +50,21 @@ export class DurableAgentPresentation {
   private readonly markdown = new Map<string, { source: string; renderer: StreamingMarkdownRenderer; stableHtml: string; tailHtml: string; tailBlocks?: readonly string[] }>();
   private readonly turns = new Map<string, { presentation: ReturnType<typeof createLivePresentation>; subscriptions: Set<AgentLivePresentationSubscription> }>();
   private readonly presentation = createLivePresentation(() => [this.transcriptRegion()], 50);
-  private items: TranscriptItem[];
+  private items: TranscriptItem[] = [];
   private modelContext: AgentModelContextView = { systemPrompt: "", tools: [] };
+  private contextTokens?: number;
   private frame: ConversationView;
   private disposed = false;
   private readonly ctx: AgentRenderContext;
 
   private older: EntryRecord[] = [];
+  private liveBefore?: EntryId;
   private before?: EntryId;
   private loading?: Promise<void>;
 
   private constructor(private readonly watch: WatchHandle<ConversationView>, private readonly conversation: Pick<Conversation, "id"> & { history: Conversation["entries"] }, ctx: AgentRenderContext, private readonly onCommit?: (view: ConversationView) => void | Promise<void>) {
     this.frame = watch.value;
-    this.before = watch.value.before;
-    this.items = projectDurableTranscript(this.frame);
+    this.before = this.liveBefore = watch.value.before;
     this.ctx = { ...ctx, streamingText: (key, source) => {
       let cached = this.markdown.get(key);
       if (!cached || !source.startsWith(cached.source)) {
@@ -63,18 +84,15 @@ export class DurableAgentPresentation {
     watch.start(onValues(async value => {
       if (this.disposed) return;
       this.update(value);
-      await this.onCommit?.(activeConversationView(value));
+      await this.onCommit?.(value);
     }));
     // A failed observer must be visible to the production owner, not mistaken
     // for an idle agent. `closed` returns the native terminal reason to callers.
     void watch.closed.then(() => this.release());
   }
 
-  static async attach(conversation: Pick<Conversation, "id" | "watch" | "context"> & { history: Conversation["entries"] }, ctx: AgentRenderContext, context: Context, onCommit?: (view: ConversationView) => void | Promise<void>) {
-    // Initially read only the active context. Older history is paged separately;
-    // subsequent compactions/reset must not remove messages already on screen.
-    const { head } = await conversation.context(context);
-    const watch = await conversation.watch(context, { from: head?.head, min: wholeWindow, max: wholeWindow });
+  static async attach(conversation: Pick<Conversation, "id" | "watch"> & { history: Conversation["entries"] }, ctx: AgentRenderContext, context: Context, onCommit?: (view: ConversationView) => void | Promise<void>) {
+    const watch = await conversation.watch(context, liveWindow);
     try { return new DurableAgentPresentation(watch, conversation, ctx, onCommit); }
     catch (error) { await watch.stop(); throw error; }
   }
@@ -82,12 +100,21 @@ export class DurableAgentPresentation {
   /** Same exact frame used for transcript, busy state, settings, inbox and usage. */
   get state() { return durableViewState(this.frame); }
   get busy(): boolean { return Boolean(this.state.live.run || this.state.live.compactions?.length); }
+  get displayedContextTokens(): number | undefined { return this.contextTokens; }
   get branchId(): string { return this.ctx.branchId!; }
   get closed() { return this.watch.closed; }
 
   /** Display history and active model context have independent boundaries. */
   private update(view: ConversationView) {
     this.frame = view;
+    const recent = recentTranscript(view);
+    if (recent.before !== this.liveBefore) {
+      // Previously fetched pages describe the old boundary. A new window must
+      // not splice them across a gap or let an in-flight page write them back.
+      this.older = [];
+      this.renderer.clear();
+      this.liveBefore = this.before = recent.before;
+    }
     const branch = String(view.conversation.id);
     if (branch !== this.ctx.branchId) {
       this.clearTurns();
@@ -97,15 +124,20 @@ export class DurableAgentPresentation {
     }
     const model = this.state.agent.model;
     this.ctx.model = model ? { provider: model.provider, id: model.modelId } : undefined;
-    this.items = projectDurableTranscript({ ...view, entries: [...this.older, ...view.entries] });
-    // Display committed system deltas, never re-render a mutable prompt loader
-    // while reconstructing history. Honor context overrides for these details.
-    const active = activeConversationView(view);
+    const shown = this.older.length ? { ...recent, before: this.before, entries: [...this.older, ...recent.entries] } : recent;
+    this.items = projectDurableTranscript(shown);
+    // The meter and context labels use committed, already resident records;
+    // live progress must never reconstruct the unbounded provider context.
+    const active = activeConversationView(shown);
     const edits = new Map(active.entries.flatMap(entry => entry.edits ?? []).map(edit => [edit.target, edit]));
-    const messages = active.entries.flatMap(entry => {
+    const contributions = active.entries.map(entry => {
       const edit = edits.get(entry.id);
       return edit?.action === "omit" ? [] : edit?.action === "replace" ? edit.messages : entry.model ?? [];
     });
+    const messages = contributions.flat();
+    const head = active.entries[0]?.head === undefined ? undefined : active.entries[0];
+    const complete = shown.before === undefined || (head?.head !== undefined && head.head > shown.before);
+    this.contextTokens = estimateDurableContextTokens({ head, entries: active.entries, contributions, messages }, complete);
     this.modelContext = { systemPrompt: getCurrentSystemPrompt(messages), tools: getCurrentTools(messages) };
     this.presentation.invalidate();
     for (const channel of this.turns.values()) channel.presentation.invalidate();
@@ -133,10 +165,11 @@ export class DurableAgentPresentation {
     if (!current()) return null;
     while (this.loading) await this.loading;
     if (!current()) return null;
-    if (before === this.before) {
+    const boundary = this.before;
+    if (before === boundary && boundary !== undefined) {
       this.loading = (async () => {
-        const page = await readScrollbackPage(this.conversation.history, this.before!, context);
-        if (!current()) return;
+        const page = await readScrollbackPage(this.conversation.history, boundary, context);
+        if (!current() || boundary !== this.before) return;
         this.older = [...page.entries, ...this.older];
         this.before = page.before;
         this.update(this.frame);

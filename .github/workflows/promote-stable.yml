@@ -70,7 +70,7 @@ jobs:
           jq -e --arg revision "$REVISION" --arg tag "$RELEASE_TAG" '.workflow_runs | any(.head_sha == $revision and .head_branch == $tag and .event == "push" and .conclusion == "success")' runs.json
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.4.4
+          bun-version: 1.4.5
       - run: bun ci
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4
         with:

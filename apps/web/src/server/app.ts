@@ -180,9 +180,10 @@ export function createWebApp(deps: WebAppDeps): WebApp {
   }
 
   function invalidateWorkspace(workspaceId?: string): void {
-    invalidatePresentation();
+    if (workspaceId === undefined) { invalidatePresentation(); return; }
+    shell.invalidate();
     for (const surface of surfaces.values()) {
-      if (!presentationSurfaceKinds.has(surface.kind) && surface.workspaceId === workspaceId) surface.resource.invalidate();
+      if (surface.workspaceId === workspaceId) surface.resource.invalidate();
     }
   }
 
@@ -214,7 +215,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
         }
       }, state => state.kind === "workspace"
         ? workspaceRegions(state.presentation)
-        : state.regions, reportPresentationError);
+        : state.regions, reportPresentationError, kind !== "workspace");
       surface = { workspaceId, kind, resource };
       surfaces.set(cacheKey, surface);
     }
@@ -226,8 +227,8 @@ export function createWebApp(deps: WebAppDeps): WebApp {
   }
 
   deps.events?.on("agent_type_default_changed", invalidatePresentation);
-  deps.events?.on("workspace_agent_view_invalidated", invalidatePresentation);
-  deps.events?.on("workspace_agent_title_changed", invalidatePresentation);
+  deps.events?.on("workspace_agent_view_invalidated", ({ workspaceId }) => invalidateWorkspace(workspaceId));
+  deps.events?.on("workspace_agent_title_changed", ({ workspaceId }) => invalidateWorkspace(workspaceId));
 
   const pendingSshTrustIds = new Map<string, Set<string>>();
   onWorkspaceSshTrustChanged((workspaceId) => {

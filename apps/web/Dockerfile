@@ -2,7 +2,7 @@
 # Legacy build arguments remain aliases for existing external builders.
 ARG ATELIER_RUNTIME_IMAGE=ghcr.io/rcarmo/kintsugi-docker@sha256:5b3106e3e906e30b2d314ce66d53afc1bb816f8bcd91aa578879e13194c5f351
 ARG KINTSUGI_RUNTIME_IMAGE=${ATELIER_RUNTIME_IMAGE}
-FROM oven/bun:1.4.4 AS bun-dist
+FROM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS bun-dist
 
 FROM ubuntu:26.04 AS transcription-runtime
 ARG TARGETARCH

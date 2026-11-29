@@ -86,10 +86,14 @@ export async function initializeResources() {
     await writeFile(join(root, "memory.max"), String(memory));
   }
   let swap = 0;
-  if (existsSync(join(root, "memory.swap.max"))) {
-    const limit = (await readFile(join(root, "memory.swap.max"), "utf8")).trim();
+  const swapLimitFile = join(root, "memory.swap.max");
+  const systemSwapSupported = existsSync(swapLimitFile);
+  if (systemSwapSupported) {
+    const limit = (await readFile(swapLimitFile, "utf8")).trim();
     swap = limit === "max" ? Math.max(0, (saved?.memorySwap ?? memory) - memory) : Number(limit);
-    await writeFile(join(root, "memory.swap.max"), String(swap));
+    await writeFile(swapLimitFile, String(swap));
+    const applied = (await readFile(swapLimitFile, "utf8")).trim();
+    if (applied !== String(swap)) console.warn(`System swap policy drift at bootstrap: expected ${swap}, effective ${applied}`);
   }
   if (cpuLimits[0]!.startsWith("max")) {
     effectiveCpus = Math.min(saved ? saved.nanoCpus / 1e9 : Infinity, Math.max(0.25, effectiveCpus * 0.75));
@@ -166,6 +170,7 @@ export async function initializeResources() {
   const result = {
     resourceControlVersion: 1,
     swapBudget: Math.floor(swap * 0.8),
+    systemSwapLimit: systemSwapSupported ? swap : undefined,
     swapSupported: existsSync(join(workloads, "memory.swap.max")),
     effectiveCpus,
     workloadsCgroupParent: `${relative}/workloads`,

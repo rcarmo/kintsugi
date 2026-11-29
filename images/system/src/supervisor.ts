@@ -108,7 +108,7 @@ const appHealth = new AppHealthMonitor({
     const message = `App health: ${JSON.stringify(event)}`;
     if (!resources) { log(message); return; }
     const cgroup = dirname(dirname(resources.commandsCgroup));
-    void healthPressureSample(cgroup).then(sample => log(`${message}; cgroup ${JSON.stringify(sample)}`), error => {
+    void healthPressureSample(cgroup, resources.systemSwapLimit).then(sample => log(`${message}; cgroup ${JSON.stringify(sample)}`), error => {
       log(`${message}; cgroup sample unavailable (${error instanceof Error ? error.name : "unknown error"})`);
     });
   },

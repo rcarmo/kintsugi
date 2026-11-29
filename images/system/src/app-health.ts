@@ -104,21 +104,24 @@ export class AppHealthMonitor {
 }
 
 /** Snapshot the enclosing System cgroup, where app and workspaces share a ceiling. */
-export async function healthPressureSample(cgroup: string) {
+export async function healthPressureSample(cgroup: string, expectedSwapLimit?: number) {
   const read = (path: string) => readFile(join(cgroup, path), "utf8");
-  const [current, limit, events, stat, pressure] = await Promise.all([
+  const optional = (path: string) => read(path).then(value => value.trim(), error => {
+    // Some kernels expose neither PSI nor swap controls.
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  const [current, limit, events, stat, pressure, ioPressure, swapCurrent, swapLimit] = await Promise.all([
     read("memory.current"), read("memory.max"), read("memory.events"), read("memory.stat"),
-    read("memory.pressure").catch(error => {
-      // Kernels without PSI can still provide the core memory counters.
-      if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
-      throw error;
-    }),
+    optional("memory.pressure"), optional("io.pressure"), optional("memory.swap.current"), optional("memory.swap.max"),
   ]);
   const counter = (text: string, key: string) => text.split("\n").find(line => line.startsWith(`${key} `))?.split(" ")[1];
   return {
     currentBytes: current.trim(), limitBytes: limit.trim(),
     limitEvents: counter(events, "max"), oomKills: counter(events, "oom_kill"),
     directScans: counter(stat, "pgscan_direct"), fileRefaults: counter(stat, "workingset_refault_file"),
-    memoryPressure: pressure?.trim().split("\n").join("; "),
+    memoryPressure: pressure?.split("\n").join("; "), ioPressure: ioPressure?.split("\n").join("; "),
+    swapCurrentBytes: swapCurrent, swapLimitBytes: swapLimit, expectedSwapLimitBytes: expectedSwapLimit,
+    swapPolicyDrift: expectedSwapLimit === undefined ? undefined : swapLimit !== String(expectedSwapLimit),
   };
 }

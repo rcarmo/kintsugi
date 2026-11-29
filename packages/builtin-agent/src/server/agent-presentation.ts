@@ -1,6 +1,5 @@
 import type { DescendantUsage } from "./durable-usage.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { durableContextTokens } from "./durable-accounting.ts";
 import { renderDurableTree } from "./durable-tree.ts";
 import type { TreeFilterMode } from "./session-tree.ts";
 import { createPiModelRuntime, providerNamesById, type ModelRef } from "@kintsugi/llm/server";
@@ -38,7 +37,6 @@ export class AgentPresentation {
   private models: AgentStatsView["models"] = [];
   private catalog = "";
   private busy = false;
-  private contextTokens = 0;
   private disposed = false;
   private failure?: Error;
   private readonly chrome = createLivePresentation(() => this.chromeRegions(), 50);
@@ -125,7 +123,6 @@ export class AgentPresentation {
     this.model = agent.model ? { provider: agent.model.provider, id: agent.model.modelId } : undefined;
     this.thinkingLevel = agent.thinkingLevel ?? "off";
     this.publishBusy(this.presentation.busy);
-    this.contextTokens = durableContextTokens(await this.controller.context(BACKGROUND_CONTEXT));
     this.chrome.invalidate();
   }
   get isStreaming() { return this.busy; }
@@ -142,7 +139,8 @@ export class AgentPresentation {
     const usage = this.presentation.state.usage;
     const buckets = [...Object.values(usage.models), ...Object.values(usage.tools)];
     const model = this.model && this.modelRuntime.getModel(this.model.provider, this.model.id);
-    return { nativeBranchUsage: true, descendantCost: this.descendantUsage?.cost, contextPercent: model?.contextWindow ? this.contextTokens / model.contextWindow * 100 : null, compactAvailable: !this.isStreaming && Boolean(this.model),
+    const contextTokens = this.presentation.displayedContextTokens;
+    return { nativeBranchUsage: true, descendantCost: this.descendantUsage?.cost, contextPercent: model?.contextWindow && contextTokens !== undefined ? contextTokens / model.contextWindow * 100 : null, compactAvailable: !this.isStreaming && Boolean(this.model),
       inputTokens: buckets.reduce((sum, item) => sum + item.input, 0), outputTokens: buckets.reduce((sum, item) => sum + item.output, 0),
       cacheHitPercent: promptCacheHitPercent(buckets),
       familyCacheHitPercent: this.descendantUsage ? promptCacheHitPercent([...buckets, this.descendantUsage]) : undefined,

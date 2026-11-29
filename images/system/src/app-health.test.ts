@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { AppHealthMonitor, appHealthIntervalMs, probeAppHealth, type AppHealthProbe } from "./app-health.ts";
+import { mkdtemp, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { AppHealthMonitor, appHealthIntervalMs, healthPressureSample, probeAppHealth, type AppHealthProbe } from "./app-health.ts";
 import { installationStatus } from "./installation-status.ts";
 import { startProxyIngress } from "./local-ingress.ts";
 
@@ -33,7 +36,7 @@ function healthFixture() {
       recoveringHealth: monitor.recovering, degradedHealth: monitor.state === "degraded",
       appliedRoute: "", connectionState: "", logs: [],
     }); },
-    publicRequest: () => fetch(`http://127.0.0.1:${proxy.port}/`, { headers: { host: new URL(origin).host } }),
+    publicRequest: (host = new URL(origin).host) => fetch(`http://127.0.0.1:${proxy.port}/`, { headers: { host } }),
     close() { proxy.stop(true); backend.stop(true); },
     routes, diagnostics, monitor,
   };
@@ -76,8 +79,10 @@ test("sustained failures withdraw the public route and a successful probe restor
     expect((await fixture.publicRequest()).status).toBe(200);
     await fixture.check("unavailable");
     const withdrawn = await fixture.publicRequest();
-    expect(withdrawn.status).toBe(404);
-    expect(await withdrawn.text()).toContain("Unknown Kintsugi endpoint");
+    expect(withdrawn.status).toBe(503);
+    expect(withdrawn.headers.get("retry-after")).toBe("3");
+    expect(withdrawn.headers.get("cache-control")).toBe("no-store");
+    expect((await fixture.publicRequest("unknown.example")).status).toBe(404);
     expect(fixture.status()).toMatchObject({ state: "starting", recoveringHealth: true });
     expect(fixture.diagnostics.at(-1)).toMatchObject({ state: "recovering", probe: { kind: "http", status: 503 } });
     await fixture.check("ok");
@@ -130,4 +135,23 @@ test("replacing an app resets the failure streak and shutdown invalidates the pe
   await last;
   expect(monitor.state).toBe("inactive");
   expect(routes).toEqual([]);
+});
+
+test("pressure diagnostics distinguish the enclosing swap policy from its effective limit", async () => {
+  const group = await mkdtemp(join(tmpdir(), "kintsugi-health-swap-"));
+  try {
+    await Promise.all(Object.entries({
+      "memory.current": "1024\n", "memory.max": "2048\n", "memory.events": "max 2\noom_kill 0\n",
+      "memory.stat": "pgscan_direct 12\nworkingset_refault_file 8\n",
+      "memory.swap.current": "4096\n", "memory.swap.max": "max\n", "io.pressure": "some avg10=4.50\n",
+    }).map(([name, value]) => Bun.write(join(group, name), value)));
+    expect(await healthPressureSample(group, 0)).toMatchObject({
+      swapCurrentBytes: "4096", swapLimitBytes: "max", expectedSwapLimitBytes: 0, swapPolicyDrift: true,
+      ioPressure: "some avg10=4.50", directScans: "12", oomKills: "0",
+    });
+    await Bun.write(join(group, "memory.swap.max"), "0\n");
+    expect((await healthPressureSample(group, 0)).swapPolicyDrift).toBe(false);
+    await rm(join(group, "memory.swap.max"));
+    expect((await healthPressureSample(group)).swapPolicyDrift).toBeUndefined();
+  } finally { await rm(group, { recursive: true, force: true }); }
 });

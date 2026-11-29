@@ -5,12 +5,18 @@ import { hasUsageLimits, supportedUsageProviders, recordSubscriptionInference } 
 
 /** Same head-cutoff rule as native automatic compaction, over derived context. */
 export function durableContextTokens(view: ContextView): number {
+  return estimateDurableContextTokens(view, true)!;
+}
+
+/** Do not show an underestimate when both the start and last measured usage are outside a display window. */
+export function estimateDurableContextTokens(view: ContextView, complete: boolean): number | undefined {
   const cutoff = view.head?.id ?? Number.NEGATIVE_INFINITY;
   let measured;
   for (let index = view.entries.length - 1; index >= 0 && !measured; index--) {
     if (view.entries[index].id <= cutoff) continue;
     measured = view.contributions[index].findLast(message => message.role === "assistant" && calculateContextTokens(message.usage) > 0);
   }
+  if (!measured && !complete) return undefined;
   const from = measured ? view.messages.lastIndexOf(measured) + 1 : 0;
   return (measured?.role === "assistant" ? calculateContextTokens(measured.usage) : 0)
     + view.messages.slice(from).reduce((sum, message) => sum + estimateMessageTokens(message), 0);

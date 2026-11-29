@@ -31,7 +31,12 @@ function startIngress(targetPort: (host: string) => number | undefined, listenPo
     hostname: "0.0.0.0", port: listenPort, idleTimeout: 0,
     async fetch(request, server) {
       const port = targetPort(request.headers.get("host") ?? "");
-      if (!port) return new Response("Unknown Kintsugi endpoint", { status: 404 });
+      if (port === undefined) return new Response("Unknown Kintsugi endpoint", { status: 404 });
+      // The configured app route can be known but temporarily withdrawn. The
+      // preview range and unknown-host handling must remain independent of it.
+      if (port === 0) return new Response("Kintsugi is temporarily unavailable", {
+        status: 503, headers: { "cache-control": "no-store", "retry-after": "3" },
+      });
       const url = new URL(request.url);
       const target = `127.0.0.1:${port}${url.pathname}${url.search}`;
       // This dedicated listener is the configured proxy boundary. Never manufacture Origin.

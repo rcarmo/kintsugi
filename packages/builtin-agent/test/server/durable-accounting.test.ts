@@ -4,7 +4,7 @@ import { createModels, fauxAssistantMessage, fauxProvider } from "@earendil-work
 import { calculateContextTokens, estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { createRegistry, Harness, UsageDoc } from "@earendil-works/pi-durable";
 import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
-import { durableContextTokens, durableSubscriptionActivity } from "../../src/server/durable-accounting.ts";
+import { durableContextTokens, durableSubscriptionActivity, estimateDurableContextTokens } from "../../src/server/durable-accounting.ts";
 
 const context = BACKGROUND_CONTEXT;
 test("native context estimate follows head cutoffs, and derived edits", async () => {
@@ -21,6 +21,7 @@ test("native context estimate follows head cutoffs, and derived edits", async ()
     expect(assistant.role).toBe("assistant");
     if (assistant.role !== "assistant") throw new Error("Expected assistant");
     expect(durableContextTokens(view)).toBe(calculateContextTokens(assistant.usage));
+    expect(estimateDurableContextTokens(view, false)).toBe(calculateContextTokens(assistant.usage));
     const originalUsage = await harness.snapshot(UsageDoc, conversation.id, context);
     expect(Object.keys(originalUsage!.models).length).toBe(1);
     const fork = await conversation.fork(view.entries.at(-1)!.id, { ownership: { kind: "ownerless" } }, context);
@@ -31,6 +32,7 @@ test("native context estimate follows head cutoffs, and derived edits", async ()
     expect(durableContextTokens({ ...view, head })).toBe(view.messages.reduce((sum, message) => sum + estimateMessageTokens(message), 0));
     // Native context has already applied omit/replace edits. Never count raw entries.
     expect(durableContextTokens({ ...view, head, messages: [], contributions: view.entries.map(() => []) })).toBe(0);
+    expect(estimateDurableContextTokens({ ...view, head }, false)).toBeUndefined();
   } finally { await harness.close(context); }
 });
 
