@@ -68,8 +68,11 @@ export function createNativeDelegationExtension(
   const anchor = defineTask<Record<string, never>, { phase: "alive" }, null>({
     name: anchorTaskName, version: 1, initial: () => ({ phase: "alive" }),
     phases: { async alive(_task, runtime, context) {
-      // Idle identity ownership is background, not inference activity. No polling.
-      await awaitWithContext(new Promise<never>(() => {}), context);
+      // Retain ownership without an invocation. A running promise is counted as
+      // interrupted work on crash recovery and eventually faults at restartLimit.
+      // This private signal is never delivered; explicit close aborts the anchor.
+      await runtime.commit(() => ({ status: "sleeping", checkpoint: { phase: "alive" },
+        signals: [{ signal: anchorTaskName, key: "lifetime" }] }), context);
     } },
     async abort(_task, runtime, context) { await runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted", result: null } }), context); },
   });

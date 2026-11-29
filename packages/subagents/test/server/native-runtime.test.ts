@@ -9,7 +9,7 @@ import { openDurableAgentRuntime, type DurableAgentRuntime } from "@kintsugi/bui
 import { createNativeDelegationExtension } from "../../src/server/native-runtime.ts";
 import { subagentActivities } from "../../src/server/background.ts";
 import { clearFinishedSubagents, nativeSubagentViews, withAncestors } from "../../src/server/native-view-state.ts";
-import { Delegation, Mailbox } from "../../src/server/native-state.ts";
+import { Delegation, Mailbox, anchorTaskName } from "../../src/server/native-state.ts";
 import { WorkspaceAgents } from "@kintsugi/builtin-agent/server";
 
 const paths: string[] = [];
@@ -70,12 +70,26 @@ test("spawn, native child completion, passive parent delivery and follow-up surv
   expect(records).toHaveLength(2);
   const child = records.find(record => record.parentId)!;
   expect(child.rootId).toBe("root");
+  const anchor = (await owner.harness.inspect(context)).tasks.find(task => task.record.kind === anchorTaskName)!;
+  expect(anchor.state).toEqual({ kind: "sleeping" });
+  expect(anchor.record.restarts ?? 0).toBe(0);
+  expect(anchor.record.background).toBe(true);
+  expect(anchor.record.state).toEqual({ status: "sleeping", checkpoint: { phase: "alive" }, signals: [{ signal: anchorTaskName, key: "lifetime" }] });
   const state = (await owner.harness.snapshot(Delegation, context))!;
   expect(Object.values(state.receipts).map(item => item.kind).sort()).toEqual(["completion", "task"]);
   expect(Object.values(state.assignments)[0]?.result).toBe("Child result");
   expect((await owner.harness.snapshot(Mailbox, root.id, context))?.receipts[0]?.text).toBe("Child result");
   expect(faux.state.callCount).toBe(3); // Receipt did not start an extra parent turn.
   await owner.suspend();
+  // More opens than the crash-loop limit must not charge an idle owner.
+  for (let index = 0; index < 6; index++) {
+    const resumed = await open();
+    await resumed.harness.resume();
+    const retained = (await resumed.harness.inspect(context)).tasks.find(task => task.record.id === anchor.record.id)!;
+    expect(retained.state.kind).toBe("sleeping");
+    expect(retained.record.restarts ?? 0).toBe(0);
+    await resumed.suspend();
+  }
   const reopened = await open();
   const restored = await reopened.agent({ agentId: "root", label: "Root", title: "Root" });
   let followup = false;
@@ -122,7 +136,9 @@ test("root Stop cancels descendants without retiring their identities", async ()
   await work(false); // Idle identity anchors must not keep Stop available.
   expect((await owner.catalog()).find(record => record.agentId === child.agentId)).toBeDefined();
   expect(Object.values((await owner.harness.snapshot(Delegation, context))!.assignments)[0]?.status).toBe("interrupted");
-  expect((await owner.harness.inspect(context)).tasks.every(item => item.record.kind === "kintsugi.delegation-anchor")).toBe(true);
+  const remaining = (await owner.harness.inspect(context)).tasks;
+  expect(remaining.length).toBeGreaterThan(0);
+  expect(remaining.every(item => item.record.kind === anchorTaskName && item.state.kind === "sleeping")).toBe(true);
   release.resolve();
   const childController = await owner.agent(child);
   faux.setResponses([fauxAssistantMessage("New work succeeds")]);
@@ -518,3 +534,35 @@ test("a script's one-shot agent is no part of delegation: not listed, addressed 
   expect(prompt).toContain("Testing native collaboration.");
   expect(prompt).not.toContain("agents-in-the-cloud-delegation");
 });
+
+test.each(["seed", "seed-legacy"])("idle delegation owners survive unclean recovery from %s while ordinary tasks retain the restart cutoff", async (seed) => {
+  const directory = await mkdtemp(join(tmpdir(), "native-anchor-recovery-")); paths.push(directory);
+  const database = join(directory, "agent.sqlite");
+  const fixture = new URL("./anchor-recovery.fixture.ts", import.meta.url).pathname;
+  let anchorId: number | undefined, runningId: number | undefined;
+  for (let cycle = 0; cycle <= 6; cycle++) {
+    const child = Bun.spawn([process.execPath, fixture, database, cycle === 0 ? seed : "recover"], { stdout: "pipe", stderr: "pipe" });
+    const timeout = setTimeout(() => child.kill("SIGKILL"), 10_000);
+    let stdout: string, stderr: string, exit: number;
+    try {
+      [stdout, stderr, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    } finally { clearTimeout(timeout); }
+    expect({ exit, stderr }).toEqual({ exit: 0, stderr: "" });
+    const tasks: Array<{ id: number; kind: string; restarts?: number; state: { status: string; outcome?: { status: string; error?: { detail?: { reason?: string } } } } }> = JSON.parse(stdout);
+    const anchor = tasks.find(task => task.kind === anchorTaskName)!;
+    const running = tasks.find(task => task.kind === "test.interrupted")!;
+    anchorId ??= anchor.id; runningId ??= running.id;
+    expect(anchor.id).toBe(anchorId);
+    expect(anchor.state.status).toBe(cycle === 0 && seed === "seed-legacy" ? "running" : "sleeping");
+    expect(anchor.restarts ?? 0).toBe(0);
+    expect(running.id).toBe(runningId);
+    if (cycle < 5) {
+      expect(running.state.status).toBe("running");
+      expect(running.restarts ?? 0).toBe(cycle);
+    } else {
+      expect(running.state.status).toBe("terminal");
+      expect(running.state.outcome?.status).toBe("faulted");
+      expect(running.state.outcome?.error?.detail?.reason).toBe("restart_limit");
+    }
+  }
+}, 40_000);
