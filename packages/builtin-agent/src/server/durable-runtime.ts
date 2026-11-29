@@ -431,6 +431,9 @@ export async function openDurableAgentRuntime(
       },
       submit(input: DurableInput) {
         const epoch = inputEpochs.get(identity.agentId) ?? 0;
+        // Capture the durable boundary before joining the host command line.
+        // A background Stop can commit while this input is still queued there.
+        const submitted = harness.snapshot(WorkspaceStops, context).then(value => ({ value }), error => ({ error }));
         function assertInputAdmission() {
           assertAdmission();
           if ((inputEpochs.get(identity.agentId) ?? 0) !== epoch) throw new Error("Input was stopped before admission");
@@ -438,11 +441,18 @@ export async function openDurableAgentRuntime(
         return command(async () => {
           assertInputAdmission();
           if (!input.requestId.trim()) throw new Error("A request ID is required for durable input");
-          const savedEpoch = (await harness.snapshot(WorkspaceStops, context))?.inputEpochs?.[String(conversation.id)] ?? 0;
+          const boundary = await submitted;
+          if ("error" in boundary) throw boundary.error;
+          const branch = String(conversation.id);
+          const savedEpoch = boundary.value?.inputEpochs?.[branch] ?? 0;
+          function assertStopEpoch(epochs?: Record<string, number>) {
+            if ((epochs?.[branch] ?? 0) !== savedEpoch) throw new Error("Input was stopped before admission");
+          }
           const existing = await known(input.requestId);
           // The original admission wins even if the skill or model has gone
           // away, or a retry arrives with different text/attachments/settings.
           if (existing) return (await harness.submission(existing.id, context))!;
+          assertStopEpoch((await harness.snapshot(WorkspaceStops, context))?.inputEpochs);
           await load.validateModel((await conversation.agent(context)).model);
           await readyForExecution();
           assertInputAdmission();
@@ -456,8 +466,7 @@ export async function openDurableAgentRuntime(
           }, assertInputAdmission,files=>storeDurableAttachments(directory,files), async draft => {
             const id = await harness.commit(async tx => {
               assertInputAdmission();
-              const stops = await tx.doc(WorkspaceStops);
-              if ((stops.inputEpochs?.[String(conversation.id)] ?? 0) !== savedEpoch) throw new Error("Input was stopped before admission");
+              assertStopEpoch((await tx.doc(WorkspaceStops)).inputEpochs);
               return conversation.admit(tx, draft);
             }, context);
             return (await harness.submission(id, context))!;

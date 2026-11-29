@@ -1503,21 +1503,27 @@ test("Stop wins when prepared input is waiting for its journal admission transac
   } finally { release.resolve(); admissionSpy.mockRestore(); }
 });
 
-test("a background Stop commit fences input preparation and retains compatibility with prior Stop documents", async () => {
+test("a background Stop fences preparing and queued inputs and accepts prior Stop documents", async () => {
   const { runtime, faux, load } = await setup();
   const agent = await runtime.agent(record);
   const { WorkspaceStops, commitDurableStop, markGatedDurableWork } = await import("../../src/server/durable-lifecycle.ts");
   await runtime.harness.commit(async tx => { delete (await tx.doc(WorkspaceStops)).inputEpochs; }, context);
   const started = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  load.expand = async (_workspace, text) => { started.resolve(); await release.promise; return text; };
+  let expansions = 0;
+  load.expand = async (_workspace, text) => { expansions++; started.resolve(); await release.promise; return text; };
   const pending = agent.submit({ requestId: "background-stop", text: "Preparing input" });
   const outcome = pending.then(() => "admitted", error => String(error));
   await started.promise;
+  const queued = agent.submit({ requestId: "queued-background-stop", text: "Queued input" });
+  const queuedOutcome = queued.then(() => "admitted", error => String(error));
   await runtime.harness.commit(tx => commitDurableStop(tx, agent.id), context);
   await markGatedDurableWork(runtime.harness);
   release.resolve();
   expect(await outcome).toContain("stopped before admission");
+  expect(await queuedOutcome).toContain("stopped before admission");
+  expect(await agent.knownRequest("queued-background-stop")).toBe(false);
+  expect(expansions).toBe(1);
   expect(faux.state.callCount).toBe(0);
   expect((await runtime.harness.snapshot(WorkspaceStops, context))?.inputEpochs?.[String(agent.id)]).toBe(1);
   load.expand = async (_workspace, text) => text;
