@@ -120,6 +120,9 @@ export function createWorkspaceIngress(options: WorkspaceIngressOptions): Worksp
   }
 
   async function resolveBackend(app: WorkspaceAppRef, requestUrl: URL, protocol: "http" | "https" = "http"): Promise<WorkspaceAppBackend> {
+    // Retained origins bypass canonical navigation and survive workspace stops.
+    // Validate availability on every HTTP/upgrade request before touching a backend.
+    await options.resolveWorkspace(app.workspaceId);
     const port = parseWorkspacePortAppKey(app.appKey);
     const backend = port && options.resolvePort
       ? await options.resolvePort(app.workspaceId, port.port, protocol, requestUrl)
