@@ -1,3 +1,4 @@
+import { workspaceBaseImageLabel, workspaceDeviceBackupPrefix, workspaceDeviceCandidatePrefix, workspaceDeviceChangeMarkers, workspaceDeviceSnapshotLabel, workspaceDeviceSnapshotPattern, workspaceDeviceVolumeNames, workspaceDeviceVolumesLabel } from "@kintsugi/shared/workspace-devices";
 import { workspaceUsbLabel } from "@kintsugi/shared/workspace-usb";
 import { applyWorkspaceUsbGrant, requireWorkspaceUsbSystem, workspaceUsbProfiles } from "./usb.ts";
 import { kintsugiEnv, workspaceResourceControlAvailable } from "@kintsugi/core";
@@ -573,16 +574,20 @@ export async function workspaceImageOutdated(id: string, container = workspaceCo
   await events?.emit("workspace_image_configure", configuration);
   const [expectedImageId, actualImage] = await Promise.all([
     inspectWorkspaceImage({ sourcePath: workspaceWorkHostPath(id), dockerfile: configuration.dockerfile }),
-    requireDocker(["inspect", "--format", "{{.Image}}", container]),
+    requireDocker(["inspect", "--format", `{{.Image}}\t{{index .Config.Labels "${workspaceBaseImageLabel}"}}`, container]),
   ]);
-  return expectedImageId === undefined || actualImage.stdout.trim() !== expectedImageId;
+  const [actual, base] = actualImage.stdout.trim().split("\t");
+  return expectedImageId === undefined || (base || actual) !== expectedImageId;
 }
 
 /** Discovery can skip image inspection so server startup only reads workspace identity. */
 export async function listWorkspaces(options: { inspectImages?: boolean; events?: KintsugiEventBus } = {}): Promise<WorkspaceListResult> {
   const context = getKintsugiRuntimeContext();
-  const listed = await requireDocker(["ps", "-a", "--filter", `label=${workspaceTypeLabel}=workspace`, "--filter", `label=${namespaceLabel}=${namespace()}`, "--format", `{{.ID}}\t{{.Label "${workspaceIdLabel}"}}\t{{.Label "${workspaceUsbLabel}"}}`]);
-  const workspaces = await Promise.all(listed.stdout.trim().split(/\n+/).filter(Boolean).map(async (line) => {
+  const listed = await requireDocker(["ps", "-a", "--filter", `label=${workspaceTypeLabel}=workspace`, "--filter", `label=${namespaceLabel}=${namespace()}`, "--format", `{{.ID}}\t{{.Label "${workspaceIdLabel}"}}\t{{.Label "${workspaceUsbLabel}"}}\t{{.Names}}`]);
+  const workspaces = await Promise.all(listed.stdout.trim().split(/\n+/).filter(line => {
+    const name = line.split("\t")[3];
+    return line && !name?.startsWith(workspaceDeviceBackupPrefix) && !name?.startsWith(workspaceDeviceCandidatePrefix);
+  }).map(async (line) => {
     const [containerId, labelledId, usbProfile] = line.split("\t");
     const id = labelledId?.trim() || containerId!.slice(0, 8);
     const [parked, init, title, imageOutdated] = await Promise.all([
@@ -603,6 +608,7 @@ export async function listWorkspaces(options: { inspectImages?: boolean; events?
 
 export async function deleteWorkspace(id: string, options: DeleteWorkspaceOptions = {}): Promise<null> {
   assertValidWorkspaceId(id);
+  if (await Bun.file(join(workspaceDeviceChangeMarkers, `${id}.json`)).exists()) throw new KintsugiCoreError("workspace_device_change_refused", "Wait for the saved device change to finish before deleting this workspace");
   await requireWorkspaceDiskControl(id);
   let containerExists = true;
   if (options.force) {
@@ -620,7 +626,19 @@ export async function deleteWorkspace(id: string, options: DeleteWorkspaceOption
   }
   // Join workspace consumers while their container and persisted files still exist.
   await options.events?.emit("workspace_deleting", { workspaceId: id });
-  if (containerExists) await requireDocker(["rm", "-f", "--volumes", workspaceContainerName(id)]);
+  if (containerExists) {
+    const labels = await inspectLabels(id);
+    const snapshot = labels[workspaceDeviceSnapshotLabel];
+    await requireDocker(["rm", "-f", "--volumes", workspaceContainerName(id)]);
+    for (const volume of workspaceDeviceVolumeNames(labels[workspaceDeviceVolumesLabel])) {
+      const retired = await runDocker(["volume", "rm", volume]);
+      if (retired.exitCode !== 0) console.error(`Could not remove an anonymous volume for workspace ${id}: ${retired.stderr.trim()}`);
+    }
+    if (snapshot && workspaceDeviceSnapshotPattern.test(snapshot)) {
+      const retired = await runDocker(["image", "rm", snapshot]);
+      if (retired.exitCode !== 0) console.error(`Could not remove the private image for workspace ${id}: ${retired.stderr.trim()}`);
+    }
+  }
   const networks = await requireDocker(["network", "ls", "--quiet", "--filter", `name=^${workspaceNetworkName(id).replaceAll(".", "\\.")}$`]);
   if (networks.stdout.trim()) await requireDocker(["network", "rm", workspaceNetworkName(id)]);
   await revokeWorkspaceNetwork(id);

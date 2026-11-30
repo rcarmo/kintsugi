@@ -1,6 +1,7 @@
+import type { WorkspaceDeviceChange } from "@kintsugi/shared/workspace-devices";
 import { workspaceUsbIdSchema } from "@kintsugi/shared/workspace-usb";
 import { workspaceGpuIdSchema } from "@kintsugi/shared/workspace-gpu";
-import { handleWorkspaceProperties, handleWorkspaceResources, type WorkspaceResourceBackend } from "./workspace-properties.ts";
+import { handleWorkspaceDeviceChange, handleWorkspaceProperties, handleWorkspaceResources, type WorkspaceResourceBackend } from "./workspace-properties.ts";
 import { handlePrivateNetworkSettings } from "./settings/private-network.ts";
 import { handleWorkspaceNetwork } from "./settings/network.ts";
 import { templateSettingsHostId, templateSettingsFrameId } from "./template-settings.ts";
@@ -85,6 +86,7 @@ const jsonStringSchema = Type.String();
 const connectionSettingsLink = actionLinkHtml({ href: "/settings?section=browser-transport", variant: "secondary", content: { kind: "caption", caption: "Connection settings", iconHtml: Icons.Settings }, attributesHtml: 'data-turbo="false"' });
 export interface WebAppDeps {
   workspaceResourceBackend?: WorkspaceResourceBackend;
+  onWorkspaceDevicesChanged?(id: string, change: WorkspaceDeviceChange): void;
   resourceCounters?: typeof import("@kintsugi/workspace").inspectResourceCounters;
   registry: WorkspaceRegistry;
   workspaceModules?: WorkspaceModule[];
@@ -297,6 +299,8 @@ export function createWebApp(deps: WebAppDeps): WebApp {
   const persistWorkspaceParked = deps.persistWorkspaceParked ?? setWorkspaceParked;
   /** Workspaces whose Agents are being suspended for parking, before the registry marks them parked. */
   const parking = new Set<string>();
+  const changingDevices = new Set<string>();
+  let deletingAllWorkspaces = false;
   let suppressParkedStateCallbacks = false;
 
   registry.setCallbacks({
@@ -917,7 +921,10 @@ export function createWebApp(deps: WebAppDeps): WebApp {
 
   async function forceDeleteAllWorkspacesFromSettings(): Promise<{ deleted: number; errors: string[] }> {
     const { workspaces } = await listWorkspaces();
-    return deletion.destroyAll(workspaces.map((workspace) => workspace.id));
+    if (changingDevices.size || deletingAllWorkspaces) throw new KintsugiCoreError("workspace_device_change_refused", "Wait for workspace changes to finish before deleting workspaces");
+    deletingAllWorkspaces = true;
+    try { return await deletion.destroyAll(workspaces.map((workspace) => workspace.id)); }
+    finally { deletingAllWorkspaces = false; }
   }
 
   function sshTrustPanel(workspaceId: string, records: { line: string; fingerprint: string }[], host: string, port: number, changed: boolean, action: string): string {
@@ -982,6 +989,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     const force = requestAcceptsJson(request)
       ? (await readJsonObject(request)).force === true
       : new URL(request.url).searchParams.get("force") === "1";
+    if (changingDevices.has(id)) throw new KintsugiCoreError("workspace_device_change_refused", "Wait for the device change to finish before deleting this workspace");
     const result = await deletion.request(id, { force });
     if (requestAcceptsJson(request)) return jsonResponse(result);
     return turboStreamResponse("");
@@ -1336,9 +1344,20 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       const entry = requireWorkspace(params[0]!);
       return handleWorkspaceResources(request, entry.id, deps.workspaceResourceBackend);
     }
+    if ((params = matchRoute(url, /^\/workspaces\/([^/]+)\/(?:properties\/)?devices$/))) {
+      const entry = requireWorkspace(params[0]!);
+      if (entry.phase.deletion || deletingAllWorkspaces || changingDevices.has(entry.id)) throw new KintsugiCoreError("workspace_device_change_refused", "This workspace is already being changed");
+      changingDevices.add(entry.id);
+      const changed = (change: WorkspaceDeviceChange) => deps.onWorkspaceDevicesChanged?.(entry.id, change);
+      try {
+        return await serializePresentationMutation(entry.id, () => url.pathname.endsWith("/properties/devices")
+          ? handleWorkspaceProperties(request, url, entry.id, workspaceTitle(entry), html => surfacePage({kind: "module-modal", dialogHtml: html}), deps.workspaceResourceBackend, { gpu: gpuProfiles, usb: usbProfiles }, changed)
+          : handleWorkspaceDeviceChange(request, entry.id, deps.workspaceResourceBackend, changed));
+      } finally { changingDevices.delete(entry.id); }
+    }
     if ((params = matchRoute(url, /^\/workspaces\/([^/]+)\/properties(?:\/(?:resources|disk|network|dns))?$/))) {
       const entry = requireWorkspace(params[0]!);
-      return handleWorkspaceProperties(request, url, entry.id, workspaceTitle(entry), html => surfacePage({kind: "module-modal", dialogHtml: html}), deps.workspaceResourceBackend);
+      return handleWorkspaceProperties(request, url, entry.id, workspaceTitle(entry), html => surfacePage({kind: "module-modal", dialogHtml: html}), deps.workspaceResourceBackend, { gpu: gpuProfiles, usb: usbProfiles });
     }
 
     if ((params = matchRoute(url, /^\/workspaces\/([^/]+)\/network$/))) {

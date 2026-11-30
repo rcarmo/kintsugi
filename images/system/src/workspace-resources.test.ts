@@ -22,7 +22,7 @@ async function setup() {
     if (args[0] === "update") { if(args.includes("--memory")) c.HostConfig.Memory = Number(args[args.indexOf("--memory")+1]); if(args.includes("--memory-swap")) c.HostConfig.MemorySwap = Number(args[args.indexOf("--memory-swap")+1]); if(args.includes("--cpus")) c.HostConfig.NanoCpus = Number(args[args.indexOf("--cpus")+1])*1e9; if(args.includes("--pids-limit")) c.HostConfig.PidsLimit = Number(args[args.indexOf("--pids-limit")+1]); return c.Id; }
     throw Error("Unexpected Docker operation");
   }
-  const create = (swap = 0, swapSupported = true, usbGrantCurrent?: Parameters<typeof createWorkspaceResourceControl>[0]["usbGrantCurrent"], prepareUsbGrant?: Parameters<typeof createWorkspaceResourceControl>[0]["prepareUsbGrant"]) => createWorkspaceResourceControl({ usbGrantCurrent, prepareUsbGrant, appData:join(directory,"app"), pids:4096, policyFile: join(directory, "global-policy.json"), swap, swapSupported, memory: 8*GiB, cpus: 6, cgroupParent: "/fixture/workloads", file, docker, now: () => time, readOom: async c => kills.get(c.Id) ?? 0, sample: async c => c.State.Running ? {tasks:64,memory: 128*1024**2,memoryPeak:256*1024**2,swap:0,cpuCores:.5,effectiveMemory:c.HostConfig.Memory,effectiveAdditionalSwap:0,effectiveCpus:c.HostConfig.NanoCpus/1e9}: {}, park: async id => { parked.push(id); } });
+  const create = (swap = 0, swapSupported = true, usbGrantCurrent?: Parameters<typeof createWorkspaceResourceControl>[0]["usbGrantCurrent"], prepareUsbGrant?: Parameters<typeof createWorkspaceResourceControl>[0]["prepareUsbGrant"], replaceDevices?: Parameters<typeof createWorkspaceResourceControl>[0]["replaceDevices"]) => createWorkspaceResourceControl({ usbGrantCurrent, prepareUsbGrant, replaceDevices, appData:join(directory,"app"), pids:4096, policyFile: join(directory, "global-policy.json"), swap, swapSupported, memory: 8*GiB, cpus: 6, cgroupParent: "/fixture/workloads", file, docker, now: () => time, readOom: async c => kills.get(c.Id) ?? 0, sample: async c => c.State.Running ? {tasks:64,memory: 128*1024**2,memoryPeak:256*1024**2,swap:0,cpuCores:.5,effectiveMemory:c.HostConfig.Memory,effectiveAdditionalSwap:0,effectiveCpus:c.HostConfig.NanoCpus/1e9}: {}, park: async id => { parked.push(id); } });
   return { directory, file, containers, calls, kills, failStops, parked, create, refuseUpdate: (value:boolean) => { failUpdate=value; }, advance: (ms: number) => { time += ms; } };
 }
 test("workspace defaults bound memory, CPU and processes on small and large installations", () => {
@@ -342,4 +342,30 @@ test("explicit unpark can recover a stale USB workspace detached and safely rest
   expect((await restarted.reconcile(true, ["a"])).restore).toContain("a");
   await restarted.admit("a");
   expect(calls).toEqual([false, true]);
+}));
+
+test("device changes require parking, exclude admission and edits, and leave other workspaces responsive", () => fixture(async f => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const control = f.create(0, true, undefined, undefined, async (id, source, change) => {
+    expect([id, source, change]).toEqual(["a", "a", { gpu: "mali" }]);
+    entered.resolve();
+    await release.promise;
+  });
+  await expect(control.changeDevices("a", { gpu: "mali" })).rejects.toThrow("Park the workspace");
+  const limits = { memory: 2 * GiB, additionalSwap: 0, cpus: 2, pids: 512 };
+  const before = await control.configure("a", limits);
+  await control.park("a");
+  const parked = join(f.directory, "app", "workspaces", "a", "metadata", "parked");
+  await Bun.write(parked, "");
+  const changed = control.changeDevices("a", { gpu: "mali" });
+  try {
+    await entered.promise;
+    await expect(control.admit("a", true)).rejects.toThrow("device change");
+    await expect(control.configure("a", limits)).rejects.toThrow("device change");
+    await expect(control.changeDevices("a", { gpu: null })).rejects.toThrow("already in progress");
+    await control.admit("b");
+  } finally { release.resolve(); await changed; }
+  expect((await control.inspect("a")).desired).toEqual(before.desired);
+  expect(control.status().workspaces.a?.desiredRunning).toBe(false);
 }));

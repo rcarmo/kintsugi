@@ -1,10 +1,12 @@
+import { workspaceDeviceChangeSchema, type WorkspaceDeviceChange } from "@kintsugi/shared/workspace-devices";
+import { hostRequest } from "@kintsugi/host/control";
 import { Value } from "typebox/value";
 import { readJsonObject, type JsonObject } from "@kintsugi/core";
 import { domId, escapeHtml, errorMessage, workspaceModuleModalFrameId } from "@kintsugi/shared";
 import { workspaceResourceChangeSchema, type WorkspaceResourceChange, type WorkspaceResourceSnapshot } from "@kintsugi/shared/workspace-resources";
 import { GiB, workspaceDiskSizeSchema, type WorkspaceDiskSnapshot } from "@kintsugi/shared/workspace-disk";
 import { networkModeSchema, parseNetworkConfiguration } from "@kintsugi/shared/network-policy";
-import { inspectWorkspaceDisk, growWorkspaceDisk, inspectWorkspaceResources, configureWorkspaceResources, getWorkspaceNetworkMode, getAppliedWorkspaceNetwork, workspaceNetworkRestartRequired, setWorkspaceNetworkMode, getNetworkConfiguration, setNetworkConfiguration } from "@kintsugi/workspace";
+import { inspectWorkspaceDisk, growWorkspaceDisk, inspectWorkspaceResources, configureWorkspaceResources, getWorkspaceNetworkMode, getAppliedWorkspaceNetwork, workspaceNetworkRestartRequired, setWorkspaceNetworkMode, getNetworkConfiguration, setNetworkConfiguration, workspaceGpuProfiles, workspaceUsbProfiles } from "@kintsugi/workspace";
 import { buttonHtml } from "@kintsugi/design-system/button";
 import { actionLinkHtml } from "@kintsugi/design-system/action-link";
 import { dialogHtml } from "@kintsugi/design-system/dialog";
@@ -16,10 +18,11 @@ import { jsonResponse, response, stream, update, wantsStream } from "@kintsugi/s
 export interface WorkspaceResourceBackend {
   inspect(id: string): Promise<WorkspaceResourceSnapshot>;
   configure(id: string, changes: WorkspaceResourceChange): Promise<WorkspaceResourceSnapshot>;
+  changeDevices?(id: string, change: WorkspaceDeviceChange): Promise<void>;
   inspectDisk?(id: string): Promise<WorkspaceDiskSnapshot | null>;
   growDisk?(id: string, limitGiB: number): Promise<WorkspaceDiskSnapshot>;
 }
-export const defaultWorkspaceResourceBackend: WorkspaceResourceBackend = { inspect: inspectWorkspaceResources, configure: configureWorkspaceResources, inspectDisk: inspectWorkspaceDisk, growDisk: growWorkspaceDisk };
+export const defaultWorkspaceResourceBackend: WorkspaceResourceBackend = { inspect: inspectWorkspaceResources, configure: configureWorkspaceResources, inspectDisk: inspectWorkspaceDisk, growDisk: growWorkspaceDisk, async changeDevices(id, change) { await hostRequest({ operation: "resources", action: "devices", workspaceId: id, change }); } };
 const MiB=1024**2;
 const e=escapeHtml;
 const bytes=(n:number|undefined)=>n===undefined?"Unavailable":`${(n/MiB).toLocaleString(undefined,{maximumFractionDigits:1})} MiB`;
@@ -50,7 +53,55 @@ export async function handleWorkspaceResources(request:Request,id:string,backend
   }catch(error){return jsonResponse({error:{code:changes?"workspace_resource_change_refused":"workspace_resources_unavailable",message:errorMessage(error)}},{status:changes?409:503});}
 }
 
-async function renderProperties(id:string,title:string,backend:WorkspaceResourceBackend,error="",notice="",proposal?:WorkspaceResourceChange):Promise<string>{
+async function deviceInput(request: Request): Promise<WorkspaceDeviceChange> {
+  let choice: JsonObject;
+  if (request.headers.get("content-type")?.includes("application/json")) choice = await readJsonObject(request);
+  else {
+    const form = await request.formData();
+    choice = {};
+    for (const kind of ["gpu", "usb"]) {
+      const selection = form.get(kind);
+      if (selection === "__keep") continue;
+      if (selection instanceof File) throw new Error("Choose an approved device profile");
+      if (selection !== null) choice[kind] = selection === "" ? null : selection;
+    }
+  }
+  if (!Value.Check(workspaceDeviceChangeSchema, choice)) throw new Error("Select an approved profile or Off for GPU or USB access");
+  return choice;
+}
+
+export async function handleWorkspaceDeviceChange(request: Request, id: string, backend = defaultWorkspaceResourceBackend, changed?: (change: WorkspaceDeviceChange) => void): Promise<Response> {
+  if (request.method !== "POST") return response("Method not allowed", { status: 405, headers: { allow: "POST" } });
+  let choice: WorkspaceDeviceChange;
+  try { choice = await deviceInput(request); }
+  catch (error) { return jsonResponse({ error: { code: "invalid_workspace_devices", message: errorMessage(error) } }, { status: 400 }); }
+  try {
+    if (!backend.changeDevices) throw new Error("Device changes require a newer Kintsugi System");
+    await backend.changeDevices(id, choice);
+    changed?.(choice);
+    return jsonResponse({ updated: true, restartRequired: true });
+  } catch (error) {
+    return jsonResponse({ error: { code: "workspace_device_change_refused", message: errorMessage(error) } }, { status: 409 });
+  }
+}
+
+type DeviceCatalogues = { gpu: typeof workspaceGpuProfiles; usb: typeof workspaceUsbProfiles };
+const deviceCatalogues: DeviceCatalogues = { gpu: workspaceGpuProfiles, usb: workspaceUsbProfiles };
+
+async function deviceSection(base: string, catalogues: DeviceCatalogues, snapshot?: WorkspaceResourceSnapshot): Promise<string> {
+  if (!snapshot?.deviceEditing) return "";
+  const title = '<section><h3>GPU and USB access</h3>';
+  if (snapshot.deviceEditing === "privileged") return `${title}<p>Docker support gives this workspace broad host device access. Limited grants do not apply.</p></section>`;
+  if (snapshot.state.running) return `${title}<p>Park this workspace before changing its devices. This closes running sessions.</p></section>`;
+  const choice = (name: string, label: string, current: string | undefined, profiles: Array<{ id: string; label: string }>) => `<label class="settings-field"><span class="settings-field-label">${label}</span><select class="text-field" name="${name}"><option value="__keep">${current ? `Keep ${e(profiles.find(profile => profile.id === current)?.label ?? current)}` : 'Keep off'}</option><option value="">Off</option>${profiles.map(profile => `<option value="${e(profile.id)}">${e(profile.label)}</option>`).join("")}</select></label>`;
+  const [gpu, usb] = await Promise.allSettled([catalogues.gpu(), catalogues.usb()]);
+  const usbChoices = usb.status === "fulfilled" ? usb.value.map(profile => ({ id: profile.id, label: `${profile.label} (${profile.access === "read-only" ? "read-only open" : "read-write"})` })) : [];
+  const status = snapshot.hardware?.usbDetached ? '<p>USB is detached. Choose an approved connection to attach it again.</p>' : '';
+  const inventory = [gpu, usb].some(result => result.status === "rejected") ? '<p>Some approved profiles couldn’t be loaded. Refresh to try again.</p>' : '';
+  return `${title}<p>Changes take effect when you unpark. Your files and installed tools stay in place. Only grant USB access to workspaces you trust.</p>${status}${inventory}<form method="post" action="${base}/devices" class="form-stack">${choice("gpu", "GPU access", snapshot.hardware?.gpuProfile, gpu.status === "fulfilled" ? gpu.value : [])}${choice("usb", "USB access", snapshot.hardware?.usbProfile, usbChoices)}${submit("Save device grants")}</form></section>`;
+}
+
+async function renderProperties(id:string,title:string,backend:WorkspaceResourceBackend,catalogues:DeviceCatalogues,error="",notice="",proposal?:WorkspaceResourceChange):Promise<string>{
   let s:WorkspaceResourceSnapshot|undefined;let unavailable="";
   try{s=await backend.inspect(id);}catch(failure){unavailable=errorMessage(failure);}
   const config=await getNetworkConfiguration(),applied=getAppliedWorkspaceNetwork(id),mode=getWorkspaceNetworkMode(id),restart=await workspaceNetworkRestartRequired(id);
@@ -69,6 +120,7 @@ async function renderProperties(id:string,title:string,backend:WorkspaceResource
     row("CPU use / effective quota",`${s.usage.cpuCores?.toFixed(2)??"Unavailable"} / ${s.usage.effectiveCpus?.toFixed(2)??"Unavailable"} cores`),
     row("Tasks used / effective limit",`${s.usage.tasks??"Unavailable"} / ${s.usage.effectivePids??"Unavailable"}`),
   ) : `<p class="settings-error" role="alert">${e(unavailable)}</p>`;
+  const devices = await deviceSection(base, catalogues, s);
   const diagnostics = s ? more("Container and restart details",readings(
     row("Container",s.containerId), row("Image",s.image), row("CPU affinity",s.affinity||"All permitted CPUs"),
     ...(s.hardware?.gpuProfile ? [row("GPU grant", s.hardware.gpuProfile)] : []),
@@ -117,6 +169,7 @@ async function renderProperties(id:string,title:string,backend:WorkspaceResource
       <section><div class="workspace-properties-toolbar"><h3>Overview</h3>${refresh}</div>${usage}${diagnostics}</section>
       ${s?`<section><h3>Resource limits</h3>${limitStatus}${resourceForm}${more("Applied limits and shared capacity",appliedLimits+capacity)}</section>`:""}
       <section><h3>Storage</h3>${diskForm}</section>
+      ${devices}
       <section><h3>Workspace network</h3>${networkStatus}${networkForm}${appliedNetwork}</section>
       <section><h3>Installation settings</h3>${more("LAN and DNS for all workspaces",installationForm)}</section>
       ${deleteSection}
@@ -124,7 +177,7 @@ async function renderProperties(id:string,title:string,backend:WorkspaceResource
   });
 }
 
-export async function handleWorkspaceProperties(request:Request,url:URL,id:string,title:string,modalPage:(html:string)=>Promise<Response>,backend=defaultWorkspaceResourceBackend):Promise<Response>{
+export async function handleWorkspaceProperties(request:Request,url:URL,id:string,title:string,modalPage:(html:string)=>Promise<Response>,backend=defaultWorkspaceResourceBackend, catalogues=deviceCatalogues, changed?: (change: WorkspaceDeviceChange) => void):Promise<Response>{
   if(!["GET","POST"].includes(request.method))return response("Method not allowed",{status:405,headers:{allow:"GET, POST"}});
   let error="",notice="",proposal:WorkspaceResourceChange|undefined;
   if(request.method==="POST")try{
@@ -137,10 +190,17 @@ export async function handleWorkspaceProperties(request:Request,url:URL,id:strin
       if (disk.requestedLimitGiB) throw Error("The disk did not finish growing. Try again.");
       notice = `Disk limit: ${disk.limitGiB} GiB.`;
     }
+    else if (url.pathname.endsWith("/devices")) {
+      if (!backend.changeDevices) throw new Error("Device changes require a newer Kintsugi System");
+      const change = await deviceInput(request);
+      await backend.changeDevices(id, change);
+      changed?.(change);
+      notice = "Device grants saved. Unpark to apply them.";
+    }
     else if(url.pathname.endsWith("/network")){const data=await request.formData();const mode=data.get("mode");if(!Value.Check(networkModeSchema,mode))throw Error("Select off, lan, private or listed hosts.");await setWorkspaceNetworkMode(id,mode);notice="Network settings saved. Park/unpark this workspace to apply them.";}
     else if(url.pathname.endsWith("/dns")){const data=await request.formData();if(data.get("confirmGlobalNetworkChange")!=="on")throw Error("Confirm that the LAN and DNS settings apply installation-wide.");const list=(key:string)=>String(data.get(key)??"").split(/[\s,]+/).filter(Boolean);await setNetworkConfiguration(parseNetworkConfiguration({cidrs:list("cidrs"),dns:list("dns"),search:list("search")}));notice="Installation network settings saved. Park/unpark affected workspaces to apply them.";}
     else return response("Not found",{status:404});
   }catch(failure){error=errorMessage(failure);}
-  const html=await renderProperties(id,title,backend,error,notice,proposal);
+  const html=await renderProperties(id,title,backend,catalogues,error,notice,proposal);
   return wantsStream(request)?stream(update(workspaceModuleModalFrameId,html),{status:error?422:200}):modalPage(html);
 }

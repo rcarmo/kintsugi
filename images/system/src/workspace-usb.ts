@@ -1,3 +1,4 @@
+import { workspaceDeviceAuthorizationLabel } from "../../../packages/shared/src/workspace-devices.ts";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { readTextIfExists, writeJsonAtomic } from "../../../packages/core/src/fs.ts";
@@ -35,11 +36,11 @@ export function createWorkspaceUsbController(log: (message: string) => void, pat
   let approvals: WorkspaceUsbApproval[] = [];
   let published: string | undefined;
   let lastError: string | undefined;
-  const leases = new Map<string, { profile?: WorkspaceUsbProfile; readFailed?: boolean; withdrawn?: boolean }>();
+  const leases = new Map<string, { profile?: WorkspaceUsbProfile; authorization?: string; readFailed?: boolean; withdrawn?: boolean }>();
   const removed = new Set<string>();
   const specPath = (id: string) => join(paths.cdi, `${usbCdiName(id)}.json`);
-  const detachedPath = (id: string) => join(paths.detached, `${usbCdiName(id)}.json`);
-  const previouslyDetached = async (id: string) => await readTextIfExists(detachedPath(id)) !== undefined;
+  const detachedPath = (id: string, authorization?: string) => join(paths.detached, `${usbCdiName(authorization === undefined ? id : `${id}\0${authorization}`)}.json`);
+  const previouslyDetached = async (id: string, authorization?: string) => await readTextIfExists(detachedPath(id, authorization)) !== undefined;
   const detachedMarker = join(paths.cdi, "..", "usb-detached.json");
   const witnessDirectory = (id: string) => join(paths.cdi, "..", "usb-attachments", usbCdiName(id));
   const isRemoved = (profile: WorkspaceUsbProfile) => removed.has(profile.fingerprint);
@@ -67,8 +68,8 @@ export function createWorkspaceUsbController(log: (message: string) => void, pat
     release,
     async prune(ids: string[]) {
       const known = new Set(ids);
-      for (const id of leases.keys()) if (!known.has(id)) {
-        try { await release(id); await rm(detachedPath(id), { force: true }); }
+      for (const [id, lease] of leases) if (!known.has(id)) {
+        try { await release(id); await rm(detachedPath(id, lease.authorization), { force: true }); }
         catch (error) { log(`Could not remove USB state for ${id}: ${String(error)}`); }
       }
     },
@@ -78,11 +79,13 @@ export function createWorkspaceUsbController(log: (message: string) => void, pat
     },
     async current(id: string, labels: Record<string, string>, running: boolean): Promise<boolean> {
       if (!hasWorkspaceUsbGrant(labels)) return true;
-      const lease = leases.get(id);
+      const authorization = labels[workspaceDeviceAuthorizationLabel];
+      const existing = leases.get(id);
+      const lease = existing?.authorization === authorization ? existing : undefined;
       if (running && (!lease || lease.withdrawn)) return false;
       if (lease && !lease.profile && !lease.withdrawn) return true;
       try {
-        if (!running && await previouslyDetached(id)) return true;
+        if (!running && await previouslyDetached(id, authorization)) return true;
         const valid = !!await matching(labels);
         if (lease) lease.readFailed = false;
         return valid;
@@ -98,7 +101,8 @@ export function createWorkspaceUsbController(log: (message: string) => void, pat
     async admit({ workspaceId, labels, recover, detached, peers }: UsbAdmission): Promise<boolean | undefined> {
       if (!hasWorkspaceUsbGrant(labels)) return;
       let profile: WorkspaceUsbProfile | undefined;
-      const stayDetached = detached || await previouslyDetached(workspaceId);
+      const authorization = labels[workspaceDeviceAuthorizationLabel];
+      const stayDetached = detached || await previouslyDetached(workspaceId, authorization);
       if (!stayDetached) {
         try { profile = await matching(labels); }
         catch (error) {
@@ -112,9 +116,9 @@ export function createWorkspaceUsbController(log: (message: string) => void, pat
       // The witness path is unique to this admission, so a cached grant cannot be
       // re-enabled by creating a fresh grant for the same workspace later.
       await rm(witnessDirectory(workspaceId), { recursive: true, force: true });
-      leases.set(workspaceId, { profile });
+      leases.set(workspaceId, { profile, authorization });
       try {
-        if (!profile) await writeJsonAtomic(detachedPath(workspaceId), { detached: true }, { mode: 0o600 });
+        if (!profile) await writeJsonAtomic(detachedPath(workspaceId, authorization), { detached: true }, { mode: 0o600 });
         await writeJsonAtomic(marker, { attached: !!profile }, { mode: 0o644 });
         await writeJsonAtomic(specPath(workspaceId), usbCdiSpec(workspaceId, profile, marker), { mode: 0o644 });
         if (profile && !await matching(labels)) throw new Error("USB connection changed while starting the workspace.");

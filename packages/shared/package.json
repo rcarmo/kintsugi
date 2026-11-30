@@ -16,6 +16,7 @@
     "./network-compatibility": "./src/network-compatibility.ts",
     "./publishing": "./src/publishing.ts",
     "./system-version": "./src/system-version.ts",
+    "./workspace-devices": "./src/workspace-devices.ts",
     "./workspace-usb": "./src/workspace-usb.ts",
     "./workspace-gpu": "./src/workspace-gpu.ts",
     "./workspace-disk": "./src/workspace-disk.ts",

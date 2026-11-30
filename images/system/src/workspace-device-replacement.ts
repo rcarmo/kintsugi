@@ -1,0 +1,286 @@
+import { mkdir, mkdtemp, open, readdir, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { Type, type Static } from "typebox";
+import { Value } from "typebox/value";
+import type { JsonObject } from "../../../packages/core/src/json.ts";
+import { isJsonObject } from "../../../packages/core/src/json-request.ts";
+import { readTextIfExists, writeJsonAtomic } from "../../../packages/core/src/fs.ts";
+import { workspaceBaseImageLabel, workspaceDeviceAuthorizationLabel, workspaceDeviceBackupPrefix, workspaceDeviceCandidatePrefix, workspaceDeviceChangeMarkers, workspaceDeviceSnapshotLabel, workspaceDeviceSnapshotPattern, workspaceDeviceVolumeNames, workspaceDeviceVolumesLabel, workspaceGpuLabel, type WorkspaceDeviceChange } from "../../../packages/shared/src/workspace-devices.ts";
+import { workspaceMaliGpu as mali } from "../../../packages/shared/src/workspace-gpu.ts";
+import { usbApprovalReceipt, usbCdiDevice, workspaceUsbGrantLabel, workspaceUsbLabel } from "../../../packages/shared/src/workspace-usb.ts";
+import { requireWorkspaceGpuProfile, workspaceGpuGroupsScript, workspaceGpuProfiles } from "../../../packages/workspace/src/gpu.ts";
+import { requireWorkspaceUsbProfile, workspaceUsbProfiles } from "../../../packages/workspace/src/usb.ts";
+import { command } from "./process.ts";
+
+const driverSchema = Type.Object({ Driver: Type.String() });
+const importMessageSchema = Type.Object({ error: Type.Optional(Type.String()) });
+const snapshotTimeout = 600_000;
+const idSchema = Type.String({ pattern: "^[0-9a-f]{64}$" });
+const workspaceIdSchema = Type.String({ pattern: "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$" });
+const journalSchema = Type.Object({ source: idSchema, target: Type.Optional(idSchema), nonce: Type.String({ pattern: "^[a-f0-9]{32}$" }), previousSnapshot: Type.Optional(Type.String()) }, { additionalProperties: false });
+type Journal = Static<typeof journalSchema>;
+const containerSchema = Type.Object({
+  Id: idSchema, Name: Type.String(), Image: Type.String(),
+  Config: Type.Object({ Labels: Type.Record(Type.String(), Type.String()) }),
+  State: Type.Object({ Running: Type.Boolean(), Paused: Type.Boolean(), Restarting: Type.Boolean() }),
+  HostConfig: Type.Object({ Privileged: Type.Boolean() }),
+  Mounts: Type.Array(Type.Object({ Type: Type.String(), Name: Type.Optional(Type.String()), Destination: Type.String(), RW: Type.Boolean() })),
+  NetworkSettings: Type.Object({ Networks: Type.Record(Type.String(), Type.Object({})) }),
+});
+type Container = Static<typeof containerSchema>;
+const ownerLabel = "com.kintsugi.workspace-id";
+const typeLabel = "com.kintsugi.type";
+const candidateLabel = "com.kintsugi.device-replacement";
+const snapshotKindLabel = "com.kintsugi.workspace-image.kind=workspace-device-snapshot";
+const stateDir = "/data/supervisor/device-replacements";
+const owned = (c: Container, id: string) => c.Config.Labels[typeLabel] === "workspace" && c.Config.Labels[ownerLabel] === id;
+const stopped = (c: Container) => !c.State.Running && !c.State.Paused && !c.State.Restarting;
+const objectList = (value: JsonObject[string]) => Array.isArray(value) ? value.filter(isJsonObject).map(entry => ({ ...entry })) : [];
+function configObject(value: Container["Config"] | Container["HostConfig"] | Container["NetworkSettings"]["Networks"][string]): JsonObject {
+  if (!isJsonObject(value)) throw new Error("Docker returned an invalid container configuration");
+  return value;
+}
+
+type Profiles = { gpu: Awaited<ReturnType<typeof workspaceGpuProfiles>>; usb: Awaited<ReturnType<typeof workspaceUsbProfiles>> };
+export function replacementConfiguration(container: Container, id: string, change: WorkspaceDeviceChange, profiles: Profiles, nonce: string, image: string) {
+  const labels = { ...container.Config.Labels };
+  const host = { ...configObject(container.HostConfig) };
+  let devices = objectList(host.Devices);
+  let requests = objectList(host.DeviceRequests);
+  let mounts = objectList(host.Mounts);
+  const binds = Array.isArray(host.Binds) ? [...host.Binds] : [];
+  const anonymousVolumes = new Set(workspaceDeviceVolumeNames(labels[workspaceDeviceVolumesLabel]));
+  const usbDevice = usbCdiDevice(id);
+  let groups: number[] | undefined;
+  if (change.gpu !== undefined) {
+    if (labels[workspaceGpuLabel]) {
+      // Prior releases used direct mappings or one CDI request only for the GPU grant.
+      devices = devices.filter(device => !String(device.PathInContainer).match(/^\/dev\/(dri\/renderD\d+|accel\/accel\d+|mali\d+|kfd)$/));
+      requests = requests.filter(request => request.Driver !== "cdi" || (Array.isArray(request.DeviceIDs) && request.DeviceIDs.includes(usbDevice)));
+      mounts = mounts.filter(mount => mount.Target !== mali.libraryTarget && mount.Target !== mali.icdTarget);
+    }
+    delete labels[workspaceGpuLabel];
+    groups = [];
+    if (change.gpu !== null) {
+      const profile = requireWorkspaceGpuProfile(profiles.gpu, change.gpu, false);
+      labels[workspaceGpuLabel] = profile.id;
+      if ("cdi" in profile) requests.push({ Driver: "cdi", DeviceIDs: [profile.cdi] });
+      else {
+        for (const path of profile.devices) devices.push({ PathOnHost: path, PathInContainer: path, CgroupPermissions: "rw" });
+        groups = profile.groups;
+        if (profile.runtime === "mali-r53p0") mounts.push(
+          { Type: "bind", Source: mali.librarySource, Target: mali.libraryTarget, ReadOnly: true },
+          { Type: "bind", Source: mali.icdSource, Target: mali.icdTarget, ReadOnly: true },
+        );
+      }
+    }
+  }
+  if (change.usb !== undefined) {
+    requests = requests.filter(request => request.Driver !== "cdi" || !Array.isArray(request.DeviceIDs) || !request.DeviceIDs.includes(usbDevice));
+    delete labels[workspaceUsbLabel];
+    delete labels[workspaceUsbGrantLabel];
+    // A new approval must not inherit a detached decision from a previous grant.
+    labels[workspaceDeviceAuthorizationLabel] = nonce;
+    if (change.usb !== null) {
+      const profile = requireWorkspaceUsbProfile(profiles.usb, change.usb, false);
+      requests.push({ Driver: "cdi", DeviceIDs: [usbDevice] });
+      labels[workspaceUsbLabel] = profile.id;
+      labels[workspaceUsbGrantLabel] = usbApprovalReceipt(profile);
+    }
+  }
+  // Inspect resolves anonymous volumes. Bind to the same volume names so the
+  // replacement cannot silently get a fresh empty volume at the same destination.
+  for (const volume of container.Mounts.filter(mount => mount.Type === "volume")) {
+    if (!volume.Name) throw new Error("Could not find the original workspace volume");
+    const previous = mounts.find(mount => mount.Target === volume.Destination);
+    if (previous) {
+      if (!previous.Source) anonymousVolumes.add(volume.Name);
+      if (previous.Type !== "volume") throw new Error("Workspace volume conflicts with a new device mount");
+      previous.Source = volume.Name;
+      const volumeOptions = isJsonObject(previous.VolumeOptions) ? previous.VolumeOptions : {};
+      previous.VolumeOptions = { ...volumeOptions, NoCopy: true };
+    } else if (!binds.some(bind => String(bind).split(":")[1] === volume.Destination)) {
+      const implicit = binds.indexOf(volume.Destination);
+      if (implicit >= 0) binds.splice(implicit, 1);
+      anonymousVolumes.add(volume.Name);
+      mounts.push({ Type: "volume", Source: volume.Name, Target: volume.Destination, ReadOnly: !volume.RW, VolumeOptions: { NoCopy: true } });
+    }
+  }
+  if (groups !== undefined && container.Mounts.some(({ Destination: mounted }) =>
+    ["/etc/kintsugi/device-groups.sh", "/etc/systemd/system/kintsugi-tmux.service.d/90-workspace-devices.conf"].some(path =>
+      mounted === "/" || path === mounted || path.startsWith(`${mounted}/`)))) throw new Error("A workspace mount overlaps the GPU group configuration");
+  if (anonymousVolumes.size) labels[workspaceDeviceVolumesLabel] = [...anonymousVolumes].join(",");
+  const endpoints: JsonObject = {};
+  for (const [network, endpoint] of Object.entries(container.NetworkSettings.Networks)) {
+    const original = configObject(endpoint);
+    const config: JsonObject = {};
+    for (const key of ["IPAMConfig", "Links", "Aliases", "DriverOpts", "GwPriority"]) if (original[key] !== undefined) config[key] = original[key];
+    endpoints[network] = config;
+  }
+  labels[candidateLabel] = nonce;
+  labels[workspaceBaseImageLabel] ??= container.Image;
+  labels[workspaceDeviceSnapshotLabel] = `kintsugi-device-snapshot:${nonce}`;
+  return { groups, body: {
+    ...configObject(container.Config), Image: image, Labels: labels,
+    HostConfig: { ...host, Binds: binds, AutoRemove: false, RestartPolicy: { Name: "no" }, Mounts: mounts, Devices: devices, DeviceRequests: requests },
+    NetworkingConfig: { EndpointsConfig: endpoints },
+  } };
+}
+
+export function createWorkspaceDeviceReplacer(options: { directory?: string; markerDirectory?: string; socket?: string; log?: (message: string) => void; gpuProfiles?: typeof workspaceGpuProfiles; usbProfiles?: typeof workspaceUsbProfiles } = {}) {
+  const directory = options.directory ?? stateDir;
+  const markers = options.markerDirectory ?? (options.directory ? join(options.directory, "markers") : workspaceDeviceChangeMarkers);
+  const socket = options.socket ?? "/var/run/docker.sock";
+  const journalPath = (id: string) => join(directory, `${id}.json`);
+  const markerPath = (id: string) => join(markers, `${id}.json`);
+  async function sync(path: string) {
+    const handle = await open(path, "r");
+    try { await handle.sync(); } finally { await handle.close(); }
+  }
+  async function saveJournal(id: string, journal: Journal) {
+    await writeJsonAtomic(journalPath(id), journal, { mode: 0o600 });
+    await sync(journalPath(id));
+    await sync(directory);
+  }
+  const names = (id: string, journal: Journal) => ({ canonical: `kintsugi-${id}`, candidate: `${workspaceDeviceCandidatePrefix}${journal.nonce}`, backup: `${workspaceDeviceBackupPrefix}${journal.nonce}`, snapshot: `kintsugi-device-snapshot:${journal.nonce}` });
+  async function request(method: string, path: string, body?: JsonObject) {
+    return fetch(`http://docker${path}`, { unix: socket, method, headers: body === undefined ? undefined : { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(60_000) });
+  }
+  async function snapshotWorkspace(source: Container, snapshot: string) {
+    const info = await request("GET", "/info");
+    if (!info.ok) throw new Error(`Could not identify Docker storage (HTTP ${info.status})`);
+    const { Driver } = Value.Parse(driverSchema, await info.json());
+    if (Driver !== "erofs") {
+      await command(["docker", "--host", `unix://${socket}`, "commit", "--no-pause", "--change", `LABEL ${snapshotKindLabel}`, source.Id, snapshot], undefined, snapshotTimeout);
+      return;
+    }
+    // EROFS's containerd differ cannot commit the active workspace layer. Its
+    // export path can read the merged filesystem, without exporting volumes.
+    const signal = AbortSignal.timeout(snapshotTimeout);
+    const exported = await fetch(`http://docker/containers/${source.Id}/export`, { unix: socket, signal });
+    if (!exported.ok || !exported.body) throw new Error(`Could not export the parked workspace (HTTP ${exported.status})`);
+    const [repo, tag] = snapshot.split(":");
+    const query = new URLSearchParams({ fromSrc: "-", repo: repo!, tag: tag!, changes: `LABEL ${snapshotKindLabel}` });
+    const imported = await fetch(`http://docker/images/create?${query}`, { unix: socket, method: "POST", body: exported.body, signal });
+    if (!imported.ok) throw new Error(`Could not import the private workspace image (HTTP ${imported.status})`);
+    // Docker reports failures from a streaming import as JSON under HTTP 200.
+    for (const line of (await imported.text()).split("\n").filter(Boolean)) {
+      const message = Value.Parse(importMessageSchema, JSON.parse(line));
+      if (message.error) throw new Error(`Could not import the private workspace image: ${message.error.slice(0, 500)}`);
+    }
+  }
+  async function inspect(name: string): Promise<Container | undefined> {
+    const result = await request("GET", `/containers/${encodeURIComponent(name)}/json`);
+    if (result.status === 404) return;
+    if (!result.ok) throw new Error(`Could not inspect workspace container (Docker HTTP ${result.status})`);
+    const value = await result.json();
+    if (!Value.Check(containerSchema, value)) throw new Error("Docker returned an invalid workspace container");
+    return value;
+  }
+  async function operation(method: "POST" | "DELETE", path: string, action: string, body?: JsonObject) {
+    const result = await request(method, path, body);
+    if (!result.ok) {
+      const error = await result.text();
+      throw new Error(`Could not ${action}: ${error.slice(0, 500)}`);
+    }
+    return result;
+  }
+  const rename = (id: string, name: string) => operation("POST", `/containers/${id}/rename?name=${encodeURIComponent(name)}`, "rename the stopped workspace");
+  const remove = (id: string) => operation("DELETE", `/containers/${id}?v=false`, "retire the old container without removing its volumes");
+  async function cleanImage(reference: string | undefined) {
+    if (reference === undefined || !workspaceDeviceSnapshotPattern.test(reference)) return;
+    const result = await request("DELETE", `/images/${encodeURIComponent(reference)}?noprune=true`);
+    if (!result.ok && result.status !== 404) options.log?.(`Could not retire private workspace snapshot (${result.status})`);
+  }
+
+  async function recover(id: string): Promise<void> {
+    if (!Value.Check(workspaceIdSchema, id)) throw new Error("Invalid workspace ID");
+    const text = await readTextIfExists(journalPath(id));
+    if (text === undefined) { await rm(markerPath(id), { force: true }); return; }
+    await writeJsonAtomic(markerPath(id), { changing: true }, { mode: 0o644 });
+    const journal = Value.Parse(journalSchema, JSON.parse(text));
+    const { canonical, candidate, backup, snapshot } = names(id, journal);
+    const [source, target] = await Promise.all([inspect(journal.source), inspect(journal.target ?? candidate)]);
+    if (source && (!stopped(source) || !owned(source, id) || ![`/${canonical}`, `/${backup}`].includes(source.Name))) throw new Error("Original workspace changed during device replacement");
+    if (target && (!stopped(target) || !owned(target, id) || target.Config.Labels[candidateLabel] !== journal.nonce || ![`/${canonical}`, `/${candidate}`].includes(target.Name))) throw new Error("Replacement workspace changed during device replacement");
+    if (!source && (!journal.target || !target)) throw new Error("Both workspace containers are missing; the recovery record has been kept");
+    if (journal.target && target) {
+      if (source?.Name === `/${canonical}`) await rename(source.Id, backup);
+      if (target.Name !== `/${canonical}`) {
+        try { await rename(target.Id, canonical); }
+        catch (error) {
+          // A lost response does not prove the rename failed. If the candidate
+          // is still staged, restore the visible original and keep the journal.
+          if (source && (await inspect(target.Id))?.Name === `/${candidate}` && !await inspect(canonical)) await rename(source.Id, canonical);
+          throw error;
+        }
+      }
+      if (source) await remove(source.Id);
+      await cleanImage(journal.previousSnapshot);
+    } else {
+      if (source?.Name === `/${backup}`) await rename(source.Id, canonical);
+      if (target) await remove(target.Id);
+      await cleanImage(snapshot);
+    }
+    await rm(journalPath(id), { force: true });
+    await sync(directory);
+    await rm(markerPath(id), { force: true });
+  }
+  return {
+    recover,
+    pending: (id: string) => Bun.file(journalPath(id)).exists(),
+    async recoverAll() {
+      await mkdir(directory, { recursive: true, mode: 0o700 });
+      await mkdir(markers, { recursive: true });
+      const files = new Set([...(await readdir(directory)), ...(await readdir(markers))]);
+      for (const file of files) {
+        if (!file.endsWith(".json")) continue;
+        try { await recover(file.slice(0, -5)); }
+        catch (error) { options.log?.(`Could not recover workspace device change ${file}: ${String(error)}`); }
+      }
+    },
+    async replace(id: string, expectedId: string, change: WorkspaceDeviceChange): Promise<void> {
+      await recover(id);
+      const source = await inspect(expectedId);
+      if (!source || source.Name !== `/kintsugi-${id}` || !owned(source, id) || !stopped(source)) throw new Error("Park the workspace before changing devices");
+      if (source.HostConfig.Privileged) throw new Error("Docker-support workspaces already have broad host device access");
+      const profiles: Profiles = {
+        gpu: change.gpu != null ? await (options.gpuProfiles ?? workspaceGpuProfiles)() : [],
+        usb: change.usb != null ? await (options.usbProfiles ?? workspaceUsbProfiles)() : [],
+      };
+      const journal: Journal = { source: source.Id, nonce: crypto.randomUUID().replaceAll("-", ""), previousSnapshot: source.Config.Labels[workspaceDeviceSnapshotLabel] };
+      const { candidate, snapshot } = names(id, journal);
+      const { body, groups } = replacementConfiguration(source, id, change, profiles, journal.nonce, snapshot);
+      try {
+        await writeJsonAtomic(markerPath(id), { changing: true }, { mode: 0o644 });
+        await saveJournal(id, journal);
+        // The snapshot is private and never published. Mounted data is reused
+        // by the replacement rather than copied into the snapshot.
+        await snapshotWorkspace(source, snapshot);
+        await operation("POST", `/containers/create?name=${encodeURIComponent(candidate)}`, "create the replacement workspace", body);
+        const target = await inspect(candidate);
+        if (!target) throw new Error("Docker did not retain the replacement workspace");
+        if (groups !== undefined) {
+          const staging = await mkdtemp(join(tmpdir(), "kintsugi-device-groups-"));
+          try {
+            const config = join(staging, "kintsugi");
+            const dropIn = join(staging, "systemd", "system", "kintsugi-tmux.service.d");
+            await mkdir(config, { recursive: true });
+            await mkdir(dropIn, { recursive: true });
+            await writeFile(join(config, "device-groups.sh"), `#!/bin/sh\nset -eu\n${workspaceGpuGroupsScript(groups)}\n`);
+            await writeFile(join(dropIn, "90-workspace-devices.conf"), "[Service]\nExecStartPre=+/bin/sh /etc/kintsugi/device-groups.sh\n");
+            await command(["docker", "--host", `unix://${socket}`, "cp", `${staging}/.`, `${target.Id}:/etc/`]);
+          } finally { await rm(staging, { force: true, recursive: true }); }
+        }
+        await saveJournal(id, { ...journal, target: target.Id });
+      } catch (error) {
+        try { await recover(id); }
+        catch (cleanup) { throw new AggregateError([error, cleanup], "Device change interrupted; the original workspace and recovery record were kept"); }
+        throw error;
+      }
+      // Prepared replacements are rolled forward, including after a crash between renames.
+      await recover(id);
+    },
+  };
+}

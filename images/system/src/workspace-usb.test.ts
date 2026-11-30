@@ -1,3 +1,4 @@
+import { workspaceDeviceAuthorizationLabel } from "../../../packages/shared/src/workspace-devices.ts";
 import { expect, test } from "bun:test";
 import { mkdtemp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -125,5 +126,9 @@ test("leases are exclusive, fail closed on detach, and can explicitly resume the
     expect(await restarted.current("one", labels, false)).toBe(true);
     expect(await restarted.admit(request)).toBe(true);
     expect(JSON.parse(await readFile(join(paths.cdi, `${usbCdiName("one")}.json`), "utf8")).devices[0].containerEdits.deviceNodes).toBeUndefined();
+    // An explicit new approval for this workspace can attach the current device again.
+    const renewed = { ...labels, [workspaceDeviceAuthorizationLabel]: "new-approval" };
+    expect(await restarted.admit({ ...request, labels: renewed })).toBe(false);
+    expect(await restarted.current("one", renewed, true)).toBe(true);
   } finally { await rm(root, { recursive: true, force: true }); }
 });

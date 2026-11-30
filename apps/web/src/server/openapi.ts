@@ -1,3 +1,4 @@
+import { workspaceDeviceChangeSchema } from "@kintsugi/shared/workspace-devices";
 import { instanceCredentialInputSchema } from "@kintsugi/workspace-templates";
 import { workspaceResourceChangeSchema } from "@kintsugi/shared/workspace-resources";
 import { workspaceTemplateSecretPathPermissionSchema } from "@kintsugi/workspace-templates";
@@ -78,6 +79,7 @@ export function kintsugiOpenApi(commands: WorkspaceModuleCommandHandler[], contr
       ...contributedPaths,
       "/up": { get: { summary: "Health check", responses: { "200": { description: "Kintsugi is healthy", content: { "text/plain": { schema: { type: "string" } } } } } } },
       "/workspace-usb-profiles": { get: { summary: "List connected, approved USB profiles", responses: jsonResponse("USB profile IDs, labels and access modes", { type: "object", required: ["profiles"], properties: { profiles: { type: "array", items: { type: "object", required: ["id", "label", "access"], properties: { id: { type: "string" }, label: { type: "string" }, access: { enum: ["read-only", "read-write"] } } } } } }) } },
+      "/workspaces/{id}/devices": { post: { summary: "Change GPU or USB grants for a parked workspace", description: "Omit a field to keep its grant. Set it to null to remove the grant or to an approved profile ID to attach it. Changes take effect on unpark.", parameters: [workspaceId], requestBody: jsonBody(workspaceDeviceChangeSchema), responses: { ...jsonResponse("Device grants saved", { type: "object", required: ["updated", "restartRequired"], properties: { updated: { type: "boolean" }, restartRequired: { type: "boolean" } } }), "409": errorResponse } } },
       "/workspace-gpu-profiles": { get: { summary: "List available workspace GPU profiles", responses: jsonResponse("Approved GPU profile IDs and labels", { type: "object", required: ["profiles"], properties: { profiles: { type: "array", items: { type: "object", required: ["id", "label"], properties: { id: { type: "string" }, label: { type: "string" } } } } } }) } },
       "/workspaces": {
         get: { summary: "List workspaces", responses: jsonResponse("Workspace summaries", { type: "object", required: ["workspaces"], properties: { workspaces: { type: "array", items: { $ref: "#/components/schemas/WorkspaceSummary" } } } }) },

@@ -96,6 +96,10 @@ app = createWebApp({
   events: kintsugiEvents,
   devReload: devReloadFile !== undefined,
   workspaceRemovedHandlers,
+  onWorkspaceDevicesChanged(id, change) {
+    if (change.usb === null) usbWorkspaces.delete(id);
+    else if (change.usb !== undefined) usbWorkspaces.add(id);
+  },
   async provisionWorkspace(id, options) {
     await createWorkspace({ id, events: kintsugiEvents, init: options.init, context: options.context, gpu: options.gpu, usb: options.usb, run: options.run });
     if (options.usb) usbWorkspaces.add(id);
@@ -383,6 +387,7 @@ const server = Bun.serve<SocketData>({
     const staticResponse = await serveStatic(url.pathname, request);
     if (staticResponse) return staticResponse;
 
+    if (request.method === "POST" && /^\/workspaces\/[^/]+\/(?:properties\/)?devices$/.test(url.pathname)) server.timeout(request, 0);
     return await compressDynamicResponse(request, await app.fetch(request));
   },
   websocket: {
