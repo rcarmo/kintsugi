@@ -1,3 +1,5 @@
+import { hasWorkspaceUsbGrant, workspaceUsbLabel } from "../../../packages/shared/src/workspace-usb.ts";
+import type { UsbAdmission } from "./workspace-usb.ts";
 import { chown, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { readCgroupResourceCounter, unavailableResourceCounter, type ResourceCounter } from "../../../packages/core/src/resource-metrics.ts";
@@ -13,12 +15,12 @@ export function workspaceResourceDefaults(memory: number, cpus: number) {
   return { memory: Math.min(4 * GiB, Math.floor(memory / 2)), cpus: Math.max(0.25, Math.min(4, cpus)), pids: 1024 };
 }
 const limitsSchema = workspaceResourceLimitsSchema;
-const recordSchema = Type.Object({ limits: limitsSchema, managed: Type.Optional(Type.Boolean()), pending: Type.Optional(Type.Boolean()), applyError: Type.Optional(Type.String()), desiredRunning: Type.Optional(Type.Boolean()), oomKills: Type.Integer({ minimum: 0 }), blockedAt: Type.Optional(Type.Number()), reason: Type.Optional(Type.String()), source: Type.Optional(Type.String()), containerId: Type.Optional(Type.String()), observedOom: Type.Optional(Type.Number()), lastOomExit: Type.Optional(Type.String()), exitCode: Type.Optional(Type.Integer()), restartCount: Type.Optional(Type.Integer()), finishedAt: Type.Optional(Type.String()), lastExitAt: Type.Optional(Type.String()), lastExitCode: Type.Optional(Type.Integer()) });
+const recordSchema = Type.Object({ limits: limitsSchema, managed: Type.Optional(Type.Boolean()), pending: Type.Optional(Type.Boolean()), applyError: Type.Optional(Type.String()), desiredRunning: Type.Optional(Type.Boolean()), usbDetached: Type.Optional(Type.Literal(true)), oomKills: Type.Integer({ minimum: 0 }), blockedAt: Type.Optional(Type.Number()), reason: Type.Optional(Type.String()), source: Type.Optional(Type.String()), containerId: Type.Optional(Type.String()), observedOom: Type.Optional(Type.Number()), lastOomExit: Type.Optional(Type.String()), exitCode: Type.Optional(Type.Integer()), restartCount: Type.Optional(Type.Integer()), finishedAt: Type.Optional(Type.String()), lastExitAt: Type.Optional(Type.String()), lastExitCode: Type.Optional(Type.Integer()) });
 type RecordState = Static<typeof recordSchema>;
 // Docker is a privileged external boundary. Do not return its Env/Cmd/Error or arbitrary image metadata in diagnostics.
 const inspectSchema = Type.Array(Type.Object({ Id: Type.String(), Name: Type.String(), Config: Type.Object({ Image: Type.Optional(Type.String()), ExposedPorts: Type.Optional(Type.Union([Type.Null(), Type.Record(Type.String(), Type.Unknown())])), Labels: Type.Union([Type.Null(), Type.Record(Type.String(), Type.String())]) }), State: Type.Object({ Running: Type.Boolean(), OOMKilled: Type.Boolean(), Pid: Type.Integer(), ExitCode: Type.Integer(), FinishedAt: Type.String(), StartedAt: Type.Optional(Type.String()), Status: Type.Optional(Type.String()) }), NetworkSettings: Type.Optional(Type.Object({ Networks: Type.Optional(Type.Record(Type.String(), Type.Object({ IPAddress: Type.Optional(Type.String()), GlobalIPv6Address: Type.Optional(Type.String()) }))), Ports: Type.Optional(Type.Union([Type.Null(), Type.Record(Type.String(), Type.Union([Type.Null(), Type.Array(Type.Object({ HostIp: Type.String(), HostPort: Type.String() }))]))])) })), RestartCount: Type.Integer(), HostConfig: Type.Object({ CpusetCpus: Type.Optional(Type.String()), RestartPolicy: Type.Optional(Type.Object({ Name: Type.String() })), Memory: Type.Number(), MemorySwap: Type.Number(), NanoCpus: Type.Number(), PidsLimit: Type.Union([Type.Null(), Type.Number()]) }) }));
 type Container = Static<typeof inspectSchema>[number];
-export function createWorkspaceResourceControl(options: { memory: number; cpus: number; pids?: number; swap?: number; swapSupported?: boolean; systemMemory?: number; sample?: (container: Container) => Promise<WorkspaceResourceUsage>; cgroupParent: string; docker(...args: string[]): Promise<string>; meterDocker?(signal: AbortSignal, ...args: string[]): Promise<string>; file?: string; appData?: string; policyFile?: string; park?: (id: string) => Promise<void>; readOom?: (container: Container) => Promise<number>; now?: () => number }) {
+export function createWorkspaceResourceControl(options: { memory: number; cpus: number; usbGrantCurrent?: (id: string, labels: Record<string, string>, running: boolean) => Promise<boolean>; prepareUsbGrant?: (input: UsbAdmission) => Promise<boolean | undefined>; releaseUsbGrant?: (id: string, stillRunning?: boolean) => Promise<void>; pruneUsbGrants?: (ids: string[]) => Promise<void>; pids?: number; swap?: number; swapSupported?: boolean; systemMemory?: number; sample?: (container: Container) => Promise<WorkspaceResourceUsage>; cgroupParent: string; docker(...args: string[]): Promise<string>; meterDocker?(signal: AbortSignal, ...args: string[]): Promise<string>; file?: string; appData?: string; policyFile?: string; park?: (id: string) => Promise<void>; readOom?: (container: Container) => Promise<number>; now?: () => number }) {
   const file = options.file ?? "/data/supervisor/workspace-resources.json";
   const baseDefaults = workspaceResourceDefaults(options.memory, options.cpus);
   const pidsCapacity = options.pids ?? 1024;
@@ -172,7 +174,10 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
     let sample:WorkspaceResourceUsage={}; let metricsError:string|undefined;
     try { sample=await usage(c); } catch(error) { console.error("Workspace cgroup metrics unavailable",error); metricsError="Cgroup usage is unavailable. Refresh before lowering limits."; }
     const meminfo=await readFile("/proc/meminfo","utf8");
-    return { workspaceId:id,containerId:c.Id,image:c.Config.Image ?? "",state:{running:c.State.Running,status:c.State.Status ?? (c.State.Running?"running":"stopped"),oomKilled:c.State.OOMKilled,exitCode:c.State.ExitCode,restartCount:c.RestartCount,restartPolicy:c.HostConfig.RestartPolicy?.Name ?? "",finishedAt:c.State.FinishedAt,startedAt:c.State.StartedAt ?? ""},desired:e.limits,applied:actual(c),usage:sample,
+    const gpuProfile = c.Config.Labels?.["com.kintsugi.gpu"];
+    const usbProfile = c.Config.Labels?.[workspaceUsbLabel];
+    const hardware = gpuProfile || usbProfile ? { gpuProfile, usbProfile, usbDetached: usbProfile ? e.usbDetached === true : undefined } : undefined;
+    return { workspaceId:id,containerId:c.Id,image:c.Config.Image ?? "",hardware,state:{running:c.State.Running,status:c.State.Status ?? (c.State.Running?"running":"stopped"),oomKilled:c.State.OOMKilled,exitCode:c.State.ExitCode,restartCount:c.RestartCount,restartPolicy:c.HostConfig.RestartPolicy?.Name ?? "",finishedAt:c.State.FinishedAt,startedAt:c.State.StartedAt ?? ""},desired:e.limits,applied:actual(c),usage:sample,
       capacity:{hostMemory:Number(meminfo.match(/^MemTotal:\s+(\d+)/m)![1])*1024,hostAvailable:Number(meminfo.match(/^MemAvailable:\s+(\d+)/m)![1])*1024,systemMemory:options.systemMemory ?? options.memory,workspaceBudget:budget,pidsBudget:pidsCapacity,otherCpus:all.filter(v=>idOf(v)!==id&&(v.State.Running||pending.has(idOf(v)!))).reduce((n,v)=>n+entry(v).limits.cpus,0),otherMemory:other.memory,swapSupported:options.swapSupported !== false,additionalSwapBudget:options.swap ?? 0,otherAdditionalSwap:other.swap,cpus:options.cpus},
       lastExit:e.lastExitAt?{code:e.lastExitCode??0,finishedAt:e.lastExitAt,reason:e.source??`Container exit ${e.lastExitCode??0}`}:undefined,oomKills:e.oomKills,restartSource:e.source,blockedAt:e.blockedAt,failure:e.applyError ?? (e.managed&&!withinCapacity(e.limits)?"Saved limits exceed the current installation capacity. Reduce them before retrying.":e.reason) ?? metricsError,inSync:sameLimits(actual(c),e.limits)&&!e.pending&&(!e.managed||withinCapacity(e.limits)),pending:(e.pending ?? false)||(!!e.managed&&!withinCapacity(e.limits)),affinity:c.HostConfig.CpusetCpus ?? "",
       addresses:Object.entries(c.NetworkSettings?.Networks ?? {}).slice(0,64).map(([network,v])=>({network,ipv4:v.IPAddress ?? "",ipv6:v.GlobalIPv6Address ?? ""})),
@@ -239,9 +244,31 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
     reconcile(boot = false, restoreIds: readonly string[] = []) { return serialize("resources", async () => {
       if (closing) return { ...summary(), restore: [] };
       await load(); const before = JSON.stringify(state); const restore: string[] = []; const all = (await containers()).sort((a,b) => idOf(a)!.localeCompare(idOf(b)!));
+      await options.pruneUsbGrants?.(all.map(c => idOf(c)!));
       for (const c of all) {
-        const known = Object.hasOwn(state, idOf(c)!);
+        const id = idOf(c)!;
+        const known = Object.hasOwn(state, id);
         const e = entry(c);
+        if (options.usbGrantCurrent && (c.State.Running || !e.usbDetached) && !await options.usbGrantCurrent(id, c.Config.Labels ?? {}, c.State.Running)) {
+          const reason = "USB connection changed. Unpark to start without USB access.";
+          const changed = !known || e.desiredRunning !== false || e.reason !== reason;
+          e.desiredRunning = false;
+          e.reason = reason;
+          pending.delete(id);
+          try { await options.releaseUsbGrant?.(id, c.State.Running); }
+          catch (error) { console.error(`Could not withdraw USB grant for workspace ${id}`, error); }
+          try {
+            if (c.State.Running) {
+              await options.docker("stop", "--time", "3", c.Id);
+              await options.releaseUsbGrant?.(id);
+            }
+            if (c.State.Running || changed) await markParked(id);
+          } catch (error) {
+            // Retry still-running containers on the next pass without blocking peers.
+            console.error(`Could not park workspace ${id} after losing USB access`, error);
+          }
+          continue;
+        }
         if (e.managed) await markPolicy(idOf(c)!);
         const previousFinish = e.finishedAt;
         try {
@@ -264,8 +291,11 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
           e.desiredRunning = false; e.reason = "Workspace kept parked after its container stopped; explicit unpark is required."; await markParked(idOf(c)!);
         }
         if (c.State.Running) {
-          if (e.desiredRunning === false) { await markParked(idOf(c)!); await stop(c); continue; }
-          e.desiredRunning = true; pending.delete(idOf(c)!);
+          if (e.desiredRunning === false) { await markParked(id); await stop(c); continue; }
+          e.desiredRunning = true; pending.delete(id);
+        } else if (e.desiredRunning === false && hasWorkspaceUsbGrant(c.Config.Labels ?? {})) {
+          try { await options.releaseUsbGrant?.(id); }
+          catch (error) { console.error(`Could not release USB grant for workspace ${id}`, error); }
         }
       }
       if (before !== JSON.stringify(state)) await save(); return { ...summary(), restore };
@@ -279,7 +309,11 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
     admit(workspaceId: string, recover = false) { return serialize("resources", async () => {
       if (closing) throw new Error("System resource control is stopping");
       await load(); const all = await containers(); const c = all.find(c => idOf(c) === workspaceId); if (!c) throw new Error("Workspace resource target not found");
-      const e = entry(c); await observe(c,e);
+      const e = entry(c);
+      const labels = c.Config.Labels ?? {};
+      const mayDetach = !c.State.Running && options.prepareUsbGrant && (recover || e.usbDetached);
+      if (options.usbGrantCurrent && !mayDetach && !await options.usbGrantCurrent(workspaceId, labels, c.State.Running)) throw new Error("USB connection changed. Unpark to start without USB access.");
+      await observe(c,e);
       if (configuredMaximumMemory !== undefined && c.State.Running && (c.HostConfig.Memory === 0 || c.HostConfig.Memory > budget)) throw new Error("Running workspace exceeds the global RAM cap. Park it before applying its bounded limits.");
       if (c.State.Running && e.managed && (e.pending || !sameLimits(actual(c), e.limits))) throw new Error("Saved resource changes are pending. Apply them explicitly, or park the workspace before starting it.");
       if (e.blockedAt !== undefined) {
@@ -288,7 +322,12 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
       }
       if (e.desiredRunning === false && !recover) throw new Error("Workspace is parked; explicit unpark is required.");
       for (const [id, until] of pending) if (until <= now()) pending.delete(id);
-      await apply(c,e); e.pending = false; delete e.applyError; e.desiredRunning = true; delete e.reason; await save(); pending.set(workspaceId, now() + 60_000);
+      await apply(c,e);
+      if (!c.State.Running && options.prepareUsbGrant) {
+        const peers = all.filter(container => container.Id !== c.Id && hasWorkspaceUsbGrant(container.Config.Labels ?? {}) && (container.State.Running || pending.has(idOf(container)!))).map(container => idOf(container)!);
+        if (await options.prepareUsbGrant({ workspaceId, labels, recover, detached: e.usbDetached === true, peers })) e.usbDetached = true;
+      }
+      e.pending = false; delete e.applyError; e.desiredRunning = true; delete e.reason; await save(); pending.set(workspaceId, now() + 60_000);
       return null;
     }); },
   };

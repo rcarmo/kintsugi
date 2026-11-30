@@ -77,6 +77,8 @@ export function kintsugiOpenApi(commands: WorkspaceModuleCommandHandler[], contr
       "/design-system-catalogue.html": { get: { summary: "Browse design-system components, usage and edge-case playgrounds", responses: { "200": { description: "Server-rendered package catalogue", content: { "text/html": { schema: { type: "string" } } } } } } },
       ...contributedPaths,
       "/up": { get: { summary: "Health check", responses: { "200": { description: "Kintsugi is healthy", content: { "text/plain": { schema: { type: "string" } } } } } } },
+      "/workspace-usb-profiles": { get: { summary: "List connected, approved USB profiles", responses: jsonResponse("USB profile IDs, labels and access modes", { type: "object", required: ["profiles"], properties: { profiles: { type: "array", items: { type: "object", required: ["id", "label", "access"], properties: { id: { type: "string" }, label: { type: "string" }, access: { enum: ["read-only", "read-write"] } } } } } }) } },
+      "/workspace-gpu-profiles": { get: { summary: "List available workspace GPU profiles", responses: jsonResponse("Approved GPU profile IDs and labels", { type: "object", required: ["profiles"], properties: { profiles: { type: "array", items: { type: "object", required: ["id", "label"], properties: { id: { type: "string" }, label: { type: "string" } } } } } }) } },
       "/workspaces": {
         get: { summary: "List workspaces", responses: jsonResponse("Workspace summaries", { type: "object", required: ["workspaces"], properties: { workspaces: { type: "array", items: { $ref: "#/components/schemas/WorkspaceSummary" } } } }) },
         post: { summary: "Create a workspace asynchronously", requestBody: jsonBody({ $ref: "#/components/schemas/CreateWorkspace" }), responses: { ...jsonResponse("Workspace creation accepted", { $ref: "#/components/schemas/WorkspaceEnvelope" }, "202"), "409": { ...errorResponse, description: "Agent setup required; error.setupUrl identifies its connection flow" } } },
@@ -183,6 +185,8 @@ export function kintsugiOpenApi(commands: WorkspaceModuleCommandHandler[], contr
               { type: "object", required: ["type", "workspaceTemplate"], properties: { type: { const: "workspace-template" }, workspaceTemplate: { type: "string" } }, additionalProperties: false },
             ] },
             title: { type: "string" },
+            usb: { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,31}$", description: "Optional approved USB profile ID. Applies to the current connection at workspace creation. Incompatible with Docker support." },
+            gpu: { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,31}$", description: "Optional approved GPU profile ID. Applies only to the new workspace; incompatible with Docker support." },
             agent: { type: "object", properties: { agentTypeId: { type: "string", description: "Agent type ID; defaults to the most recently created Agent type" }, initialPrompt: { type: "string" }, model: { type: "string" }, thinkingLevel: { type: "string" }, attachmentDraft: { type: "string" } }, additionalProperties: false },
           },
           additionalProperties: false,

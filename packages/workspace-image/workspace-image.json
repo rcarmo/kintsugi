@@ -58,6 +58,10 @@
     ],
     [
       "ffmpeg",
+      "libdrm2",
+      "libvulkan1",
+      "libwayland-client0",
+      "libwayland-server0",
       "imagemagick",
       "libimage-exiftool-perl",
       "mediainfo",

@@ -1,7 +1,10 @@
+import { workspaceUsbLabel } from "@kintsugi/shared/workspace-usb";
+import { applyWorkspaceUsbGrant, requireWorkspaceUsbSystem, workspaceUsbProfiles } from "./usb.ts";
 import { kintsugiEnv, workspaceResourceControlAvailable } from "@kintsugi/core";
 import { hostRequest } from "@kintsugi/host/control";
 import { prepareWorkspaceDisk, requireWorkspaceDiskControl, removeWorkspaceDisk } from "./disk.ts";
 import { createHash } from "node:crypto";
+import { applyWorkspaceGpuGrant, workspaceGpuGroupsScript, workspaceGpuProfiles } from "./gpu.ts";
 import { workspaceHomeMounts } from "./home.ts";
 import { workspaceImagePreloader } from "./preload.ts";
 import type { WorkspaceImageConfigureEvent } from "./events.ts";
@@ -22,6 +25,8 @@ import { Value } from "typebox/value";
 import { applySeedConfigManifest } from "./seed-config.ts";
 export { registerSeededPiAuth } from "./seed-config.ts";
 import type { WorkspaceCreationContext, WorkspaceDockerMount, WorkspaceDockerPlan, WorkspaceInitInstruction } from "./types.ts";
+export { requireWorkspaceGpuProfile, workspaceGpuProfiles } from "./gpu.ts";
+export { requireWorkspaceUsbProfile, workspaceUsbProfiles } from "./usb.ts";
 export type { WorkspaceCreationContext, WorkspaceDockerMount, WorkspaceDockerPlan, WorkspaceInitInstruction, WorkspaceInitInstructionMap } from "./types.ts";
 
 import { prepareWorkspaceNetwork, configureWorkspaceDns, revokeWorkspaceNetwork } from "./network.ts";
@@ -60,7 +65,7 @@ export const workspaceRoot = "/work";
 // Reserved for VS Code. The adapter still verifies ownership before using it.
 export const workspaceVSCodePort = 24800;
 
-interface WorkspaceListResult { workspaces: Array<{ id: string; title: string | null; parked?: boolean; init?: WorkspaceInitInstruction; imageOutdated?: boolean }> }
+interface WorkspaceListResult { workspaces: Array<{ id: string; title: string | null; parked?: boolean; init?: WorkspaceInitInstruction; imageOutdated?: boolean; usbProfile?: string }> }
 export interface WorkspaceExecResult { exitCode: number; stdout: string; stderr: string; durationMs: number }
 type WorkspaceExecBufferResult = Omit<WorkspaceExecResult, "stdout"> & { stdout: Buffer }
 export interface WorkspaceCommandOptions { workdir?: string; user?: "agent" | "root"; stdin?: CommandInput; maxOutputBytes?: number }
@@ -188,6 +193,10 @@ async function readTitle(context: Awaited<ReturnType<typeof getKintsugiRuntimeCo
 
 async function readParked(context: Awaited<ReturnType<typeof getKintsugiRuntimeContext>>, id: string): Promise<boolean> {
   return await Bun.file(workspaceMetadataPath(context, id, parkedPath)).exists();
+}
+
+export function workspaceMarkedParked(id: string): Promise<boolean> {
+  return readParked(getKintsugiRuntimeContext(), id);
 }
 
 async function writeWorkspaceInit(context: Awaited<ReturnType<typeof getKintsugiRuntimeContext>>, id: string, init: WorkspaceInitInstruction | undefined): Promise<void> {
@@ -424,6 +433,7 @@ function workspaceInitScript(plan: WorkspaceDockerPlan): string {
     workspaceStartupPreambleScript(),
     workspaceInitStepScript("gateway-credential", "chown root:root /etc/kintsugi-workspace-gateway-token; chmod 600 /etc/kintsugi-workspace-gateway-token"),
     workspaceInitStepScript("align-user", alignWorkspaceUserScript()),
+    ...(plan.gpuGroups?.length ? [workspaceInitStepScript("gpu-groups", workspaceGpuGroupsScript(plan.gpuGroups))] : []),
     workspaceInitStepScript("kintsugi-dir", `install -d -o agent -g agent /.kintsugi`),
     // Start after UID/GID alignment, before repository hooks can create sessions.
     workspaceInitStepScript("tmux", "systemctl start kintsugi-tmux.service"),
@@ -433,7 +443,7 @@ function workspaceInitScript(plan: WorkspaceDockerPlan): string {
   ].join("\n");
 }
 
-export async function createWorkspace(options: { id: string; events: KintsugiEventBus; init?: WorkspaceInitInstruction; context?: WorkspaceCreationContext; run: WorkspaceProvisionRun }): Promise<void> {
+export async function createWorkspace(options: { id: string; events: KintsugiEventBus; init?: WorkspaceInitInstruction; context?: WorkspaceCreationContext; gpu?: string; usb?: string; run: WorkspaceProvisionRun }): Promise<void> {
   const { id, events, run } = options;
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(id)) throw invalidArguments(`invalid workspace id: ${id}`);
   if (await isRetiredWorkspaceId(id)) throw invalidArguments(`workspace id has been permanently retired and cannot be reused: ${id}`);
@@ -465,6 +475,8 @@ export async function createWorkspace(options: { id: string; events: KintsugiEve
       await events.emit("workspace_plan_prepare", { workspaceId: id, init, context, workHostPath: source.worktreePath, workContainerPath: workspaceRoot, plan: activePlan });
       // Host modules authorize seeding before any repository-requested config is exported.
       await applyRepoWorkspaceManifest(id, source.worktreePath, activePlan);
+      applyWorkspaceGpuGrant(activePlan, options.gpu, options.gpu === undefined ? [] : await workspaceGpuProfiles());
+      applyWorkspaceUsbGrant(activePlan, id, options.usb, options.usb === undefined ? [] : await workspaceUsbProfiles());
       // Gate once, after all modules have contributed their image requests.
       if (!activePlan.privileged) activePlan.preloadImages = [];
       return activePlan;
@@ -569,9 +581,9 @@ export async function workspaceImageOutdated(id: string, container = workspaceCo
 /** Discovery can skip image inspection so server startup only reads workspace identity. */
 export async function listWorkspaces(options: { inspectImages?: boolean; events?: KintsugiEventBus } = {}): Promise<WorkspaceListResult> {
   const context = getKintsugiRuntimeContext();
-  const listed = await requireDocker(["ps", "-a", "--filter", `label=${workspaceTypeLabel}=workspace`, "--filter", `label=${namespaceLabel}=${namespace()}`, "--format", `{{.ID}}\t{{.Label "${workspaceIdLabel}"}}`]);
+  const listed = await requireDocker(["ps", "-a", "--filter", `label=${workspaceTypeLabel}=workspace`, "--filter", `label=${namespaceLabel}=${namespace()}`, "--format", `{{.ID}}\t{{.Label "${workspaceIdLabel}"}}\t{{.Label "${workspaceUsbLabel}"}}`]);
   const workspaces = await Promise.all(listed.stdout.trim().split(/\n+/).filter(Boolean).map(async (line) => {
-    const [containerId, labelledId] = line.split("\t");
+    const [containerId, labelledId, usbProfile] = line.split("\t");
     const id = labelledId?.trim() || containerId!.slice(0, 8);
     const [parked, init, title, imageOutdated] = await Promise.all([
       readParked(context, id),
@@ -581,6 +593,7 @@ export async function listWorkspaces(options: { inspectImages?: boolean; events?
     ]);
     const workspace: WorkspaceListResult["workspaces"][number] = { id, title };
     if (parked) workspace.parked = parked;
+    if (usbProfile) workspace.usbProfile = usbProfile;
     if (init !== undefined) workspace.init = init;
     if (imageOutdated) workspace.imageOutdated = imageOutdated;
     return workspace;
@@ -639,7 +652,7 @@ export async function setWorkspaceTitle(id: string, title: string): Promise<null
   return null;
 }
 
-function workspaceContainerLifecycle(id: string, checkpointRequired: boolean, recover = false) {
+function workspaceContainerLifecycle(id: string, checkpointRequired: boolean, recover = false, labels: Record<string, string> = {}) {
   return createWorkspaceContainerLifecycle({
     directory: kintsugiDataPath(getKintsugiRuntimeContext(), "workspaces", id, "configuration"),
     container: workspaceContainerName(id), checkpointRequired,
@@ -648,12 +661,15 @@ function workspaceContainerLifecycle(id: string, checkpointRequired: boolean, re
     beforeStart: async () => {
       if (await isWorkspaceRunning(id)) return;
       const resourceControl = await workspaceResourceControlAvailable();
+      const usb = await requireWorkspaceUsbSystem(labels, resourceControl);
       if (!resourceControl && await Bun.file(kintsugiDataPath(getKintsugiRuntimeContext(), "workspaces", id, "metadata", "resource-policy.json")).exists()) throw new Error("Configured workspace resources require newer System services before starting workspaces.");
-      if (resourceControl) await hostRequest({ operation: "resources", workspaceId: id, recover });
+      if (resourceControl && !usb) await hostRequest({ operation: "resources", workspaceId: id, recover });
       const policy = await prepareWorkspaceNetwork(id);
       await configureWorkspaceDns(id, policy);
       const taskDefaults = await prepareWorkspaceTaskDefaults(kintsugiDataPath(getKintsugiRuntimeContext(), "workspaces", id, "systemd"));
       await requireDocker(["cp", taskDefaults, `${workspaceContainerName(id)}:/etc`]);
+      // System publishes the USB lease immediately before the Docker start.
+      if (usb) await hostRequest({ operation: "resources", workspaceId: id, recover });
     },
   });
 }
@@ -661,7 +677,7 @@ function workspaceContainerLifecycle(id: string, checkpointRequired: boolean, re
 /** Complete interrupted configuration before starting; never rerun planning hooks. */
 export async function ensureWorkspaceStarted(id: string, recover = false): Promise<string> {
   const labels = await validateWorkspaceContainer(id);
-  const lifecycle = workspaceContainerLifecycle(id, labels[workspaceConfigurationLabel] === "1", recover);
+  const lifecycle = workspaceContainerLifecycle(id, labels[workspaceConfigurationLabel] === "1", recover, labels);
   const log = await lifecycle.ensureStarted();
   workspaceGatewayCache.delete(workspaceGatewayCacheKey(id));
   return log;

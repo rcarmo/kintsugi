@@ -1,4 +1,6 @@
 import { composerAttachmentAttributes, renderComposerBody } from "@kintsugi/prompt/server";
+import type { WorkspaceUsbProfile } from "@kintsugi/shared/workspace-usb";
+import type { WorkspaceGpuProfile } from "@kintsugi/shared/workspace-gpu";
 import type { WorkspaceTemplateSummary } from "@kintsugi/workspace-templates";
 import { workspaceTemplateChoiceHtml, workspaceTemplateIconHtml } from "./workspace-template-presentation.ts";
 import { buttonHtml } from "@kintsugi/design-system/button";
@@ -53,12 +55,20 @@ export async function launchComposerContent(options: { draftId: string; agentTyp
   };
 }
 
-export function renderLaunchComposer(options: { action: string; formId: string; content: AgentLaunchPresentation }): string {
-  const { content } = options;
+export function renderLaunchComposer(options: { action: string; formId: string; content: AgentLaunchPresentation; gpuProfiles: Pick<WorkspaceGpuProfile, "id" | "label">[]; usbProfiles: Pick<WorkspaceUsbProfile, "id" | "label" | "access">[] }): string {
+  const { content, gpuProfiles, usbProfiles } = options;
+  const gpuSelector = gpuProfiles.length ? `<div class="launch-device-picker"><label for="launch-gpu-profile">GPU access</label> <select id="launch-gpu-profile" name="gpu" aria-describedby="launch-gpu-help">
+        <option value="">Off</option>${gpuProfiles.map(({ id, label }) => `<option value="${escapeHtml(id)}">${escapeHtml(label)}</option>`).join("")}
+      </select><small id="launch-gpu-help">For trusted workloads. Requires Docker support to be off. GPU grants change only when creating a workspace.</small></div>` : "";
+  const usbSelector = usbProfiles.length ? `<div class="launch-device-picker"><label for="launch-usb-profile">USB access</label> <select id="launch-usb-profile" name="usb" aria-describedby="launch-usb-help">
+        <option value="">Off</option>${usbProfiles.map(({ id, label, access }) => `<option value="${escapeHtml(id)}">${escapeHtml(label)} (${access === "read-only" ? "read-only open" : "read-write"})</option>`).join("")}
+      </select><small id="launch-usb-help">Direct USB access is for trusted workspaces. Privileged Docker support can access host USB devices separately. Stop before unplugging. If the connection changes, unpark to resume without USB.</small></div>` : "";
   return `<div class="composer launch-composer" ${content.attributesHtml}>
     <div class="composer-surface">
       <form id="${escapeHtml(options.formId)}" method="post" action="${escapeHtml(options.action)}" data-turbo="true" ${content.formAttributesHtml}>
         ${content.bodyHtml}
+        ${gpuSelector}
+        ${usbSelector}
       </form>
       <div class="composer-footer">${content.footerHtml}</div>
     </div>

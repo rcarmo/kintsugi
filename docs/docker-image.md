@@ -94,6 +94,47 @@ not switch modes. The old `--own-snapshotter` option is no longer accepted.
 
 On hosts without cgroup swap controls, installation is allowed only when `/proc/meminfo` reports zero total swap. Keep swap disabled on these hosts; hosts with swap require working cgroup swap limits. The installer explicitly pulls images for the Docker server’s platform, so a release missing that platform fails at pull time rather than with an `exec format error`.
 
+## Workspace GPU and USB access
+
+Both grants default to Off in the workspace launcher. They require Kintsugi
+System and a workspace without privileged Docker support. Only a host operator
+can approve devices. Use these grants for trusted workloads; they do not provide
+hardware isolation, GPU quotas or a device-level USB safety policy.
+
+GPU approvals live in `/data/supervisor/gpu/profiles.json` inside System. For
+example, `{"version":1,"profiles":[{"id":"render","label":"Render GPU","devices":["/dev/dri/renderD128"]}]}`
+approves one render node. For NVIDIA, use `"cdi":"nvidia.com/gpu=GPU-…"` instead of
+`devices` and install the vendor's Container Device Interface (CDI) spec under
+`/data/supervisor/gpu/cdi`. Its hooks and mount sources must be available inside
+System. Install only trusted CDI specs; Docker can run their hooks with host
+privileges. Workspaces still need compatible userspace drivers. System loads GPU
+approvals at startup. Changes apply to new containers; removing an approval does
+not revoke an existing GPU grant.
+
+USB approvals live in `/data/supervisor/usb/profiles.json`. For example:
+
+```json
+{"version":1,"profiles":[{"id":"adapter","label":"USB adapter","port":"2-1.3","vendorId":"1234","productId":"abcd","serial":"example"}]}
+```
+
+Use the USB port name from `/sys/bus/usb/devices` and the device's four-digit
+lowercase hex vendor and product IDs. Include its serial if it has one. System
+reloads USB approvals while running. The default, `"access":"read-only"`, limits
+how the USB device node can be opened. Set `"access":"read-write"` for tools that
+need to send commands, and verify the peripheral is safe to share with the host.
+System admits one workspace at a time through these grants for each approved
+USB port. Privileged Docker support and host applications can access devices
+independently of these grants.
+
+Stop the workspace before unplugging, resetting or switching modes on a USB
+device. System checks for changes on events and by polling. Direct passthrough
+cannot guarantee atomic revocation when hardware is replaced. After a disconnect
+or host reboot, unpark the workspace to resume without USB and keep its files.
+If the workspace still looks active, park it first. Create a new workspace to
+attach the new connection. An older System without the
+managed CDI directory cannot start a USB-granted container. Return to a compatible
+System to resume it.
+
 ## Token telemetry data
 
 The opt-in Graphite exporter runs in the app. Its private `telemetry/config.json`

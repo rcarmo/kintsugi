@@ -11,7 +11,7 @@ RUN test -x /usr/local/bin/kintsugi-image-transfer || ln -s /usr/local/bin/agent
 RUN apt-get update && apt-get install -y --no-install-recommends \
     atop bpfcc-tools bpftrace btop coreutils dnsutils e2fsprogs htop iftop \
     iotop-c iproute2 iputils-ping linux-perf lsof mtr-tiny ncdu nethogs \
-    nftables procps psmisc smem strace sysstat systemd tcpdump tmux util-linux \
+    nftables procps psmisc smem strace sysstat systemd udev tcpdump tmux util-linux \
     && rm -rf /var/lib/apt/lists/*
 LABEL kintsugi.host-updater="1"
 LABEL kintsugi.deployment-config="1"

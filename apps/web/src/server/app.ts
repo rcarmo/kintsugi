@@ -1,3 +1,5 @@
+import { workspaceUsbIdSchema } from "@kintsugi/shared/workspace-usb";
+import { workspaceGpuIdSchema } from "@kintsugi/shared/workspace-gpu";
 import { handleWorkspaceProperties, handleWorkspaceResources, type WorkspaceResourceBackend } from "./workspace-properties.ts";
 import { handlePrivateNetworkSettings } from "./settings/private-network.ts";
 import { handleWorkspaceNetwork } from "./settings/network.ts";
@@ -50,7 +52,7 @@ import {
   type WorkspaceAgentPane,
   type WorkspaceWorkViewPresentation
 } from "@kintsugi/shared";
-import { createWorkspacePresentationStore, createWorkspaceProvisioning, generateWorkspaceId, listWorkspaces, setWorkspaceParked, setWorkspaceTitle, type WorkspaceCreationContext, type WorkspaceInitInstruction, type WorkspaceProvisioning, type WorkspaceProvisionRun, type WorkspaceWorkViewReference, type WorkspaceWorkViewState } from "@kintsugi/workspace";
+import { createWorkspacePresentationStore, createWorkspaceProvisioning, generateWorkspaceId, listWorkspaces, requireWorkspaceGpuProfile, workspaceGpuProfiles, requireWorkspaceUsbProfile, workspaceUsbProfiles, workspaceMarkedParked, setWorkspaceParked, setWorkspaceTitle, type WorkspaceCreationContext, type WorkspaceInitInstruction, type WorkspaceProvisioning, type WorkspaceProvisionRun, type WorkspaceWorkViewReference, type WorkspaceWorkViewState } from "@kintsugi/workspace";
 import { renderWorkspaceLaunchPrompt, renderWorkspaceProvisioning } from "@kintsugi/workspace/server/provisioning";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
@@ -90,7 +92,9 @@ export interface WebAppDeps {
   events?: KintsugiEventBus;
   devReload?: boolean;
   /** Create the container + default agent etc. for an already-registered workspace id. */
-  provisionWorkspace(id: string, options: { init?: WorkspaceInitInstruction; context?: WorkspaceCreationContext; run: WorkspaceProvisionRun }): Promise<void>;
+  provisionWorkspace(id: string, options: { init?: WorkspaceInitInstruction; context?: WorkspaceCreationContext; gpu?: string; usb?: string; run: WorkspaceProvisionRun }): Promise<void>;
+  workspaceGpuProfiles?: typeof workspaceGpuProfiles;
+  workspaceUsbProfiles?: typeof workspaceUsbProfiles;
   /** Test/embedding override. Production obtains this contribution from the Changes module. */
   deletionReview?: WorkspaceDeletionReview;
   /** Force-remove the workspace container. */
@@ -107,6 +111,7 @@ export interface WebApp {
   invalidateWorkspace(workspaceId: string): void;
   startResourceCollection(): void;
   stopResourceCollection(): void;
+  syncSystemParking(id: string): Promise<void>;
   subscribeShell(listener: (html: string) => void): Promise<import("@kintsugi/shared").CableChannelSubscription>;
   subscribeResources(identifier: CableIdentifier, listener: (html: string) => void): import("@kintsugi/shared").CableChannelSubscription;
   subscribeSurface(identifier: CableIdentifier, listener: (html: string) => void, shown?: LiveRegionDigests): Promise<import("@kintsugi/shared").CableChannelSubscription>;
@@ -334,6 +339,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       ? "Hi, I think I'm about to make my first workspace in Kintsugi. Yay!\n\nIs it true that you have access to your own documentation and I can just ask you if I have a question about it?"
       : "";
     const content = await launchComposerContent({ context: launchComposerFooterContext(), draftId, agentType: agentTypes[0]!, agentTypes, workspaceTemplateId: workspaceTemplate?.id, initialPrompt });
+    const [gpuProfiles, usbProfiles] = await Promise.all([listWorkspaceGpuChoices(), listWorkspaceUsbChoices()]);
     return `<turbo-frame id="${launchComposerFrameId}">${dialogHtml({
       element: {
         controllers: "launch-composer-dialog submit-shortcut composer-focus",
@@ -349,7 +355,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       },
       closeLabel: "Close launch composer",
       bodyLayout: "full-bleed",
-      bodyHtml: renderLaunchComposer({ action: launchWorkspaceAction(workspaceTemplate?.id, autoSelect), formId: launchComposerFormId, content }),
+      bodyHtml: renderLaunchComposer({ action: launchWorkspaceAction(workspaceTemplate?.id, autoSelect), formId: launchComposerFormId, content, gpuProfiles, usbProfiles }),
     })}</turbo-frame>`;
   }
 
@@ -723,10 +729,34 @@ export function createWebApp(deps: WebAppDeps): WebApp {
   // Create / delete
   // ---------------------------------------------------------------------------
 
-  function startWorkspaceProvisioning(id: string, options: { init?: WorkspaceInitInstruction; context?: WorkspaceCreationContext; title?: string } = {}): void {
+  const gpuProfiles = deps.workspaceGpuProfiles ?? workspaceGpuProfiles;
+  const usbProfiles = deps.workspaceUsbProfiles ?? workspaceUsbProfiles;
+  async function listWorkspaceUsbChoices() {
+    try { return (await usbProfiles()).map(({ id, label, access }) => ({ id, label, access })); }
+    catch (error) { logError(`Could not load USB profiles: ${errorMessage(error)}`); return []; }
+  }
+
+  async function validateWorkspaceUsbRequest(value: JsonValue | FormDataEntryValue | undefined, template?: WorkspaceTemplateSummary): Promise<string | undefined> {
+    if (value === undefined) return;
+    if (!Value.Check(workspaceUsbIdSchema, value)) throw invalidArguments("usb must be a USB profile ID");
+    return requireWorkspaceUsbProfile(await usbProfiles(), value, template?.privileged === true).id;
+  }
+
+  async function listWorkspaceGpuChoices() {
+    try { return (await gpuProfiles()).map(({ id, label }) => ({ id, label })); }
+    catch (error) { logError(`Could not load GPU profiles: ${errorMessage(error)}`); return []; }
+  }
+
+  async function validateWorkspaceGpuRequest(value: JsonValue | FormDataEntryValue | undefined, template?: WorkspaceTemplateSummary): Promise<string | undefined> {
+    if (value === undefined) return;
+    if (!Value.Check(workspaceGpuIdSchema, value)) throw invalidArguments("gpu must be a GPU profile ID");
+    return requireWorkspaceGpuProfile(await gpuProfiles(), value, template?.privileged === true).id;
+  }
+
+  function startWorkspaceProvisioning(id: string, options: { init?: WorkspaceInitInstruction; context?: WorkspaceCreationContext; gpu?: string; usb?: string; title?: string } = {}): void {
     void (async () => {
       try {
-        await provisioning.run(id, (run) => deps.provisionWorkspace(id, { init: options.init, context: options.context, run }));
+        await provisioning.run(id, (run) => deps.provisionWorkspace(id, { init: options.init, context: options.context, gpu: options.gpu, usb: options.usb, run }));
         const entry = registry.get(id);
         if (!entry || entry.phase.deletion) return;
         const warnings = provisioning.snapshot(id)!.steps.filter((step) => step.status === "warning");
@@ -757,7 +787,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     isFirstWorkspace: boolean;
   }
 
-  async function createWorkspaceFromCommand(command: { init?: WorkspaceInitInstruction; agent?: JsonObject; context?: WorkspaceCreationContext; title?: string }): Promise<CreatedWorkspace> {
+  async function createWorkspaceFromCommand(command: { init?: WorkspaceInitInstruction; agent?: JsonObject; context?: WorkspaceCreationContext; gpu?: string; usb?: string; title?: string }): Promise<CreatedWorkspace> {
     const isFirstWorkspace = registry.list().length === 0;
     const id = generateWorkspaceId();
     const init = command.init;
@@ -786,6 +816,8 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     const options: Parameters<typeof startWorkspaceProvisioning>[1] = {};
     if (init !== undefined) options.init = init;
     if (context) options.context = context;
+    if (command.gpu !== undefined) options.gpu = command.gpu;
+    if (command.usb !== undefined) options.usb = command.usb;
     if (title) options.title = title;
     startWorkspaceProvisioning(id, options);
     return { id, isFirstWorkspace };
@@ -802,20 +834,24 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       const sourceType = stringField(body.source?.type, "source.type") ?? "empty";
       if (sourceType !== "empty" && sourceType !== "workspace-template") throw invalidArguments("source.type must be empty or workspace-template");
       const workspaceTemplateReference = stringField(body.source?.workspaceTemplate, "source.workspaceTemplate");
-      let init: WorkspaceInitInstruction | undefined;
+      let template: WorkspaceTemplateSummary | undefined;
       if (sourceType === "workspace-template") {
         if (!workspaceTemplateReference) throw invalidArguments("source.workspaceTemplate is required for workspace-template workspaces");
-        init = workspaceInitFromTemplate(await workspaceTemplateRoutes.byReference(workspaceTemplateReference));
+        template = await workspaceTemplateRoutes.byReference(workspaceTemplateReference);
       }
-      const { id } = await createWorkspaceFromCommand({ init, title: stringField(body.title, "title"), agent: body.agent });
+      const gpu = await validateWorkspaceGpuRequest(body.gpu, template);
+      const usb = await validateWorkspaceUsbRequest(body.usb, template);
+      const { id } = await createWorkspaceFromCommand({ init: template && workspaceInitFromTemplate(template), title: stringField(body.title, "title"), agent: body.agent, gpu, usb });
       return workspaceCreatedJsonResponse(id);
     }
 
     // The template picker posts a form; automation and older callers may post no body at all.
     const form = request.headers.get("content-type")?.includes("form") ? await request.formData() : undefined;
     const workspaceTemplateReference = String(form?.get("workspaceTemplate") ?? "");
-    const init = workspaceTemplateReference ? workspaceInitFromTemplate(await workspaceTemplateRoutes.byReference(workspaceTemplateReference)) : undefined;
-    const { id } = await createWorkspaceFromCommand({ init });
+    const template = workspaceTemplateReference ? await workspaceTemplateRoutes.byReference(workspaceTemplateReference) : undefined;
+    const gpu = await validateWorkspaceGpuRequest(form?.get("gpu") || undefined, template);
+    const usb = await validateWorkspaceUsbRequest(form?.get("usb") || undefined, template);
+    const { id } = await createWorkspaceFromCommand({ init: template && workspaceInitFromTemplate(template), gpu, usb });
     const location = `/workspaces/${encodeURIComponent(id)}`;
     if (wantsStream(request)) return turboStreamResponse(selectWorkspaceTurboStream(id), { headers: { location } });
     return new Response(null, { status: 303, headers: { location } });
@@ -823,6 +859,8 @@ export function createWebApp(deps: WebAppDeps): WebApp {
 
   async function createAgentWorkspaceFromForm(request: Request, options: { workspaceTemplate?: WorkspaceTemplateSummary } = {}): Promise<Response> {
     const form = await request.formData();
+    const gpu = await validateWorkspaceGpuRequest(form.get("gpu") || undefined, options.workspaceTemplate);
+    const usb = await validateWorkspaceUsbRequest(form.get("usb") || undefined, options.workspaceTemplate);
     const submissionId = String(form.get("attachmentDraft") ?? "");
     if (!validDraftId(submissionId)) throw invalidArguments("Invalid attachment draft");
     const agentType = getAgentType(String(form.get("agentTypeId") ?? "builtin"));
@@ -834,6 +872,8 @@ export function createWebApp(deps: WebAppDeps): WebApp {
         const prepared = await submission.prepare();
         return createWorkspaceFromCommand({
           init: options.workspaceTemplate ? workspaceInitFromTemplate(options.workspaceTemplate) : undefined,
+          gpu,
+          usb,
           context: { ...prepared, agent: { ...prepared.agent, agentTypeId: agentType.id, initialPrompt: String(form.get("text") ?? ""), attachmentDraft: submissionId } },
         });
       })();
@@ -851,14 +891,16 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     source?: JsonObject;
     title?: JsonValue;
     agent?: JsonObject;
+    gpu?: JsonValue;
+    usb?: JsonValue;
   };
 
   async function readWorkspaceCreateJson(request: Request): Promise<WorkspaceCreateJsonBody> {
     const record = await readJsonObject(request);
-    const { source, title, agent } = record;
+    const { source, title, agent, gpu, usb } = record;
     if (source !== undefined && !isJsonObject(source)) throw invalidArguments("source must be an object");
     if (agent !== undefined && !isJsonObject(agent)) throw invalidArguments("agent must be an object");
-    return { source, title, agent };
+    return { source, title, agent, gpu, usb };
   }
 
   function stringField(value: JsonValue | undefined, name: string): string | undefined {
@@ -966,6 +1008,17 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     return turboStreamResponse("");
   }
 
+  async function syncSystemParking(id: string): Promise<void> {
+    await serializePresentationMutation(id, async () => {
+      const entry = registry.get(id);
+      if (!entry || entry.parked || entry.phase.kind !== "runningPhase" || !await workspaceMarkedParked(id)) return;
+      suppressParkedStateCallbacks = true;
+      try { registry.setParked(id, true); }
+      finally { suppressParkedStateCallbacks = false; }
+      invalidatePresentation();
+    });
+  }
+
   async function requestWorkspaceParkedState(id: string, parked: boolean, force = false): Promise<
     { kind: "confirmation"; workViews: WorkspaceWorkViewState[] } | { kind: "updated"; stream: string }
   > {
@@ -978,7 +1031,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
         if (force) { await presentationStore.closeWorkView(id, reference); registry.clearSurfaceAttention(id, workViewKey(reference)); }
         else await closeWorkView(id, reference);
       }
-      if (entry.parked !== parked) {
+      if (entry.parked !== parked || (!parked && await workspaceMarkedParked(id))) {
         if (parked) parking.add(id);
         try {
           await persistWorkspaceParked(id, parked, !parked, force);
@@ -1245,6 +1298,8 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     if (url.pathname === "/settings" && request.method === "GET" && !wantsStream(request) && request.headers.get("turbo-frame") !== appSettingsFrameId) return await surfacePage({ kind: "settings", request, section: url.searchParams.get("section") ?? undefined });
     if (url.pathname === "/models" && request.method === "GET" && !wantsStream(request) && !url.searchParams.has("host")) return await surfacePage({ kind: "models", focus: url.searchParams.get("focus") ?? undefined });
     if ((url.pathname === "/settings/developer-tools" || url.pathname === "/settings/development") && request.method === "GET" && !wantsStream(request)) return await surfacePage({ kind: "settings", request, section: undefined, developerTools: true });
+    if (url.pathname === "/workspace-usb-profiles" && request.method === "GET") return jsonResponse({ profiles: await listWorkspaceUsbChoices() });
+    if (url.pathname === "/workspace-gpu-profiles" && request.method === "GET") return jsonResponse({ profiles: await listWorkspaceGpuChoices() });
     if (url.pathname === "/workspaces" && request.method === "GET") return workspaceListEndpoint(request, url);
     if (url.pathname === "/workspaces" && request.method === "POST") return await createWorkspaceEndpoint(request);
     if (url.pathname === "/workspaces/open-oldest-attention" && request.method === "POST") return openOldestAttentionWorkspaceEndpoint();
@@ -1351,6 +1406,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     startResourceCollection: resourceMeters.start,
     stopResourceCollection: resourceMeters.stop,
     subscribeShell: listener => shell.subscribe(listener),
+    syncSystemParking,
     subscribeResources(identifier, listener) {
       if (identifier.channel !== "resources") throw new Error("Expected resource meters channel");
       if (identifier.workspaceId && !deps.registry.get(identifier.workspaceId)) throw new Error("Workspace not found");

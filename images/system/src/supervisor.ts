@@ -1,9 +1,12 @@
+import { createWorkspaceUsbController, removedUsbPort } from "./workspace-usb.ts";
+import { createInterface } from "node:readline";
 import { requiredResourceStateVersion, assertResourceStateCompatible } from "../../../packages/shared/src/resource-compatibility.ts";
 import { requiredNetworkStateVersion, assertNetworkStateCompatible } from "../../../packages/shared/src/network-compatibility.ts";
 import { systemVersionLabel } from "../../../packages/shared/src/system-version.ts";
 import { systemVersion, requiredSystemVersionLabel, parseSystemVersion, assertSystemCompatible } from "../../../packages/shared/src/system-version.ts";
 import { updaterSocket } from "../../../packages/shared/src/installation-update.ts";
 import { tailscaleHttpsSettingsUrl, TailscaleHttpsDisabledError } from "../../../packages/shared/src/tailscale.ts";
+import { prepareWorkspaceGpu } from "./workspace-gpu.ts";
 import { hostSocketPath } from "../../../packages/host/src/protocol.ts";
 import { startHostService } from "../../../packages/host/src/system/service.ts";
 import { dirname } from "node:path";
@@ -774,7 +777,8 @@ async function initialize() {
   }
   resources = await initializeResources();
   const network = await createWorkspaceNetworkControl(resources.buildClientsCgroupParent);
-  workspaceResources = createWorkspaceResourceControl({ pids: resources.policy.pids, memory: resources.policy.memory, cpus: resources.effectiveCpus, swap: resources.swapBudget, swapSupported: resources.swapSupported, systemMemory: resources.effectiveMemory, cgroupParent: resources.workloadsCgroupParent, meterDocker: (signal, ...args) => command(["docker", ...args], undefined, 10_000, signal), docker: (...args) => command(["docker", ...args], undefined, 10_000) });
+  const usb = createWorkspaceUsbController(log);
+  workspaceResources = createWorkspaceResourceControl({ usbGrantCurrent: usb.current, prepareUsbGrant: usb.admit, releaseUsbGrant: usb.release, pruneUsbGrants: usb.prune, pids: resources.policy.pids, memory: resources.policy.memory, cpus: resources.effectiveCpus, swap: resources.swapBudget, swapSupported: resources.swapSupported, systemMemory: resources.effectiveMemory, cgroupParent: resources.workloadsCgroupParent, meterDocker: (signal, ...args) => command(["docker", ...args], undefined, 10_000, signal), docker: (...args) => command(["docker", ...args], undefined, 10_000) });
   // Prepare private mounts before Docker restores containers or the app sees their bind paths.
   if (!existsSync("/dev/loop-control")) await command(["mknod", "-m", "0660", "/dev/loop-control", "c", "10", "237"]);
   const disks = createWorkspaceDisks({ command: args => command(args, undefined, 60_000),
@@ -789,6 +793,13 @@ async function initialize() {
     return workspaceResources!.admit(request.workspaceId, request.recover ?? false);
   }, root: dirname(dirname(resources.commandsCgroup)), effectiveMemory: resources.effectiveMemory, network });
   await chown(hostSocketPath, 1000, 1000);
+  try { await usb.refresh(); } catch (error) { log(`Could not initialise workspace USB profiles: ${String(error)}`); }
+  try {
+    const count = await prepareWorkspaceGpu(log);
+    if (count) log(`Workspace GPU profiles available: ${count}`);
+  } catch (error) {
+    log(`Workspace GPU unavailable: ${String(error)}`);
+  }
   await writeFile("/run/kintsugi-system/storage.json", JSON.stringify({ driver: storageDriver }));
   await writeFile("/run/kintsugi-system/containerd.toml", storageContainerdConfig(await readFile("/etc/containerd/config.toml", "utf8"), storageDriver));
   daemon(["containerd", "--config", "/run/kintsugi-system/containerd.toml"]);
@@ -819,11 +830,31 @@ async function initialize() {
   );
   if (uninstalling) { initialized = true; return; }
   const recovery = await workspaceResources.reconcile(true, persisted.runningContainers ?? []);
+  let checking: Promise<void> | undefined;
+  let checkAgain = false;
+  function reconcileWorkspaceDevices(): Promise<void> {
+    checkAgain = true;
+    checking ??= (async () => {
+      while (checkAgain && !stopping) {
+        checkAgain = false;
+        try { await usb.refresh(); } catch (error) { log(`Could not refresh workspace USB devices: ${String(error)}`); }
+        try { await workspaceResources!.reconcile(); } catch (error) { log(`Workspace resource control failed: ${String(error)}`); }
+      }
+    })().finally(() => { checking = undefined; });
+    return checking;
+  }
+  const monitor = spawn("udevadm", ["monitor", "--kernel", "--subsystem-match=usb"], { stdio: ["ignore", "pipe", "ignore"] });
+  children.push(monitor);
+  createInterface({ input: monitor.stdout }).on("line", line => {
+    const port = removedUsbPort(line);
+    if (port) { usb.removed(port); void reconcileWorkspaceDevices(); }
+  });
+  monitor.on("error", error => log(`USB event monitor unavailable; polling remains active: ${error.message}`));
+  monitor.on("close", () => { const index = children.indexOf(monitor); if (index >= 0) children.splice(index, 1); });
   void (async () => {
     while (!stopping) {
       await sleep(2000);
-      if (stopping) break;
-      try { await workspaceResources!.reconcile(); } catch (error) { log(`Workspace resource control failed: ${String(error)}`); }
+      if (!stopping) await reconcileWorkspaceDevices();
     }
   })();
   for (const id of new Set([...(persisted.runningContainers ?? []), ...recovery.restore])) {

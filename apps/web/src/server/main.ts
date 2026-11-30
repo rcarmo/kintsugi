@@ -79,6 +79,8 @@ const registry = createWorkspaceRegistry({
   deletionStore: createFileWorkspaceDeletionStore(join(runtimeContext.kintsugiDataDir, "view-state", "workspace-deletions.json")),
 });
 let app: WebApp;
+const usbWorkspaces = new Set<string>();
+workspaceRemovedHandlers.push(id => { usbWorkspaces.delete(id); });
 const workspaceStartupOperations = {
   ensureStarted: ensureWorkspaceStarted,
   stop: stopWorkspaceContainer,
@@ -95,7 +97,8 @@ app = createWebApp({
   devReload: devReloadFile !== undefined,
   workspaceRemovedHandlers,
   async provisionWorkspace(id, options) {
-    await createWorkspace({ id, events: kintsugiEvents, init: options.init, context: options.context, run: options.run });
+    await createWorkspace({ id, events: kintsugiEvents, init: options.init, context: options.context, gpu: options.gpu, usb: options.usb, run: options.run });
+    if (options.usb) usbWorkspaces.add(id);
     for (const hook of provisioningHooks) {
       const work = () => hook.run({ workspaceId: id, creationContext: options.context, events: kintsugiEvents });
       await options.run.step(hook.id, hook.label, work, hook.failurePolicy);
@@ -130,6 +133,16 @@ kintsugiEvents.on("workspace_title_changed", ({ workspaceId, title }) => registr
 // Discover identity and template metadata before serving. Runtime health is checked in the background.
 const persistedWorkspaces = (await listWorkspaces({ inspectImages: false })).workspaces;
 await registry.seed(persistedWorkspaces.map((workspace) => ({ ...workspace, provisioning: !workspace.parked })));
+for (const workspace of persistedWorkspaces) if (workspace.usbProfile) usbWorkspaces.add(workspace.id);
+let syncingUsbParking = false;
+const usbParkingTimer = setInterval(() => {
+  if (syncingUsbParking || !usbWorkspaces.size) return;
+  syncingUsbParking = true;
+  void Promise.all([...usbWorkspaces].map(id => app.syncSystemParking(id))).catch(error => {
+    console.error("Could not refresh USB workspace parking", error);
+  }).finally(() => { syncingUsbParking = false; });
+}, 2000);
+usbParkingTimer.unref();
 
 for (const module of workspaceModules) {
   await module.initialize?.({
@@ -420,6 +433,7 @@ let hostStopping = false;
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => {
   if (hostStopping) return;
   hostStopping = true;
+  clearInterval(usbParkingTimer);
   app.stopResourceCollection();
   server.stop();
   for (const listener of adminServers) listener.stop();

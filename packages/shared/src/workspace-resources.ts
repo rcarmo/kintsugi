@@ -37,6 +37,7 @@ export interface WorkspaceResourceUsage {
 }
 export interface WorkspaceResourceSnapshot {
   workspaceId: string; containerId: string; image: string;
+  hardware?: { gpuProfile?: string; usbProfile?: string; usbDetached?: boolean };
   state: { running: boolean; status: string; oomKilled: boolean; exitCode: number; restartCount: number; restartPolicy: string; finishedAt: string; startedAt: string };
   desired: WorkspaceResourceLimits;
   applied: WorkspaceResourceLimits;

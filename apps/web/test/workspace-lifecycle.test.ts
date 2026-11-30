@@ -1,5 +1,7 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { createPiModelRuntime, setEnabledModels } from "@kintsugi/llm/server";
-import { addWorkspaceTemplate, isGitWorkspaceTemplateInit } from "@kintsugi/workspace-templates";
+import { addWorkspaceTemplate, isGitWorkspaceTemplateInit, setWorkspaceTemplatePrivileged } from "@kintsugi/workspace-templates";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   createTestApp,
@@ -327,4 +329,86 @@ test("deleting a preparing workspace through JSON cancels its command before des
   await destroyed.promise;
   while (registry.get(id)) await Bun.sleep(1);
   expect(laterStep).toBe(false);
+});
+
+test("GPU grants are selected per workspace and resolve only approved profile IDs", async () => {
+  const grants: Array<string | undefined> = [];
+  const { app, registry } = createTestApp({
+    workspaceGpuProfiles: async () => [{ id: "mali", label: "Mali G720", devices: ["/dev/mali0"], groups: [] }],
+    provision: async (_id, options) => { grants.push(options.gpu); },
+  });
+  await registry.seed([]);
+  const create = (body: { gpu?: string; source?: { type: "workspace-template"; workspaceTemplate: string } }) => app.fetch(new Request("http://test.local/workspaces", {
+    method: "POST", headers: { accept: "application/json", "content-type": "application/json" }, body: JSON.stringify(body),
+  }));
+  expect(await (await app.fetch(new Request("http://test.local/workspace-gpu-profiles"))).json()).toEqual({ profiles: [{ id: "mali", label: "Mali G720" }] });
+  expect((await create({ gpu: "/dev/mali0" })).status).toBe(400);
+  expect((await create({ gpu: "unknown" })).status).toBe(409);
+  const template = (await addWorkspaceTemplate("https://github.com/org/with-docker.git")).workspaceTemplate;
+  await setWorkspaceTemplatePrivileged(template.id, true);
+  const conflicting = await create({ gpu: "mali", source: { type: "workspace-template", workspaceTemplate: template.id } });
+  expect(conflicting.status).toBe(409);
+  expect((await conflicting.json()).error.code).toBe("workspace_gpu_conflict");
+  expect(registry.list()).toEqual([]);
+  expect((await create({ gpu: "mali" })).status).toBe(202);
+  expect((await create({})).status).toBe(202);
+  expect(grants).toEqual(["mali", undefined]);
+});
+
+test("USB launch selects one approved port profile, without sharing host paths or fingerprints", async () => {
+  const profile = { id: "adapter", label: "USB adapter", access: "read-only" as const, port: "2-1", address: "/dev/bus/usb/002/004", minor: 131, fingerprint: "a".repeat(64) };
+  const grants: Array<string | undefined> = [];
+  const { app, registry } = createTestApp({ workspaceUsbProfiles: async () => [profile], provision: async (_id, options) => { grants.push(options.usb); } });
+  await registry.seed([]);
+  const create = (body: { usb?: string; source?: { type: "workspace-template"; workspaceTemplate: string } }) => app.fetch(new Request("http://test.local/workspaces", {
+    method: "POST", headers: { accept: "application/json", "content-type": "application/json" }, body: JSON.stringify(body),
+  }));
+  expect(await (await app.fetch(new Request("http://test.local/workspace-usb-profiles"))).json()).toEqual({ profiles: [{ id: "adapter", label: "USB adapter", access: "read-only" }] });
+  expect((await create({ usb: profile.address })).status).toBe(400);
+  expect((await create({ usb: "unknown" })).status).toBe(409);
+  const template = (await addWorkspaceTemplate("https://github.com/org/priv-USB.git")).workspaceTemplate;
+  await setWorkspaceTemplatePrivileged(template.id, true);
+  expect((await create({ usb: "adapter", source: { type: "workspace-template", workspaceTemplate: template.id } })).status).toBe(409);
+  expect(registry.list()).toEqual([]);
+  expect((await create({ usb: "adapter" })).status).toBe(202);
+  expect((await create({})).status).toBe(202);
+  expect(grants).toEqual(["adapter", undefined]);
+});
+
+test("a broken device catalogue does not prevent ordinary workspace creation", async () => {
+  const { app, registry } = createTestApp({ workspaceUsbProfiles: async () => { throw Error("bad USB catalogue"); }, workspaceGpuProfiles: async () => { throw Error("bad GPU catalogue"); } });
+  await registry.seed([]);
+  for (const kind of ["usb", "gpu"]) expect(await (await app.fetch(new Request(`http://test.local/workspace-${kind}-profiles`))).json()).toEqual({ profiles: [] });
+  const response = await app.fetch(post("/workspaces"));
+  expect(response.status).toBe(200);
+  expect(registry.list()).toHaveLength(1);
+});
+
+test("explicit Unpark honours a durable System park marker even when the App still shows the workspace as active", async () => {
+  const recoveries: string[] = [];
+  const { app, registry } = createTestApp({ persistParked: async (id, parked) => { if (!parked) recoveries.push(id); } });
+  const id = "externally-parked";
+  await registry.seed([{ id, title: "USB workspace", parked: false }]);
+  const directory = join(process.env.KINTSUGI_DATA_DIR!, "workspaces", id, "metadata");
+  await mkdir(directory, { recursive: true });
+  await writeFile(join(directory, "parked"), "");
+  expect((await app.fetch(post(`/workspaces/${id}/unpark`))).status).toBe(200);
+  expect(recoveries).toEqual([id]);
+});
+
+test("System parking updates a running App and exposes explicit Unpark without writing the park back", async () => {
+  const writes: boolean[] = [];
+  const { app, registry } = createTestApp({ persistParked: async (_id, parked) => { writes.push(parked); } });
+  const id = "usb-park-sync";
+  await registry.seed([{ id, title: "USB workspace", parked: false }]);
+  const directory = join(process.env.KINTSUGI_DATA_DIR!, "workspaces", id, "metadata");
+  await mkdir(directory, { recursive: true });
+  await writeFile(join(directory, "parked"), "");
+  await app.syncSystemParking(id);
+  await app.syncSystemParking(id);
+  expect(registry.get(id)?.parked).toBe(true);
+  expect(writes).toEqual([]);
+  expect((await app.fetch(post(`/workspaces/${id}/unpark`))).status).toBe(200);
+  expect(registry.get(id)?.parked).toBe(false);
+  expect(writes).toEqual([false]);
 });

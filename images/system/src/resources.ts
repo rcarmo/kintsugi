@@ -1,3 +1,5 @@
+import { workspaceUsbCdiDirectory } from "../../../packages/shared/src/workspace-usb.ts";
+import { workspaceGpuCdiRuntimeDirectory } from "../../../packages/shared/src/workspace-gpu.ts";
 import { availableParallelism } from "node:os";
 import { effectiveCpu } from "../../../packages/host/src/system/sampler.ts";
 import { existsSync } from "node:fs";
@@ -185,6 +187,7 @@ export async function initializeResources() {
   await mkdir("/run/kintsugi-system", { recursive: true });
   await writeFile("/run/kintsugi-system/resources.json", JSON.stringify(result));
   const config = JSON.parse(await readFile("/etc/docker/daemon.json", "utf8"));
+  config["cdi-spec-dirs"] = ["/etc/cdi", "/var/run/cdi", workspaceGpuCdiRuntimeDirectory, workspaceUsbCdiDirectory];
   config["storage-driver"] = await readStorageDriver("/data/supervisor/storage.json");
   config["cgroup-parent"] = result.workloadsCgroupParent;
   config["exec-opts"] = ["native.cgroupdriver=cgroupfs"];

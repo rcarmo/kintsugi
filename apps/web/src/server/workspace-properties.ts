@@ -71,6 +71,8 @@ async function renderProperties(id:string,title:string,backend:WorkspaceResource
   ) : `<p class="settings-error" role="alert">${e(unavailable)}</p>`;
   const diagnostics = s ? more("Container and restart details",readings(
     row("Container",s.containerId), row("Image",s.image), row("CPU affinity",s.affinity||"All permitted CPUs"),
+    ...(s.hardware?.gpuProfile ? [row("GPU grant", s.hardware.gpuProfile)] : []),
+    ...(s.hardware?.usbProfile ? [row("USB grant", s.hardware.usbDetached ? `${s.hardware.usbProfile} (detached)` : s.hardware.usbProfile)] : []),
     row("OOM kills / restart count",`${s.oomKills} / ${s.state.restartCount}`),
     row("Last exit / restart policy",`${s.lastExit?.code??(s.state.finishedAt.startsWith("0001-")?"No recorded exit":s.state.exitCode)}${s.state.oomKilled?" (OOM)":""} / ${s.state.restartPolicy||"Unavailable"}`),
     row("Last finish / failure source",`${s.lastExit?.finishedAt??(!s.state.finishedAt||s.state.finishedAt.startsWith("0001-")?"No recorded exit":s.state.finishedAt)} / ${s.lastExit?.reason??s.restartSource??"None recorded"}`),

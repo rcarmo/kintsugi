@@ -36,7 +36,7 @@ test("workspace creation rejects unknown top-level, source and agent fields", ()
   const issued = await store.issue({ name: "lifecycle", scopes: ["workspaces"] });
   let dispatches = 0;
   const handler = createAdminHandler({ store, auditPath: join(directory, "audit"), app: { fetch: async () => { dispatches++; return Response.json({}); } } });
-  for (const body of [{ unknown: 1 }, { source: { type: "empty", unknown: 1 } }, { agent: { extra: "injection" } }, { force: "true" }, { agent: { model: 3 } }]) {
+  for (const body of [{ unknown: 1 }, { source: { type: "empty", unknown: 1 } }, { agent: { extra: "injection" } }, { force: "true" }, { agent: { model: 3 } }, { gpu: "mali" }, { usb: "probe" }]) {
     const result = await handler(new Request("http://local/workspaces", { method: "POST", headers: { authorization: `Bearer ${issued.secret}`, "content-type": "application/json" }, body: JSON.stringify(body) }));
     expect(result.status).toBe(400);
   }

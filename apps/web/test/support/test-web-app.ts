@@ -22,6 +22,8 @@ export type ProvisionWorkspaceOptions = Parameters<ProvisionWorkspace>[1];
 
 interface TestAppOptions {
   provision?: ProvisionWorkspace;
+  workspaceGpuProfiles?: Parameters<typeof createWebApp>[0]["workspaceGpuProfiles"];
+  workspaceUsbProfiles?: Parameters<typeof createWebApp>[0]["workspaceUsbProfiles"];
   inspect?: (id: string) => Promise<string[]>;
   destroy?: (id: string) => Promise<void>;
   persistParked?: (id: string, parked: boolean) => Promise<void>;
@@ -71,6 +73,8 @@ export function createTestApp(options: TestAppOptions = {}) {
     workspaceModules: testWorkspaceModules,
     events: options.events,
     provisionWorkspace: options.provision ?? (async () => {}),
+    workspaceGpuProfiles: options.workspaceGpuProfiles,
+    workspaceUsbProfiles: options.workspaceUsbProfiles,
     deletionReview: deletionReview(options.inspect ?? (async () => [])),
     destroyWorkspace: options.destroy ?? (async () => {}),
     persistWorkspaceParked: options.persistParked ?? (async () => {}),

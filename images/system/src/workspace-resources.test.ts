@@ -11,19 +11,19 @@ async function fixture(body: (f: Awaited<ReturnType<typeof setup>>) => Promise<v
 async function setup() {
   const directory = await mkdtemp(join(tmpdir(), "kintsugi-resource-control-")); const file = join(directory, "state.json");
   const containers = [container("a"),container("b"),container("c"),container("d")];
-  let time = 1000; let failUpdate=false; const kills = new Map<string,number>(); const parked: string[] = []; const calls: string[][] = [];
+  let time = 1000; let failUpdate=false; const kills = new Map<string,number>(); const failStops = new Set<string>(); const parked: string[] = []; const calls: string[][] = [];
   async function docker(...args: string[]) {
     calls.push(args);
     if (args[0] === "ps") return containers.map(c => c.Id).join("\n");
     if (args[0] === "inspect") return JSON.stringify(containers);
     const c = containers.find(c => c.Id === args.at(-1))!;
-    if (args[0] === "stop") { c.State.Running = false; return c.Id; }
+    if (args[0] === "stop") { if (failStops.has(c.Id)) throw Error("Fixture Docker stop refused"); c.State.Running = false; return c.Id; }
     if(args[0]==="update"&&args.includes("--memory")&&failUpdate)throw Error("Fixture Docker update refused");
     if (args[0] === "update") { if(args.includes("--memory")) c.HostConfig.Memory = Number(args[args.indexOf("--memory")+1]); if(args.includes("--memory-swap")) c.HostConfig.MemorySwap = Number(args[args.indexOf("--memory-swap")+1]); if(args.includes("--cpus")) c.HostConfig.NanoCpus = Number(args[args.indexOf("--cpus")+1])*1e9; if(args.includes("--pids-limit")) c.HostConfig.PidsLimit = Number(args[args.indexOf("--pids-limit")+1]); return c.Id; }
     throw Error("Unexpected Docker operation");
   }
-  const create = (swap = 0, swapSupported = true) => createWorkspaceResourceControl({ appData:join(directory,"app"), pids:4096, policyFile: join(directory, "global-policy.json"), swap, swapSupported, memory: 8*GiB, cpus: 6, cgroupParent: "/fixture/workloads", file, docker, now: () => time, readOom: async c => kills.get(c.Id) ?? 0, sample: async c => c.State.Running ? {tasks:64,memory: 128*1024**2,memoryPeak:256*1024**2,swap:0,cpuCores:.5,effectiveMemory:c.HostConfig.Memory,effectiveAdditionalSwap:0,effectiveCpus:c.HostConfig.NanoCpus/1e9}: {}, park: async id => { parked.push(id); } });
-  return { directory, file, containers, calls, kills, parked, create, refuseUpdate: (value:boolean) => { failUpdate=value; }, advance: (ms: number) => { time += ms; } };
+  const create = (swap = 0, swapSupported = true, usbGrantCurrent?: Parameters<typeof createWorkspaceResourceControl>[0]["usbGrantCurrent"], prepareUsbGrant?: Parameters<typeof createWorkspaceResourceControl>[0]["prepareUsbGrant"]) => createWorkspaceResourceControl({ usbGrantCurrent, prepareUsbGrant, appData:join(directory,"app"), pids:4096, policyFile: join(directory, "global-policy.json"), swap, swapSupported, memory: 8*GiB, cpus: 6, cgroupParent: "/fixture/workloads", file, docker, now: () => time, readOom: async c => kills.get(c.Id) ?? 0, sample: async c => c.State.Running ? {tasks:64,memory: 128*1024**2,memoryPeak:256*1024**2,swap:0,cpuCores:.5,effectiveMemory:c.HostConfig.Memory,effectiveAdditionalSwap:0,effectiveCpus:c.HostConfig.NanoCpus/1e9}: {}, park: async id => { parked.push(id); } });
+  return { directory, file, containers, calls, kills, failStops, parked, create, refuseUpdate: (value:boolean) => { failUpdate=value; }, advance: (ms: number) => { time += ms; } };
 }
 test("workspace defaults bound memory, CPU and processes on small and large installations", () => {
   expect(workspaceResourceDefaults(2*GiB,1)).toEqual({ memory: GiB, cpus: 1, pids: 1024 });
@@ -290,4 +290,56 @@ test("meter counters do not admit, start, reconfigure or persist parked/missing 
   expect(f.calls.every(call => ["ps", "inspect"].includes(call[0]!))).toBe(true);
   expect(f.calls[0]).toContain("name=^/kintsugi-(a|missing)$");
   expect(await Bun.file(f.file).exists()).toBe(false);
+}));
+
+test("a stale USB grant stops and parks only its workspace and cannot be restored or readmitted", () => fixture(async f => {
+  const [usb, ordinary] = f.containers;
+  usb!.State.Running = ordinary!.State.Running = true;
+  let connected = true;
+  const control = f.create(0, true, async id => id !== "a" || connected);
+  await control.reconcile();
+  expect(usb!.State.Running).toBe(true);
+  connected = false;
+  await control.reconcile();
+  expect(f.parked).toContain("a");
+  expect(f.parked).not.toContain("b");
+  expect(f.calls).toContainEqual(["stop", "--time", "3", "a"]);
+  expect(ordinary!.State.Running).toBe(true);
+  expect((await control.reconcile(true, ["a"])).restore).not.toContain("a");
+  await expect(control.admit("a")).rejects.toThrow("USB connection changed");
+}));
+
+test("a failed USB stop is retried without blocking resource reconciliation for peers", () => fixture(async f => {
+  const [usb, ordinary] = f.containers;
+  usb!.State.Running = ordinary!.State.Running = true;
+  f.failStops.add("a");
+  const control = f.create(0, true, async id => id !== "a");
+  await control.reconcile();
+  expect(usb!.State.Running).toBe(true);
+  expect(control.status().workspaces.b!.desiredRunning).toBe(true);
+  expect(control.status().workspaces.a!.desiredRunning).toBe(false);
+  f.failStops.delete("a");
+  await control.reconcile();
+  expect(usb!.State.Running).toBe(false);
+  expect(f.parked).toContain("a");
+  expect(ordinary!.State.Running).toBe(true);
+}));
+
+test("explicit unpark can recover a stale USB workspace detached and safely restore it on the next System boot", () => fixture(async f => {
+  const container = f.containers[0]!;
+  Object.assign(container.Config.Labels, { "com.kintsugi.usb": "adapter", "com.kintsugi.usb-grant": "receipt" });
+  const calls: boolean[] = [];
+  const current = async (id: string) => id !== "a";
+  const prepare: NonNullable<Parameters<typeof createWorkspaceResourceControl>[0]["prepareUsbGrant"]> = async input => {
+    calls.push(input.detached);
+    return true;
+  };
+  const first = f.create(0, true, current, prepare);
+  await expect(first.admit("a")).rejects.toThrow("Unpark to start without USB");
+  await first.admit("a", true);
+  expect((await first.inspect("a")).hardware).toMatchObject({ usbProfile: "adapter", usbDetached: true });
+  const restarted = f.create(0, true, current, prepare);
+  expect((await restarted.reconcile(true, ["a"])).restore).toContain("a");
+  await restarted.admit("a");
+  expect(calls).toEqual([false, true]);
 }));
