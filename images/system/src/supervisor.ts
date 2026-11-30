@@ -112,7 +112,7 @@ const appHealth = new AppHealthMonitor({
     const message = `App health: ${JSON.stringify(event)}`;
     if (!resources) { log(message); return; }
     const cgroup = dirname(dirname(resources.commandsCgroup));
-    void healthPressureSample(cgroup, resources.systemSwapLimit).then(sample => log(`${message}; cgroup ${JSON.stringify(sample)}`), error => {
+    void healthPressureSample(cgroup, resources.swapControl?.systemLimit() ?? resources.systemSwapLimit).then(sample => log(`${message}; cgroup ${JSON.stringify(sample)}`), error => {
       log(`${message}; cgroup sample unavailable (${error instanceof Error ? error.name : "unknown error"})`);
     });
   },
@@ -780,7 +780,7 @@ async function initialize() {
   const network = await createWorkspaceNetworkControl(resources.buildClientsCgroupParent);
   const usb = createWorkspaceUsbController(log);
   const deviceReplacer = createWorkspaceDeviceReplacer({ log });
-  workspaceResources = createWorkspaceResourceControl({ replaceDevices: deviceReplacer.replace, deviceReplacementPending: deviceReplacer.pending, recoverDeviceReplacement: deviceReplacer.recover, usbGrantCurrent: usb.current, prepareUsbGrant: usb.admit, releaseUsbGrant: usb.release, pruneUsbGrants: usb.prune, pids: resources.policy.pids, memory: resources.policy.memory, cpus: resources.effectiveCpus, swap: resources.swapBudget, swapSupported: resources.swapSupported, systemMemory: resources.effectiveMemory, cgroupParent: resources.workloadsCgroupParent, meterDocker: (signal, ...args) => command(["docker", ...args], undefined, 10_000, signal), docker: (...args) => command(["docker", ...args], undefined, 10_000) });
+  workspaceResources = createWorkspaceResourceControl({ replaceDevices: deviceReplacer.replace, deviceReplacementPending: deviceReplacer.pending, recoverDeviceReplacement: deviceReplacer.recover, usbGrantCurrent: usb.current, prepareUsbGrant: usb.admit, releaseUsbGrant: usb.release, pruneUsbGrants: usb.prune, pids: resources.policy.pids, memory: resources.policy.memory, cpus: resources.effectiveCpus, swap: resources.swapBudget, swapControl: resources.swapControl, swapSupported: resources.swapSupported, systemMemory: resources.effectiveMemory, cgroupParent: resources.workloadsCgroupParent, meterDocker: (signal, ...args) => command(["docker", ...args], undefined, 10_000, signal), docker: (...args) => command(["docker", ...args], undefined, 10_000) });
   // Prepare private mounts before Docker restores containers or the app sees their bind paths.
   if (!existsSync("/dev/loop-control")) await command(["mknod", "-m", "0660", "/dev/loop-control", "c", "10", "237"]);
   const disks = createWorkspaceDisks({ command: args => command(args, undefined, 60_000),
@@ -788,7 +788,11 @@ async function initialize() {
   });
   await disks.initialize((id, error) => log(`Could not restore disk for workspace ${id}: ${String(error)}`));
   await startHostService({ diskControl: request => request.action === "grow" ? disks.grow(request.workspaceId, request.limitGiB) : disks[request.action](request.workspaceId), workspaceCounters: (ids, signal) => workspaceResources!.counters(ids, signal), resourceControl: request => {
-    if (request.operation === "resource-policy") return request.action === "configure" ? workspaceResources!.configurePolicy(request.changes) : workspaceResources!.policy();
+    if (request.operation === "resource-policy") {
+      if (request.action === "configure") return workspaceResources!.configurePolicy(request.changes);
+      if (request.action === "configure-swap") return workspaceResources!.configureSharedSwap(request.changes);
+      return workspaceResources!.policy();
+    }
     if (request.action === "inspect") return workspaceResources!.inspect(request.workspaceId);
     if (request.action === "configure") return workspaceResources!.configure(request.workspaceId, request.changes);
     if (request.action === "park") return workspaceResources!.park(request.workspaceId);

@@ -1,7 +1,7 @@
 import { workspaceDeviceChangeSchema } from "@kintsugi/shared/workspace-devices";
 import type { ResourceSnapshot } from "@kintsugi/core/resource-metrics";
 import type { HostMetricId } from "./diagnostics.ts";
-import { workspaceResourceChangeSchema, workspaceMemoryPolicyChangeSchema, type WorkspaceMemoryPolicySnapshot, type WorkspaceResourceSnapshot } from "@kintsugi/shared/workspace-resources";
+import { workspaceResourceChangeSchema, workspaceMemoryPolicyChangeSchema, workspaceSharedSwapChangeSchema, type WorkspaceMemoryPolicySnapshot, type WorkspaceResourceSnapshot } from "@kintsugi/shared/workspace-resources";
 import { workspaceDiskIdPattern, workspaceDiskSizeSchema, type WorkspaceDiskSnapshot } from "@kintsugi/shared/workspace-disk";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
@@ -30,6 +30,7 @@ const requestSchema = Type.Union([
   Type.Object({ operation: Type.Literal("disk"), action: Type.Literal("grow"), workspaceId: diskWorkspaceId, limitGiB: workspaceDiskSizeSchema }, { additionalProperties: false }),
   Type.Object({ operation: Type.Literal("meters"), workspaceIds: Type.Array(Type.String({ pattern: "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$" }), { maxItems: 32 }) }, { additionalProperties: false }),
   Type.Object({ operation: Type.Literal("resource-policy"), action: Type.Literal("inspect") }, { additionalProperties: false }),
+  Type.Object({ operation: Type.Literal("resource-policy"), action: Type.Literal("configure-swap"), changes: workspaceSharedSwapChangeSchema }, { additionalProperties: false }),
   Type.Object({ operation: Type.Literal("resource-policy"), action: Type.Literal("configure"), changes: workspaceMemoryPolicyChangeSchema }, { additionalProperties: false }),
   Type.Object({ operation: Type.Literal("resources"), action: Type.Optional(Type.Union([Type.Literal("admit"), Type.Literal("park")])), workspaceId: Type.String({ pattern: "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$" }), recover: Type.Optional(Type.Boolean()) }, { additionalProperties: false }),
   Type.Object({ operation: Type.Literal("resources"), action: Type.Literal("devices"), workspaceId: Type.String({ pattern: "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$" }), change: workspaceDeviceChangeSchema }, { additionalProperties: false }),

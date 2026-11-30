@@ -1,3 +1,4 @@
+import { createWorkspaceSwapControl } from "./workspace-swap.ts";
 import { workspaceUsbCdiDirectory } from "../../../packages/shared/src/workspace-usb.ts";
 import { workspaceGpuCdiRuntimeDirectory } from "../../../packages/shared/src/workspace-gpu.ts";
 import { availableParallelism } from "node:os";
@@ -195,5 +196,5 @@ export async function initializeResources() {
   // Keep this private-daemon policy separate from the host and workspace daemons.
   config["default-address-pools"] = [{ base: "172.16.0.0/12", size: 24 }];
   await writeFile("/run/kintsugi-system/daemon.json", JSON.stringify(config));
-  return result;
+  return { ...result, swapControl: createWorkspaceSwapControl({ system: root, workloads, defaultSystemSwap: swap }) };
 }

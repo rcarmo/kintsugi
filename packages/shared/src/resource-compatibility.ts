@@ -4,7 +4,7 @@ import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { isNotFoundError } from "@kintsugi/core";
 import { workspaceDiskIdPattern, workspaceDiskImageDirectory, workspaceDiskImageSuffix } from "./workspace-disk.ts";
-import { parseSystemVersion, resourcePolicyVersionLabel, resourceControlSystemVersion, workspaceMemoryPolicySystemVersion, workspaceTaskLimitsSystemVersion, workspaceDiskSystemVersion, workspaceDiskResourceVersion, systemVersionLabel } from "./system-version.ts";
+import { parseSystemVersion, resourcePolicyVersionLabel, resourceControlSystemVersion, workspaceMemoryPolicySystemVersion, workspaceTaskLimitsSystemVersion, workspaceDiskSystemVersion, workspaceDiskResourceVersion, workspaceSwapResourceVersion, workspaceSwapSystemVersion, systemVersionLabel } from "./system-version.ts";
 
 const markerSchema=Type.Object({version:Type.Integer({minimum:1,maximum:2147483647})},{additionalProperties:false});
 export async function requiredAppResourceStateVersion(appData:string):Promise<number>{
@@ -32,5 +32,5 @@ export async function requiredResourceStateVersion(systemData: string): Promise<
 }
 export function assertResourceStateCompatible(required:number,appLabels:Readonly<Record<string,string>>|null|undefined,systemLabels?:Readonly<Record<string,string>>|null):void{
   if(required===0)return;
-  if(parseSystemVersion(appLabels?.[resourcePolicyVersionLabel])<required||(systemLabels!==undefined&&parseSystemVersion(systemLabels?.[systemVersionLabel])<(required>=workspaceDiskResourceVersion?workspaceDiskSystemVersion:required>=3?workspaceTaskLimitsSystemVersion:required>=2?workspaceMemoryPolicySystemVersion:resourceControlSystemVersion)))throw Error("Saved workspace resource limits require resource-aware app and System images. Select compatible images; desired allocations were not changed. Image rollback does not restore configuration.");
+  if(parseSystemVersion(appLabels?.[resourcePolicyVersionLabel])<required||(systemLabels!==undefined&&parseSystemVersion(systemLabels?.[systemVersionLabel])<(required>=workspaceSwapResourceVersion?workspaceSwapSystemVersion:required>=workspaceDiskResourceVersion?workspaceDiskSystemVersion:required>=3?workspaceTaskLimitsSystemVersion:required>=2?workspaceMemoryPolicySystemVersion:resourceControlSystemVersion)))throw Error("Saved workspace resource limits require resource-aware app and System images. Select compatible images; desired allocations were not changed. Image rollback does not restore configuration.");
 }

@@ -1,3 +1,6 @@
+import type { WorkspaceSwapControl } from "./workspace-swap.ts";
+import { assertResourceStateCompatible, requiredAppResourceStateVersion } from "../../../packages/shared/src/resource-compatibility.ts";
+import { resourcePolicyVersionLabel, systemVersionLabel, workspaceSwapResourceVersion } from "../../../packages/shared/src/system-version.ts";
 import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -22,7 +25,7 @@ async function setup() {
     if (args[0] === "update") { if(args.includes("--memory")) c.HostConfig.Memory = Number(args[args.indexOf("--memory")+1]); if(args.includes("--memory-swap")) c.HostConfig.MemorySwap = Number(args[args.indexOf("--memory-swap")+1]); if(args.includes("--cpus")) c.HostConfig.NanoCpus = Number(args[args.indexOf("--cpus")+1])*1e9; if(args.includes("--pids-limit")) c.HostConfig.PidsLimit = Number(args[args.indexOf("--pids-limit")+1]); return c.Id; }
     throw Error("Unexpected Docker operation");
   }
-  const create = (swap = 0, swapSupported = true, usbGrantCurrent?: Parameters<typeof createWorkspaceResourceControl>[0]["usbGrantCurrent"], prepareUsbGrant?: Parameters<typeof createWorkspaceResourceControl>[0]["prepareUsbGrant"], replaceDevices?: Parameters<typeof createWorkspaceResourceControl>[0]["replaceDevices"]) => createWorkspaceResourceControl({ usbGrantCurrent, prepareUsbGrant, replaceDevices, appData:join(directory,"app"), pids:4096, policyFile: join(directory, "global-policy.json"), swap, swapSupported, memory: 8*GiB, cpus: 6, cgroupParent: "/fixture/workloads", file, docker, now: () => time, readOom: async c => kills.get(c.Id) ?? 0, sample: async c => c.State.Running ? {tasks:64,memory: 128*1024**2,memoryPeak:256*1024**2,swap:0,cpuCores:.5,effectiveMemory:c.HostConfig.Memory,effectiveAdditionalSwap:0,effectiveCpus:c.HostConfig.NanoCpus/1e9}: {}, park: async id => { parked.push(id); } });
+  const create = (swap = 0, swapSupported = true, usbGrantCurrent?: Parameters<typeof createWorkspaceResourceControl>[0]["usbGrantCurrent"], prepareUsbGrant?: Parameters<typeof createWorkspaceResourceControl>[0]["prepareUsbGrant"], replaceDevices?: Parameters<typeof createWorkspaceResourceControl>[0]["replaceDevices"], swapControl?: WorkspaceSwapControl) => createWorkspaceResourceControl({ usbGrantCurrent, prepareUsbGrant, replaceDevices, swapControl, appData:join(directory,"app"), pids:4096, policyFile: swapControl ? join(directory, "app", "workspace-resource-policy.json") : join(directory, "global-policy.json"), swap, swapSupported, memory: 8*GiB, cpus: 6, cgroupParent: "/fixture/workloads", file, docker, now: () => time, readOom: async c => kills.get(c.Id) ?? 0, sample: async c => c.State.Running ? {tasks:64,memory: 128*1024**2,memoryPeak:256*1024**2,swap:0,cpuCores:.5,effectiveMemory:c.HostConfig.Memory,effectiveAdditionalSwap:0,effectiveCpus:c.HostConfig.NanoCpus/1e9}: {}, park: async id => { parked.push(id); } });
   return { directory, file, containers, calls, kills, failStops, parked, create, refuseUpdate: (value:boolean) => { failUpdate=value; }, advance: (ms: number) => { time += ms; } };
 }
 test("workspace defaults bound memory, CPU and processes on small and large installations", () => {
@@ -368,4 +371,39 @@ test("device changes require parking, exclude admission and edits, and leave oth
   } finally { release.resolve(); await changed; }
   expect((await control.inspect("a")).desired).toEqual(before.desired);
   expect(control.status().workspaces.a?.desiredRunning).toBe(false);
+}));
+
+test("shared swap changes preserve RAM, task defaults and individual swap limits; resetting removes the newer policy version", () => fixture(async f => {
+  const MiB = 1024 ** 2;
+  let effective = 0;
+  const swapControl: WorkspaceSwapControl = {
+    systemLimit: () => effective,
+    async inspect() { return { maximum: 1024 * MiB, automatic: 0, effective }; },
+    async apply(next, change) {
+      const limit = next ?? 0;
+      await change?.check(limit);
+      await change?.save();
+      effective = limit;
+      return limit;
+    },
+  };
+  const control = f.create(0, true, undefined, undefined, undefined, swapControl);
+  const path = join(f.directory, "app", "workspace-resource-policy.json");
+  await control.configurePolicy({ maximumMemory: 2 * GiB, defaultPids: 512 });
+  const before = await control.inspect("a");
+  expect((await control.configureSharedSwap({ sharedSwap: 1024 * MiB })).sharedSwap).toMatchObject({ configured: 1024 * MiB, effective: 1024 * MiB });
+  expect((await control.inspect("a")).desired).toEqual(before.desired);
+  await control.configure("a", { memory: 512 * MiB, additionalSwap: 512 * MiB, cpus: 1, pids: 512 });
+  await expect(control.configureSharedSwap({ sharedSwap: 128 * MiB })).rejects.toThrow("these workspaces first: a");
+  expect((await control.policy()).sharedSwap?.effective).toBe(1024 * MiB);
+  expect(await requiredAppResourceStateVersion(join(f.directory, "app"))).toBe(workspaceSwapResourceVersion);
+  expect(() => assertResourceStateCompatible(workspaceSwapResourceVersion, { [resourcePolicyVersionLabel]: String(workspaceSwapResourceVersion) }, { [systemVersionLabel]: "8" })).toThrow("resource-aware");
+  const restarted = f.create(0, true, undefined, undefined, undefined, swapControl);
+  expect((await restarted.policy()).sharedSwap?.configured).toBe(1024 * MiB);
+  await restarted.configure("a", { memory: 512 * MiB, additionalSwap: 0, cpus: 1, pids: 512 });
+  await restarted.configureSharedSwap({ sharedSwap: null });
+  const saved = await restarted.policy();
+  expect(saved).toMatchObject({ maximumMemory: 2 * GiB, defaultPids: 512, sharedSwap: { effective: 0 } });
+  expect(saved.sharedSwap?.configured).toBeUndefined();
+  expect(JSON.parse(await readFile(path, "utf8"))).toEqual({ version: 3, maximumMemory: 2 * GiB, defaultPids: 512 });
 }));

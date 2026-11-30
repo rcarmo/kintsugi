@@ -35,6 +35,7 @@ route("GET", "/settings/network", ["security"], "Read LAN CIDRs and external DNS
 route("POST", "/settings/network", ["security"], "Configure LAN CIDRs and external DNS forwarders; workspace restart required");
 route("GET", "/settings/workspace-resources", ["security"], "Read the installation-wide hard workspace RAM cap");
 route("POST", "/settings/workspace-resources", ["security"], "Persist a workspace RAM cap; conflicting allocations must be lowered first");
+route("POST", "/settings/workspace-resources/swap", ["security"], "Set the shared workload swap limit");
 route("GET", "/workspaces/{id}/resources", ["security"], "Inspect desired, Docker and cgroup limits without starting the workspace");
 route("POST", "/workspaces/{id}/resources", ["security"], "Persist and apply finite resource limits; risky RAM reductions require acknowledgement");
 route("GET", "/workspaces/{id}/network", ["security"]);

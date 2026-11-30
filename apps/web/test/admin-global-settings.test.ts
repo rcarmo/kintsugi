@@ -142,3 +142,12 @@ test("global API rotation reaches existing empty/template egress while local ove
     forgetWorkspaceSecretContext(templateWorkspace);
   }
 }));
+
+
+test("shared swap is available only to the security scope on the admin API", () => fixture(async ({ store, call }) => {
+  const configuration = await store.issue({ name: "ordinary-config", scopes: ["configuration"] });
+  const security = await store.issue({ name: "resource-admin", scopes: ["security"] });
+  const path = "/settings/workspace-resources/swap";
+  expect((await call(path, "POST", {}, configuration.secret)).status).toBe(403);
+  expect((await call(path, "POST", {}, security.secret)).status).toBe(400);
+}));

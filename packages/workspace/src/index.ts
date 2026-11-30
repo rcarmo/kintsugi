@@ -747,5 +747,5 @@ export async function prepareWorkspaceRuntime(id: string, report: (detail: strin
 }
 
 export { inspectWorkspaceDisk, growWorkspaceDisk } from "./disk.ts";
-export { inspectWorkspaceResources, configureWorkspaceResources, workspaceMemoryPolicyAvailable, inspectWorkspaceMemoryPolicy, configureWorkspaceMemoryPolicy } from "./resources.ts";
+export { inspectWorkspaceResources, configureWorkspaceResources, workspaceMemoryPolicyAvailable, inspectWorkspaceMemoryPolicy, configureWorkspaceMemoryPolicy, configureWorkspaceSharedSwap } from "./resources.ts";
 export { inspectResourceCounters } from "./resource-metrics.ts";

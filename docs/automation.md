@@ -159,6 +159,14 @@ Network changes use the existing Off/LAN/private/listed-host model. Saving chang
 
 New installation defaults leave a quarter of allocatable host RAM/CPU outside System. Initial System sizing accounts for other host services already using memory. System preserves management memory and a hard aggregate workload boundary; the per-workspace RAM maximum leaves room for source reads and image builds. Individual defaults are up to 4 GiB RAM, no additional swap, up to four CPU cores and 1,024 PIDs, reduced on smaller installations. Each additional swap limit must fit the shared finite workload swap capacity, but their sum may exceed it. Workspaces are not refused or parked merely because summed caps exceed shared capacity. Actual usage remains bounded by the parent cgroup. These caps do not reserve memory against unrelated unlimited host services growing later.
 
+In **Settings → Workspace resources**, **Shared workload swap** sets the
+installation-wide pool without restarting workspaces. This leaves RAM and
+per-workspace swap limits alone. System keeps one fifth of its swap allowance
+outside the pool. The setting cannot exceed active swap or ancestor cgroup limits
+on the Docker host. To go back to Docker's allowance, select **Use Docker
+default**. Lower conflicting per-workspace limits first. An explicit pool requires
+App resource reader 5 and System 9; reset it before rolling back to older images.
+
 Finite Docker limits are retained through installer replacement and rollback. New System also establishes and records a finite runtime boundary when an older installer supplied none. If an existing installation has manual `docker update` caps, run the current release’s host installer once rather than relying on an older installed updater to preserve the exact prior settings. This interrupts workspaces and follows saved repositories/pins:
 
 ```sh

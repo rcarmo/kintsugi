@@ -1,3 +1,5 @@
+import { workspaceSwapSystemVersion } from "@kintsugi/shared/system-version";
+import { workspaceSharedSwapChangeSchema, type WorkspaceSharedSwapChange } from "@kintsugi/shared/workspace-resources";
 import { workspaceResourceControlAvailable } from "@kintsugi/core";
 import { workspaceMemoryPolicySystemVersion, workspaceTaskLimitsSystemVersion } from "@kintsugi/shared/system-version";
 import { hostAvailable, readSystemVersion, hostRequest } from "@kintsugi/host/control";
@@ -15,6 +17,11 @@ export async function configureWorkspaceMemoryPolicy(changes: WorkspaceMemoryPol
   if (!await workspaceMemoryPolicyAvailable()) throw new Error("Global workspace RAM limits need System compatibility version 4. Update the installation first.");
   if (changes.defaultPids !== undefined && await readSystemVersion() < workspaceTaskLimitsSystemVersion) throw new Error("Editable task defaults need System compatibility version 5. Update the installation first.");
   return hostRequest({ operation: "resource-policy", action: "configure", changes: Value.Parse(workspaceMemoryPolicyChangeSchema, changes) });
+}
+
+export async function configureWorkspaceSharedSwap(changes: WorkspaceSharedSwapChange): Promise<WorkspaceMemoryPolicySnapshot> {
+  if (!hostAvailable() || await readSystemVersion() < workspaceSwapSystemVersion) throw new Error("Update System to configure shared swap.");
+  return hostRequest({ operation: "resource-policy", action: "configure-swap", changes: Value.Parse(workspaceSharedSwapChangeSchema, changes) });
 }
 
 async function requireControl() {

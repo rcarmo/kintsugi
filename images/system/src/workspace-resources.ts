@@ -1,7 +1,9 @@
+import type { WorkspaceSwapControl } from "./workspace-swap.ts";
+import { workspaceSwapResourceVersion } from "../../../packages/shared/src/system-version.ts";
 import { workspaceBaseImageLabel, workspaceDeviceAuthorizationLabel, type WorkspaceDeviceChange } from "../../../packages/shared/src/workspace-devices.ts";
 import { hasWorkspaceUsbGrant, workspaceUsbLabel } from "../../../packages/shared/src/workspace-usb.ts";
 import type { UsbAdmission } from "./workspace-usb.ts";
-import { chown, mkdir, readFile, writeFile } from "node:fs/promises";
+import { chown, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { readCgroupResourceCounter, unavailableResourceCounter, type ResourceCounter } from "../../../packages/core/src/resource-metrics.ts";
 import { workspaceOomGroupKills } from "./workspace-oom-events.ts";
@@ -9,7 +11,7 @@ import { createKeyedOperationQueue, readTextIfExists, writeJsonAtomic } from "..
 import { resourcePolicyVersion } from "../../../packages/shared/src/system-version.ts";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
-import { workspaceResourceLimitsSchema, workspaceResourceChangeSchema, workspaceMemoryPolicyChangeSchema, workspaceMemoryPolicySchema, type WorkspaceMemoryPolicyChange, type WorkspaceMemoryPolicySnapshot, type WorkspaceResourceChange, type WorkspaceResourceSnapshot, type WorkspaceResourceUsage, type WorkspaceResourceLimits } from "../../../packages/shared/src/workspace-resources.ts";
+import { workspaceResourceLimitsSchema, workspaceResourceChangeSchema, workspaceMemoryPolicyChangeSchema, workspaceMemoryPolicySchema, workspaceSharedSwapChangeSchema, type WorkspaceSharedSwapChange, type WorkspaceMemoryPolicyChange, type WorkspaceMemoryPolicySnapshot, type WorkspaceResourceChange, type WorkspaceResourceSnapshot, type WorkspaceResourceUsage, type WorkspaceResourceLimits } from "../../../packages/shared/src/workspace-resources.ts";
 
 const GiB = 1024 ** 3;
 export function workspaceResourceDefaults(memory: number, cpus: number) {
@@ -21,7 +23,7 @@ type RecordState = Static<typeof recordSchema>;
 // Docker is a privileged external boundary. Do not return its Env/Cmd/Error or arbitrary image metadata in diagnostics.
 const inspectSchema = Type.Array(Type.Object({ Id: Type.String(), Name: Type.String(), Config: Type.Object({ Image: Type.Optional(Type.String()), ExposedPorts: Type.Optional(Type.Union([Type.Null(), Type.Record(Type.String(), Type.Unknown())])), Labels: Type.Union([Type.Null(), Type.Record(Type.String(), Type.String())]) }), State: Type.Object({ Running: Type.Boolean(), OOMKilled: Type.Boolean(), Pid: Type.Integer(), ExitCode: Type.Integer(), FinishedAt: Type.String(), StartedAt: Type.Optional(Type.String()), Status: Type.Optional(Type.String()) }), NetworkSettings: Type.Optional(Type.Object({ Networks: Type.Optional(Type.Record(Type.String(), Type.Object({ IPAddress: Type.Optional(Type.String()), GlobalIPv6Address: Type.Optional(Type.String()) }))), Ports: Type.Optional(Type.Union([Type.Null(), Type.Record(Type.String(), Type.Union([Type.Null(), Type.Array(Type.Object({ HostIp: Type.String(), HostPort: Type.String() }))]))])) })), RestartCount: Type.Integer(), HostConfig: Type.Object({ Privileged: Type.Optional(Type.Boolean()), CpusetCpus: Type.Optional(Type.String()), RestartPolicy: Type.Optional(Type.Object({ Name: Type.String() })), Memory: Type.Number(), MemorySwap: Type.Number(), NanoCpus: Type.Number(), PidsLimit: Type.Union([Type.Null(), Type.Number()]) }) }));
 type Container = Static<typeof inspectSchema>[number];
-export function createWorkspaceResourceControl(options: { memory: number; cpus: number; replaceDevices?: (id: string, containerId: string, change: WorkspaceDeviceChange) => Promise<void>; deviceReplacementPending?: (id: string) => Promise<boolean>; recoverDeviceReplacement?: (id: string) => Promise<void>; usbGrantCurrent?: (id: string, labels: Record<string, string>, running: boolean) => Promise<boolean>; prepareUsbGrant?: (input: UsbAdmission) => Promise<boolean | undefined>; releaseUsbGrant?: (id: string, stillRunning?: boolean) => Promise<void>; pruneUsbGrants?: (ids: string[]) => Promise<void>; pids?: number; swap?: number; swapSupported?: boolean; systemMemory?: number; sample?: (container: Container) => Promise<WorkspaceResourceUsage>; cgroupParent: string; docker(...args: string[]): Promise<string>; meterDocker?(signal: AbortSignal, ...args: string[]): Promise<string>; file?: string; appData?: string; policyFile?: string; park?: (id: string) => Promise<void>; readOom?: (container: Container) => Promise<number>; now?: () => number }) {
+export function createWorkspaceResourceControl(options: { memory: number; cpus: number; replaceDevices?: (id: string, containerId: string, change: WorkspaceDeviceChange) => Promise<void>; deviceReplacementPending?: (id: string) => Promise<boolean>; recoverDeviceReplacement?: (id: string) => Promise<void>; usbGrantCurrent?: (id: string, labels: Record<string, string>, running: boolean) => Promise<boolean>; prepareUsbGrant?: (input: UsbAdmission) => Promise<boolean | undefined>; releaseUsbGrant?: (id: string, stillRunning?: boolean) => Promise<void>; pruneUsbGrants?: (ids: string[]) => Promise<void>; pids?: number; swap?: number; swapControl?: WorkspaceSwapControl; swapSupported?: boolean; systemMemory?: number; sample?: (container: Container) => Promise<WorkspaceResourceUsage>; cgroupParent: string; docker(...args: string[]): Promise<string>; meterDocker?(signal: AbortSignal, ...args: string[]): Promise<string>; file?: string; appData?: string; policyFile?: string; park?: (id: string) => Promise<void>; readOom?: (container: Container) => Promise<number>; now?: () => number }) {
   const deviceChanges = new Set<string>();
   const deviceChangePending = async (id: string) => deviceChanges.has(id) || await options.deviceReplacementPending?.(id) === true;
   const file = options.file ?? "/data/supervisor/workspace-resources.json";
@@ -30,6 +32,8 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
   const defaults = { ...baseDefaults, pids: Math.min(baseDefaults.pids, pidsCapacity) };
   const capacity = Math.floor(options.memory * 0.8); // Leave shared capacity for source readers and image builds.
   const policyFile = options.policyFile ?? join(options.appData ?? "/data/app", "workspace-resource-policy.json");
+  let swapBudget = options.swap ?? 0;
+  let configuredSharedSwap: number | undefined;
   let budget = capacity, configuredMaximumMemory: number | undefined, configuredDefaultPids: number | undefined;
   const serialize = createKeyedOperationQueue();
   // Track admitted starts until Docker reports them running, not capacity reservations.
@@ -43,13 +47,29 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
     const text = await readTextIfExists(policyFile);
     const policy = text === undefined ? undefined : Value.Parse(workspaceMemoryPolicySchema, JSON.parse(text));
     configuredMaximumMemory = policy?.maximumMemory;
-    configuredDefaultPids = policy?.version === 3 ? policy.defaultPids : undefined;
+    configuredDefaultPids = policy?.version === 3 || policy?.version === workspaceSwapResourceVersion ? policy.defaultPids : undefined;
+    configuredSharedSwap = policy?.version === workspaceSwapResourceVersion ? policy.sharedSwap : undefined;
+    if (configuredSharedSwap !== undefined) swapBudget = await options.swapControl?.apply(configuredSharedSwap) ?? 0;
     defaults.pids = Math.min(configuredDefaultPids ?? baseDefaults.pids, pidsCapacity);
     budget = Math.min(capacity, configuredMaximumMemory ?? capacity);
     defaults.memory = Math.min(baseDefaults.memory, budget);
     state = records;
   }
-  const memoryPolicy = (): WorkspaceMemoryPolicySnapshot => ({ maximumMemory: budget, configuredMaximumMemory, capacity, defaultMemory: defaults.memory, defaultPids: defaults.pids, configuredDefaultPids, pidsCapacity });
+  async function memoryPolicy(): Promise<WorkspaceMemoryPolicySnapshot> {
+    const swap = await options.swapControl?.inspect();
+    return { maximumMemory: budget, configuredMaximumMemory, capacity, defaultMemory: defaults.memory, defaultPids: defaults.pids, configuredDefaultPids, pidsCapacity, sharedSwap: swap && { ...swap, configured: configuredSharedSwap } };
+  }
+  async function savePolicy(memory: number | undefined, tasks: number | undefined, swap: number | undefined) {
+    if (memory === undefined && swap === undefined) { await rm(policyFile, { force: true }); return; }
+    const data = swap !== undefined ? { version: workspaceSwapResourceVersion, maximumMemory: memory, defaultPids: tasks, sharedSwap: swap }
+      : tasks === undefined ? { version: 2, maximumMemory: memory } : { version: 3, maximumMemory: memory, defaultPids: tasks };
+    const temporary = `${policyFile}.${crypto.randomUUID()}`;
+    try {
+      await writeJsonAtomic(temporary, data, { mode: 0o600 });
+      await chown(temporary, 1000, 1000);
+      await rename(temporary, policyFile);
+    } catch (error) { await rm(temporary, { force: true }); throw error; }
+  }
   const save = () => writeJsonAtomic(file, state, { mode: 0o600 });
   const idOf = (c: Container) => { const id = c.Config.Labels?.["com.kintsugi.workspace-id"]; return id && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(id) && c.Config.Labels?.["com.kintsugi.type"] === "workspace" && c.Name === `/kintsugi-${id}` ? id : undefined; };
   async function containers(selected?: readonly string[], execute = options.docker) {
@@ -87,7 +107,7 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
     const p = e.limits;
     if (p.pids > pidsCapacity) throw Error("Task limit exceeds the installation task budget.");
     if (p.memory > budget) throw new Error(`RAM limit exceeds the per-workspace maximum of ${budget} bytes.`);
-    if (p.memorySwap < p.memory || p.memorySwap - p.memory > (options.swap ?? 0) || (options.swapSupported === false && p.memorySwap > p.memory)) throw new Error("Additional swap limit exceeds the installation's shared workload swap capacity.");
+    if (p.memorySwap < p.memory || p.memorySwap - p.memory > swapBudget || (options.swapSupported === false && p.memorySwap > p.memory)) throw new Error("Additional swap limit exceeds the installation's shared workload swap capacity.");
     if (p.cpus > options.cpus) throw new Error("CPU limit exceeds the installation's effective CPU capacity.");
     await options.docker("update", "--memory", String(p.memory), ...options.swapSupported === false ? [] : ["--memory-swap", String(p.memorySwap)], "--cpus", String(p.cpus), "--pids-limit", String(p.pids), "--cpu-shares", "128", "--restart", "no", c.Id);
   }
@@ -151,7 +171,7 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
   }
   async function stop(c: Container) { pending.delete(idOf(c)!); if (c.State.Running) await options.docker("stop", "--time", "3", c.Id); }
   const actual = (c: Container): WorkspaceResourceLimits => ({ memory: c.HostConfig.Memory, memorySwap: c.HostConfig.MemorySwap, cpus: c.HostConfig.NanoCpus / 1e9, pids: c.HostConfig.PidsLimit ?? 0 });
-  const withinCapacity = (limits: WorkspaceResourceLimits) => limits.pids <= pidsCapacity && limits.memory <= budget && limits.memorySwap >= limits.memory && limits.memorySwap - limits.memory <= (options.swapSupported === false ? 0 : options.swap ?? 0) && limits.cpus <= options.cpus;
+  const withinCapacity = (limits: WorkspaceResourceLimits) => limits.pids <= pidsCapacity && limits.memory <= budget && limits.memorySwap >= limits.memory && limits.memorySwap - limits.memory <= (options.swapSupported === false ? 0 : swapBudget) && limits.cpus <= options.cpus;
   const sameLimits = (a: WorkspaceResourceLimits, b: WorkspaceResourceLimits) => a.memory === b.memory && (a.memorySwap === b.memorySwap || (options.swapSupported === false && b.memorySwap === b.memory)) && a.cpus === b.cpus && a.pids === b.pids;
   async function usage(c: Container): Promise<WorkspaceResourceUsage> {
     if (options.sample) return options.sample(c);
@@ -162,7 +182,7 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
     const cpuReading = async () => Number((await readFile(join(root,"cpu.stat"),"utf8")).match(/^usage_usec (\d+)$/m)![1]);
     const start = performance.now(), before = await cpuReading(); await Bun.sleep(150); const after = await cpuReading();
     const [quota,period] = cpu?.trim().split(/\s+/) ?? ["max","100000"];
-    let effectiveMemory=Math.min(options.memory,ownMemory??options.memory),effectiveSwap=Math.min(options.swap??0,ownSwap??options.swap??0),effectiveCpus=Math.min(options.cpus,quota==="max"?options.cpus:Number(quota)/Number(period)),effectivePids=ownPids;
+    let effectiveMemory=Math.min(options.memory,ownMemory??options.memory),effectiveSwap=Math.min(swapBudget,ownSwap??swapBudget),effectiveCpus=Math.min(options.cpus,quota==="max"?options.cpus:Number(quota)/Number(period)),effectivePids=ownPids;
     for(let path=dirname(root);path!=="/sys/fs/cgroup";path=dirname(path)){
       const [ram,extra,pids,limit]=await Promise.all([readTextIfExists(join(path,"memory.max")),readTextIfExists(join(path,"memory.swap.max")),readTextIfExists(join(path,"pids.max")),readTextIfExists(join(path,"cpu.max"))]);
       if(ram?.trim()!=="max"&&ram!==undefined)effectiveMemory=Math.min(effectiveMemory,Number(ram));
@@ -186,12 +206,12 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
     const usbProfile = c.Config.Labels?.[workspaceUsbLabel];
     const hardware = gpuProfile || usbProfile ? { gpuProfile, usbProfile, usbDetached: usbProfile ? e.usbDetached === true : undefined } : undefined;
     return { workspaceId:id,containerId:c.Id,image:c.Config.Labels?.[workspaceBaseImageLabel] ?? c.Config.Image ?? "",hardware,deviceEditing:options.replaceDevices ? (c.HostConfig.Privileged ? "privileged" : "available") : undefined,state:{running:c.State.Running,status:c.State.Status ?? (c.State.Running?"running":"stopped"),oomKilled:c.State.OOMKilled,exitCode:c.State.ExitCode,restartCount:c.RestartCount,restartPolicy:c.HostConfig.RestartPolicy?.Name ?? "",finishedAt:c.State.FinishedAt,startedAt:c.State.StartedAt ?? ""},desired:e.limits,applied:actual(c),usage:sample,
-      capacity:{hostMemory:Number(meminfo.match(/^MemTotal:\s+(\d+)/m)![1])*1024,hostAvailable:Number(meminfo.match(/^MemAvailable:\s+(\d+)/m)![1])*1024,systemMemory:options.systemMemory ?? options.memory,workspaceBudget:budget,pidsBudget:pidsCapacity,otherCpus:all.filter(v=>idOf(v)!==id&&(v.State.Running||pending.has(idOf(v)!))).reduce((n,v)=>n+entry(v).limits.cpus,0),otherMemory:other.memory,swapSupported:options.swapSupported !== false,additionalSwapBudget:options.swap ?? 0,otherAdditionalSwap:other.swap,cpus:options.cpus},
+      capacity:{hostMemory:Number(meminfo.match(/^MemTotal:\s+(\d+)/m)![1])*1024,hostAvailable:Number(meminfo.match(/^MemAvailable:\s+(\d+)/m)![1])*1024,systemMemory:options.systemMemory ?? options.memory,workspaceBudget:budget,pidsBudget:pidsCapacity,otherCpus:all.filter(v=>idOf(v)!==id&&(v.State.Running||pending.has(idOf(v)!))).reduce((n,v)=>n+entry(v).limits.cpus,0),otherMemory:other.memory,swapSupported:options.swapSupported !== false,additionalSwapBudget:swapBudget,otherAdditionalSwap:other.swap,cpus:options.cpus},
       lastExit:e.lastExitAt?{code:e.lastExitCode??0,finishedAt:e.lastExitAt,reason:e.source??`Container exit ${e.lastExitCode??0}`}:undefined,oomKills:e.oomKills,restartSource:e.source,blockedAt:e.blockedAt,failure:e.applyError ?? (e.managed&&!withinCapacity(e.limits)?"Saved limits exceed the current installation capacity. Reduce them before retrying.":e.reason) ?? metricsError,inSync:sameLimits(actual(c),e.limits)&&!e.pending&&(!e.managed||withinCapacity(e.limits)),pending:(e.pending ?? false)||(!!e.managed&&!withinCapacity(e.limits)),affinity:c.HostConfig.CpusetCpus ?? "",
       addresses:Object.entries(c.NetworkSettings?.Networks ?? {}).slice(0,64).map(([network,v])=>({network,ipv4:v.IPAddress ?? "",ipv6:v.GlobalIPv6Address ?? ""})),
       publishedPorts:Object.entries(c.NetworkSettings?.Ports ?? {}).slice(0,256).flatMap(([containerPort,bindings])=>(bindings??[]).slice(0,16).map(b=>({containerPort,hostIp:b.HostIp,hostPort:b.HostPort}))),exposedPorts:Object.keys(c.Config.ExposedPorts ?? {}).slice(0,256) };
   }
-  const summary = () => ({ budget, aggregateMemory: options.memory, aggregateSwap: options.swap ?? 0, defaults, totalWorkspaces: Object.keys(state ?? {}).length, workspaces: Object.fromEntries(Object.entries(state ?? {}).sort(([,a],[,b]) => (b.blockedAt ?? 0) - (a.blockedAt ?? 0)).slice(0,128)) });
+  const summary = () => ({ budget, aggregateMemory: options.memory, aggregateSwap: swapBudget, defaults, totalWorkspaces: Object.keys(state ?? {}).length, workspaces: Object.fromEntries(Object.entries(state ?? {}).sort(([,a],[,b]) => (b.blockedAt ?? 0) - (a.blockedAt ?? 0)).slice(0,128)) });
   return {
     async counters(ids: readonly string[], signal?: AbortSignal): Promise<Record<string, ResourceCounter>> {
       const meterDocker = options.meterDocker;
@@ -225,10 +245,29 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
       // Preserve existing workspace defaults before changing the default for new IDs.
       await save();
       const nextPids = changes.defaultPids ?? configuredDefaultPids;
-      await writeJsonAtomic(policyFile, nextPids === undefined ? { version: 2, maximumMemory: changes.maximumMemory } : { version: 3, maximumMemory: changes.maximumMemory, defaultPids: nextPids }, { mode: 0o600 });
+      await savePolicy(changes.maximumMemory, nextPids, configuredSharedSwap);
       configuredDefaultPids = nextPids; defaults.pids = Math.min(nextPids ?? baseDefaults.pids, pidsCapacity);
       configuredMaximumMemory = changes.maximumMemory; budget = changes.maximumMemory; defaults.memory = Math.min(baseDefaults.memory, budget);
-      await chown(policyFile, 1000, 1000);
+      return memoryPolicy();
+    }); },
+    configureSharedSwap(input: WorkspaceSharedSwapChange) { return serialize("resources", async () => {
+      if (closing) throw new Error("System resource control is stopping");
+      const control = options.swapControl;
+      if (!control) throw new Error("The Docker host does not provide Linux swap controls");
+      const { sharedSwap } = Value.Parse(workspaceSharedSwapChangeSchema, input);
+      const next = sharedSwap ?? undefined;
+      await load();
+      swapBudget = await control.apply(next, {
+        async check(effective) {
+          if (effective >= swapBudget) return;
+          const extra = (limits: WorkspaceResourceLimits) => limits.memorySwap === -1 ? Infinity : limits.memorySwap - limits.memory;
+          const conflicts = new Set(Object.entries(state).filter(([, saved]) => saved.managed && extra(saved.limits) > effective).map(([id]) => id));
+          for (const c of await containers()) if (c.State.Running && extra(actual(c)) > effective) conflicts.add(idOf(c)!);
+          if (conflicts.size) throw new Error(`Lower the additional swap limits for these workspaces first: ${[...conflicts].sort().join(", ")}.`);
+        },
+        save: () => savePolicy(configuredMaximumMemory, configuredDefaultPids, next),
+      });
+      configuredSharedSwap = next;
       return memoryPolicy();
     }); },
     inspect(workspaceId: string) { return serialize("resources",async()=>{ await load(); const all=await containers(),c=all.find(c=>idOf(c)===workspaceId);if(!c)throw Error("Workspace resource target not found");return snapshot(c,all); }); },
@@ -238,11 +277,12 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
       const changes=Value.Parse(workspaceResourceChangeSchema,input);await load();const all=await containers(),c=all.find(c=>idOf(c)===workspaceId);if(!c)throw Error("Workspace resource target not found");
       const e=entry(c);
       if(changes.memory>budget)throw Error(`RAM limit exceeds the per-workspace maximum of ${budget} bytes.`);
-      if((options.swapSupported===false&&changes.additionalSwap>0)||changes.additionalSwap>(options.swap??0))throw Error("Additional swap limit exceeds the installation's shared workload swap capacity.");
+      if((options.swapSupported===false&&changes.additionalSwap>0)||changes.additionalSwap>swapBudget)throw Error("Additional swap limit exceeds the installation's shared workload swap capacity.");
       if(changes.cpus>options.cpus)throw Error("CPU limit exceeds the installation's effective CPU capacity.");
       if (changes.pids !== undefined && changes.pids > pidsCapacity) throw Error("Task limit exceeds the installation task budget.");
       const sample=await usage(c);
-      if (changes.pids !== undefined && c.State.Running && (sample.tasks === undefined ? changes.pids < (c.HostConfig.PidsLimit > 0 ? c.HostConfig.PidsLimit : Infinity) : changes.pids < sample.tasks)) throw Error("Stop workspace processes before lowering the task limit below current or unknown usage.");
+      const currentPids = c.HostConfig.PidsLimit ?? 0;
+      if (changes.pids !== undefined && c.State.Running && (sample.tasks === undefined ? changes.pids < (currentPids > 0 ? currentPids : Infinity) : changes.pids < sample.tasks)) throw Error("Stop workspace processes before lowering the task limit below current or unknown usage.");
       if(c.State.Running && (sample.memory===undefined ? changes.memory<(c.HostConfig.Memory||Infinity) : changes.memory<sample.memory) && !changes.acknowledgeMemoryReduction)throw Error("Lowering RAM below current or unknown usage can kill processes. Confirm the reduction before applying.");
       await markPolicy(workspaceId, changes.pids === undefined ? 1 : 3);
       e.limits={memory:changes.memory,memorySwap:changes.memory+changes.additionalSwap,cpus:Math.floor(changes.cpus*1e9)/1e9,pids:changes.pids??e.limits.pids};e.managed=true;e.pending=true;delete e.applyError;await save();
