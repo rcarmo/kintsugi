@@ -9,7 +9,7 @@ export function createTerminalConnection(options: {
   url: URL;
   interactive: boolean;
   size: TerminalSize;
-  output(data: string | Uint8Array, generation: number): void;
+  output(data: string | Uint8Array, generation: number | undefined): void;
   onOutput?: (text: string) => void;
   state(state: TerminalConnectionState): void;
   disconnectedMessage?: string;
@@ -92,12 +92,12 @@ export function createTerminalConnection(options: {
         const delay = retryDelays[retryAttempts++]!;
         retryTimer = setTimeout(() => { retryTimer = undefined; connect(); }, delay);
       } else {
-        if (options.disconnectedMessage) options.output(options.disconnectedMessage);
+        if (options.disconnectedMessage) options.output(options.disconnectedMessage, undefined);
         report("unavailable");
       }
     };
     socket.onerror = () => {
-      if (!options.interactive && options.errorMessage) options.output(options.errorMessage);
+      if (!options.interactive && options.errorMessage) options.output(options.errorMessage, undefined);
     };
   };
   const suspend = (): void => {

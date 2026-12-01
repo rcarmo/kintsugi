@@ -303,7 +303,7 @@ async function initializeTerminalViewer(options: ObservableTerminalViewerOptions
   };
   const connection = createTerminalConnection({
     url: websocketUrl, interactive: options.mode === "interactive", size,
-    output: receiveOutput, onOutput: options.onOutput,
+    output: (data, generation) => receiveOutput(data, generation), onOutput: options.onOutput,
     disconnectedMessage: options.disconnectedMessage, errorMessage: options.errorMessage,
     state: state => {
       if (state === "ended") applyEnded();
@@ -402,7 +402,7 @@ async function initializeTerminalViewer(options: ObservableTerminalViewerOptions
         themePending = false;
       }
     };
-    let promptInput: { text: string; finish(generation: number | undefined | "timeout"): void } | undefined;
+    let promptInput: { text: string; generation: number; finish(generation: number | undefined | "timeout"): void } | undefined;
     let historyCursorHidden = false;
     let focused = false;
     let cursorHidden = false;
@@ -549,6 +549,11 @@ async function initializeTerminalViewer(options: ObservableTerminalViewerOptions
         const normalizedNewlines = (value: string) => value.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
         const pasted = text.startsWith("\x1b[200~") && text.endsWith("\x1b[201~") ? text.slice(6, -6) : text;
         const pending = source === "paste" && promptInput && normalizedNewlines(pasted) === normalizedNewlines(promptInput.text) ? promptInput : undefined;
+        if (pending && connection.generation !== pending.generation) {
+          promptInput = undefined;
+          pending.finish(undefined);
+          return;
+        }
         if (pending) promptInput = undefined;
         const generation = sendInput(options.transformInput?.(text) ?? text);
         if (pending) pending.finish(generation);
@@ -629,7 +634,7 @@ async function initializeTerminalViewer(options: ObservableTerminalViewerOptions
             resolve(result);
           };
           const timer = setTimeout(() => finish("timeout"), 5000);
-          promptInput = { text, finish };
+          promptInput = { text, generation: promptGeneration, finish };
           try { term.paste(text); }
           catch { finish(undefined); }
         });
