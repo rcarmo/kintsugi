@@ -19,7 +19,7 @@ async function fixture() {
 async function run(root: string, requests: RepositoryRequest[], runner = repositoryBatchRunner) {
   const wire = requests.map(request => request.kind === "git" ? { ...request, args: safeGitArguments(request.args) }
     : request.kind === "index-tree" ? { ...request, args: safeGitArguments(["rev-parse", "--git-path", "index"]), writeArgs: safeGitArguments(["write-tree"]) } : request);
-  const child = Bun.spawn(["bun", "--no-env-file", "--config=/dev/null", "--eval", runner], { cwd: root, env: { ...Bun.env, TMPDIR: join(root, "temporary") }, stdin: Buffer.from(JSON.stringify(wire)), stdout: "pipe", stderr: "pipe" });
+  const child = Bun.spawn(["bun", "--no-env-file", "--config=/dev/null", "--eval", runner], { cwd: root, env: { ...Bun.env, TMPDIR: join(root, "temporary") }, stdin: Buffer.from(JSON.stringify({ expectedCwd: root, requests: wire })), stdout: "pipe", stderr: "pipe" });
   const [output, stderr, code] = await Promise.all([new Response(child.stdout).arrayBuffer(), new Response(child.stderr).text(), child.exited]);
   if (code !== 0) throw new Error(stderr);
   return decodeRepositoryBatch(Buffer.from(output), requests.length);
@@ -91,6 +91,35 @@ test("batch runner makes read errors visible and rejects escaping paths", async 
   const { root } = await fixture();
   await expect(run(root, [{ kind: "working-file", path: "../outside" }, { kind: "index-tree" }])).rejects.toThrow("File path escapes repository");
   expect(await readdir(join(root, "temporary"))).toEqual([]);
+});
+
+test("a removed nested repository cannot fall through to Git, reads, writes, or index operations in the parent", async () => {
+  const { root } = await fixture();
+  const nested = join(root, "nested");
+  await mkdir(nested);
+  await mkdir(join(nested, "temporary"));
+  expect(await Bun.spawn(["git", "init", "-q", nested]).exited).toBe(0);
+  await writeFile(join(nested, "file"), "nested\n");
+  const expected = { hash: new Bun.CryptoHasher("sha256").update("nested\n").digest("hex"), mode: "100644" };
+  await rm(join(nested, ".git"), { recursive: true });
+  for (const request of [
+    { kind: "git", args: ["status"] },
+    { kind: "working-file", path: "file" },
+    { kind: "write-working-file", path: "file", expected, contents: "changed\n" },
+    { kind: "index-tree" },
+  ] satisfies RepositoryRequest[]) await expect(run(nested, [request])).rejects.toThrow("Repository boundary");
+  expect(await readFile(join(nested, "file"), "utf8")).toBe("nested\n");
+});
+
+test("batch runner rejects a symlinked physical working directory", async () => {
+  const { root } = await fixture();
+  const real = join(root, "real");
+  const linked = join(root, "linked");
+  await mkdir(real);
+  await mkdir(join(real, "temporary"));
+  expect(await Bun.spawn(["git", "init", "-q", real]).exited).toBe(0);
+  await symlink(real, linked);
+  await expect(run(linked, [{ kind: "git", args: ["status"] }])).rejects.toThrow("Repository boundary");
 });
 
 test("sparse multi-GiB reads and write-original checks never materialise the file", async () => {

@@ -3,10 +3,11 @@ import { agentComposerSendPromptEvent, type AgentComposerSendPromptDetail, type 
 export function createReviewSendController(Controller: WorkspaceClientControllerConstructor) {
   return class extends Controller {
     static targets = ["button", "preview", "feedback", "notDelivered", "error", "response"];
-    static values = { workspaceId: String, key: String };
+    static values = { workspaceId: String, key: String, repository: String };
     declare readonly element: HTMLElement;
     declare readonly workspaceIdValue: string;
     declare readonly keyValue: string;
+    declare readonly repositoryValue: string;
     declare readonly buttonTarget: HTMLButtonElement;
     declare readonly previewTarget: HTMLElement;
     declare readonly feedbackTarget: HTMLElement;
@@ -19,7 +20,7 @@ export function createReviewSendController(Controller: WorkspaceClientController
     private status(message: string) { this.errorTarget.textContent = message; this.errorTarget.hidden = false; }
     private async post(operation: string, input: { agentId?: string; id?: string; status?: "queued" | "uncertain"; confirmAbsent?: boolean }) {
       const operationId = crypto.randomUUID();
-      const response = await fetch(`/workspaces/${encodeURIComponent(this.workspaceIdValue)}/changes/review-delivery/${operation}`, { method: "POST", headers: { Accept: "text/vnd.turbo-stream.html", "Content-Type": "application/json" }, body: JSON.stringify({ key: this.keyValue, operationId, ...input }) });
+      const response = await fetch(`/workspaces/${encodeURIComponent(this.workspaceIdValue)}/changes/review-delivery/${operation}`, { method: "POST", headers: { Accept: "text/vnd.turbo-stream.html", "Content-Type": "application/json" }, body: JSON.stringify({ key: this.keyValue, repository: this.repositoryValue, operationId, ...input }) });
       const body = await response.text();
       if (!response.ok) throw new Error(body || `Request failed (${response.status})`);
       await new Promise<void>((resolve, reject) => {

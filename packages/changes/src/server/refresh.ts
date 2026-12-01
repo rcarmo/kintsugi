@@ -17,6 +17,7 @@ export async function refreshChanges(root: Repository, previous: ChangesSnapshot
   // Amends, rebases and resets can drop the selected commits; show the default comparison instead.
   if (!history.commits.some(commit => commit.id === endpoints.target) || (endpoints.base != null && !history.topology.some(commit => commit.id === endpoints.base))) endpoints = history.endpoints;
   const next = await captureChanges(root, endpoints, history);
+  next.repository = previous.repository;
   // A commit link's notice stays until the comparison or the branches change.
   const unchanged = next.endpoints.target === previous.endpoints.target && next.endpoints.base === previous.endpoints.base && history.tips.join() === previous.history.tips.join();
   if (unchanged) next.notice = previous.notice;

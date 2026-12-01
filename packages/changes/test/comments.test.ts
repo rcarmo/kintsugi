@@ -10,8 +10,9 @@ import type { ChangesSnapshot } from "../src/server/snapshot.ts";
 const directories: string[] = [];
 afterEach(() => { for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true }); });
 function storeDirectory(): string { const directory = mkdtempSync(join(tmpdir(), "review-comments-")); directories.push(directory); return directory; }
-function snapshot(contents = "before\nreviewed\nafter\n", label = "Uncommitted changes"): ChangesSnapshot {
+function snapshot(contents = "before\nreviewed\nafter\n", label = "Uncommitted changes", repository = ""): ChangesSnapshot {
   return {
+    repository,
     id: "snapshot", index: { phase: "ready", files: [] }, stats: [],
     files: new Map([["example.ts", { path: "example.ts", change: "modified", kind: "text", newContents: contents, oldContents: "previous\n", diff: parseDiffFromFile({ name: "example.ts", contents: "previous\n" }, { name: "example.ts", contents }) }]]),
     history: { id: "history", commits: [], topology: [], references: [], tips: [], indexTree: "index", emptyTree: "empty", aheadIds: new Set(), endpoints: { target: "working" }, hasStaged: false, hasMore: false, loaded: 0, phase: "ready", head: "head" },
@@ -113,6 +114,21 @@ describe("Workspace review comment persistence", () => {
     expect(createReviewCommentStore({ dataDir }).list("workspace")).toEqual([later]);
     expect(store.list("other")).toEqual([otherWorkspace]);
   });
+  test("scopes comment operations to one repository while retaining the full workspace store", () => {
+    const store = createReviewCommentStore({ dataDir: storeDirectory() });
+    const root = store.save("workspace", { ...newComment, id: "root" }, snapshot());
+    const nestedSnapshot = snapshot(undefined, undefined, "api");
+    const nested = store.save("workspace", { ...newComment, id: "nested" }, nestedSnapshot);
+    expect(store.list("workspace", "")).toEqual([root]);
+    expect(store.list("workspace", "api")).toEqual([nested]);
+    expect(store.list("workspace")).toEqual([root, nested]);
+    expect(() => store.save("workspace", { id: root.id, revision: root.revision, body: "Wrong repository" }, nestedSnapshot)).toThrow(CommentConflict);
+    expect(() => store.remove("workspace", root.id, root.revision, "api")).toThrow(CommentConflict);
+    store.markCopied("workspace", [{ id: root.id, revision: root.revision }], "api");
+    expect(store.list("workspace", "")[0]!.copiedRevision).toBe(0);
+    store.markCopied("workspace", [{ id: nested.id, revision: nested.revision }], "api");
+    expect(store.list("workspace", "api")[0]!.copiedRevision).toBe(1);
+  });
   test("retains comments from changed code and other comparisons", () => {
     const store = createReviewCommentStore({ dataDir: storeDirectory() });
     store.save("workspace", newComment, snapshot());
@@ -128,6 +144,12 @@ describe("Workspace review comment persistence", () => {
     expect(exportReviewComments(comments)).toBe("```typescript filename=\"example.ts:3-8\"\nthree\nfour\nfive\n//USER COMMENT: Please change this\n// And this too\nsix\nseven\neight\n```\n");
     expect(exportReviewComments([])).toBe("");
     expect(store.list("workspace")).toHaveLength(1);
+  });
+  test("prefixes exported nested-repository comments with their workspace path", () => {
+    const nested = snapshot(undefined, undefined, "services/api");
+    const store = createReviewCommentStore({ dataDir: storeDirectory() });
+    store.save("workspace", newComment, nested);
+    expect(exportReviewComments(placeReviewComments(store.list("workspace", "services/api"), nested))).toContain('filename="services/api/example.ts:1-3"');
   });
   test("exports available context at file boundaries", () => {
     const store = createReviewCommentStore({ dataDir: storeDirectory() });
@@ -182,6 +204,19 @@ describe("Workspace review comment persistence", () => {
     expect(exportReviewComments([{ ...original, path: "a`name.ts" }])).toStartWith('~~~typescript filename="a`name.ts:1-3"\n');
   });
 
+});
+
+test("legacy JSON explicit comparison keys remain root comments", () => {
+  const store = createReviewCommentStore({ dataDir: storeDirectory() });
+  const legacy = snapshot();
+  legacy.endpoints = { target: "commit-b", base: "commit-a" };
+  legacy.history.topology = [{ id: "commit-b", parents: ["commit-a"] }, { id: "commit-a", parents: [] }];
+  legacy.history.head = "head";
+  const comment = store.save("workspace", newComment, legacy);
+  expect(comment.comparison.key).toBe(JSON.stringify(["commit-b", "commit-a"]));
+  expect(comment.comparison.repository).toBe("");
+  expect(store.list("workspace", "")).toEqual([comment]);
+  expect(store.list("workspace", "api")).toEqual([]);
 });
 
 test("code saves relocate persisted new-side review anchors, preserving old-side and concurrently edited comments", () => {

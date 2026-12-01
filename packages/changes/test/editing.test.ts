@@ -40,6 +40,45 @@ test("working-tree saves preserve baseline, permissions, Git index, and pinned l
   expect(saved.files.get("file.ts")!.newContents).toBe("original\nstaged\nedited\n");
 });
 
+test("an edit lease pins its repository and serializes repository switches with begin", async () => {
+  const { root, repo, store, snapshot } = await fixture();
+  snapshot.repository = "api";
+  const reservation = store.reserve("workspace");
+  expect(() => store.beginSwitch("workspace")).toThrow("open file edit");
+  const model = await store.begin("workspace", repo, snapshot, "file.ts", undefined, reservation);
+  expect(store.lease("workspace", model.token)).toMatchObject({ repository: "api", root: repo, snapshot });
+  const wrong = Object.assign(Object.create(Object.getPrototypeOf(repo)), repo, { writeWorkingFile: async () => { throw new Error("wrong repository"); } });
+  await store.save("workspace", wrong, model.token, "pinned\n", [], () => {});
+  expect(await readFile(join(root, "file.ts"), "utf8")).toBe("pinned\n");
+  const finish = store.beginSwitch("workspace");
+  expect(() => store.reserve("workspace")).toThrow("switch");
+  finish();
+  const later = store.reserve("workspace");
+  expect(() => store.beginSwitch("workspace")).toThrow("open file edit");
+  store.cancel("workspace", later);
+  store.beginSwitch("workspace")();
+});
+
+test("idle edit leases expire but active heartbeats retain the draft", async () => {
+  let time = 0;
+  const root = await mkdtemp(join(tmpdir(), "changes-edit-timeout-")); directories.push(root);
+  const repo = localRepository(root);
+  await gitInit(repo);
+  await writeFile(join(root, "file.ts"), "initial\n"); await repo.gitResult(["add", "."]); await repo.gitResult(["commit", "-m", "initial"]);
+  await writeFile(join(root, "file.ts"), "changed\n");
+  const snapshot = await captureChanges(repo);
+  const store = createChangesEditStore({ leaseTimeoutMs: 100, now: () => time });
+  const first = await store.begin("workspace", repo, snapshot, "file.ts");
+  time = 99; store.touch("workspace", first.token);
+  time = 150; expect(store.has("workspace")).toBe(true);
+  time = 250; expect(store.has("workspace")).toBe(false);
+  await expect(Promise.resolve().then(() => store.touch("workspace", first.token))).rejects.toThrow("session ended");
+});
+
+async function gitInit(repo: ReturnType<typeof localRepository>) {
+  for (const args of [["init", "-b", "main"], ["config", "user.name", "Fixture"], ["config", "user.email", "fixture@example.invalid"]]) await repo.gitResult(args);
+}
+
 test("saving captures a fresh history: Working tree counts and commits made while editing", async () => {
   const { root, repo, store, snapshot } = await fixture();
   const model = await store.begin("workspace", repo, snapshot, "file.ts");

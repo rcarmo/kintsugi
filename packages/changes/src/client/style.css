@@ -184,3 +184,17 @@
 .changes-review-send-preview { width: 100%; min-height: 240px; max-height: 50dvh; resize: vertical; font-family: var(--font-code); font-size: var(--text-code); }
 .changes-review-delivery-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: var(--text-code); color: var(--text-muted); }
 .changes-review-send [role="alert"] { color: var(--danger); margin: 0; }
+
+
+.changes-repository-picker {
+  align-items: end;
+  display: grid;
+  gap: var(--space-2, 8px);
+  grid-template-columns: minmax(12rem, 1fr) auto;
+  margin: 0 0 var(--space-2, 8px);
+}
+.changes-repository-picker .settings-field { margin: 0; }
+.changes-repository-picker .changes-error { grid-column: 1 / -1; }
+@media (max-width: 700px) {
+  .changes-repository-picker { grid-template-columns: 1fr; }
+}

@@ -1,7 +1,8 @@
 diff --git a/dist/api/openai-completions.js b/dist/api/openai-completions.js
+index 433aa30..33e4005 100644
 --- a/dist/api/openai-completions.js
 +++ b/dist/api/openai-completions.js
-@@ -144,6 +144,7 @@
+@@ -144,6 +144,7 @@ export const stream = (model, context, options) => {
              let textBlock = null;
              let thinkingBlock = null;
              let hasFinishReason = false;
@@ -9,64 +10,198 @@ diff --git a/dist/api/openai-completions.js b/dist/api/openai-completions.js
              const isOpenRouter = isOpenRouterModel(model);
              // OpenRouter's native_finish_reason, only ever set for OpenRouter models, so the checks on it below
              // are OpenRouter-only. Kept across chunks so a trailing chunk that repeats finish_reason without it
-@@ -305,6 +306,10 @@
+@@ -304,6 +305,10 @@ export const stream = (model, context, options) => {
+                 if (isOpenRouter) {
                      nativeFinishReason = readOpenRouterNativeFinishReason(choice) ?? nativeFinishReason;
                  }
++                // Some compatible gateways put the error on the choice or in a delta before the
++                // terminal frame rather than sending an SDK error. Merge those fields across frames.
++                finishError = mergeStreamFinishError(finishError, choice.error);
++                finishError = mergeStreamFinishError(finishError, choice.delta?.error);
                  if (choice.finish_reason) {
-+                    // Some compatible gateways put the error on the choice rather than sending an SDK error.
-+                    if (choice.finish_reason === "error") {
-+                        finishError = choice.error ?? choice.delta?.error ?? finishError;
-+                    }
                      output.rawStopReason = choice.finish_reason;
                      const finishReasonResult = mapStopReason(choice.finish_reason);
-                     output.stopReason = finishReasonResult.stopReason;
-@@ -424,7 +429,11 @@
+@@ -424,7 +429,18 @@ export const stream = (model, context, options) => {
                  flagOpenRouterEmptyStop(output, nativeFinishReason);
              }
              if (output.stopReason === "error") {
 -                throw new Error(output.errorMessage || "Provider returned an error stop reason");
 +                const message = output.errorMessage || "Provider returned an error stop reason";
 +                if (output.rawStopReason?.split(".", 1)[0] === "error") {
-+                    throw new Error(describeStreamFinishError(message, finishError, model, options, output.responseId, response.headers.get("x-request-id")));
++                    const diagnostic = describeStreamFinishError(message, finishError, model, options, output.responseId, response.headers.get("x-request-id"), output.rawStopReason);
++                    output.rawStopReason = diagnostic.rawStopReason;
++                    output.diagnostics = [...(output.diagnostics ?? []), {
++                        type: "openai_completions_stream_error",
++                        timestamp: Date.now(),
++                        details: { classifierInput: diagnostic.classifierInput },
++                    }];
++                    throw new Error(diagnostic.message);
 +                }
 +                throw new Error(message);
              }
              if ((compat.supportsFinishReason && !hasFinishReason) || output.stopReason === "pending") {
                  throw new Error("Stream ended without finish_reason");
-@@ -1155,6 +1164,36 @@
+@@ -1155,6 +1171,100 @@ rawUsage, model) {
      }
      return usage;
  }
-+function describeStreamFinishError(message, error, model, options, responseId, requestId) {
-+    // Keep only the declared diagnostic fields. Do not copy upstream metadata, bodies or headers.
-+    const secrets = [options?.apiKey];
-+    for (const [name, value] of [...Object.entries(model.headers ?? {}), ...Object.entries(options?.headers ?? {})]) {
-+        if (typeof value === "string" && /authorization|api[-_]?key|token|secret|cookie/i.test(name)) {
-+            secrets.push(value.trim(), value.trim().replace(/^(?:Bearer|Basic)\s+/i, ""));
++function mergeStreamFinishError(current, incoming) {
++    if (incoming == null)
++        return current;
++    if (typeof incoming !== "object" || Array.isArray(incoming)) {
++        if (current && typeof current === "object" && !Array.isArray(current)) {
++            return typeof incoming === "string" ? { ...current, message: incoming } : current;
 +        }
++        return incoming;
 +    }
-+    const knownSecrets = secrets.filter(Boolean).sort((a, b) => b.length - a.length);
-+    function redact(text) {
-+        for (const secret of knownSecrets) {
++    if (!current || typeof current !== "object" || Array.isArray(current)) {
++        return { ...(typeof current === "string" ? { message: current } : {}), ...incoming };
++    }
++    const merged = { ...current, ...incoming };
++    if (current.metadata && incoming.metadata && typeof current.metadata === "object" && typeof incoming.metadata === "object") {
++        merged.metadata = { ...current.metadata, ...incoming.metadata };
++    }
++    return merged;
++}
++function streamErrorHeaderEntries(headers) {
++    if (!headers)
++        return [];
++    if (typeof headers.entries === "function")
++        return [...headers.entries()];
++    if (Array.isArray(headers))
++        return headers;
++    return Object.entries(headers);
++}
++const MAX_STREAM_ERROR_TEXT_CHARS = 1000;
++const MAX_STREAM_ERROR_DIAGNOSTIC_CHARS = 4000;
++function boundedStreamErrorText(text, maxChars) {
++    return text.length <= maxChars ? text : `${text.slice(0, maxChars - 1)}…`;
++}
++function streamErrorText(value, redact, maxChars = MAX_STREAM_ERROR_TEXT_CHARS) {
++    const text = typeof value === "string" || typeof value === "number" ? redact(String(value)).replace(/[\x00-\x1f\x7f]+/g, " ").trim() : "";
++    return boundedStreamErrorText(text, maxChars);
++}
++function isConfiguredHeaderSecret(name, value) {
++    if (/authorization|api[-_]?key|token|secret|credential|password|cookie/i.test(String(name)))
++        return true;
++    // Custom gateways often use unlabelled opaque credentials. Redact long,
++    // token-shaped values without treating ordinary locales, MIME types or flags as secrets.
++    return /^(?:Bearer|Basic)\s+\S+/i.test(value) || (value.length >= 16 && !/\s/.test(value) && (/[0-9]/.test(value) || /[-_.=+/]{2}/.test(value)));
++}
++function describeStreamFinishError(message, error, model, options, responseId, requestId, rawStopReason) {
++    // Keep only declared fields. Upstream metadata, bodies and response headers are not copied.
++    const secrets = [options?.apiKey].filter(value => typeof value === "string" && value.length > 0);
++    for (const [name, value] of [...streamErrorHeaderEntries(model.headers), ...streamErrorHeaderEntries(options?.headers)]) {
++        if (typeof value !== "string")
++            continue;
++        const trimmed = value.trim();
++        if (!isConfiguredHeaderSecret(name, trimmed))
++            continue;
++        secrets.push(trimmed, trimmed.replace(/^(?:Bearer|Basic)\s+/i, ""));
++    }
++    const knownSecrets = [...new Set(secrets.filter(Boolean))].sort((a, b) => b.length - a.length);
++    const redact = (text) => {
++        for (const secret of knownSecrets)
 +            text = text.replaceAll(secret, "[redacted]");
-+        }
 +        return text;
-+    }
++    };
 +    function identifier(value) {
 +        const text = typeof value === "string" || typeof value === "number" ? String(value) : "";
 +        return /^[\w][\w.:-]{0,127}$/.test(text) && text.trim() === text && redact(text) === text ? text : undefined;
 +    }
 +    const reported = typeof error === "string" ? error : error?.message;
-+    const detail = typeof reported === "string" ? redact(reported).replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, 1000) : "";
++    const detail = streamErrorText(reported, redact);
 +    const code = identifier(error?.code);
-+    const request = identifier(requestId);
++    const errorRequest = identifier(error?.request_id ?? error?.requestId ?? error?.metadata?.request_id ?? error?.metadata?.requestId);
++    const request = errorRequest ?? identifier(requestId);
 +    const response = identifier(responseId);
-+    const source = [`Provider: ${model.provider}`, `Model: ${model.id}`];
++    const source = [
++        `Provider: ${streamErrorText(model.provider, redact, 128)}`,
++        `Model: ${streamErrorText(model.id, redact, 256)}`,
++    ];
 +    if (request) source.push(`Request ID: ${request}`);
 +    if (response && response !== request) source.push(`Response ID: ${response}`);
 +    const explanation = [detail, code && `Provider error code: ${code}`].filter(Boolean).join(" · ");
-+    return `${redact(message)}\n${explanation || "The provider did not send an error message."}\n${redact(source.join(" · "))}`;
++    const finishMessage = streamErrorText(message, redact);
++    const displayMessage = explanation || "The provider did not send an error message.";
++    const classifierInput = explanation || finishMessage || displayMessage;
++    const safeRawStopReason = streamErrorText(rawStopReason, redact, 128) || undefined;
++    const presentation = [
++        displayMessage,
++        finishMessage && finishMessage !== displayMessage ? finishMessage : undefined,
++        source.join(" · "),
++    ].filter(Boolean).join("\n");
++    return {
++        // Classification reads this trusted provider-only field from diagnostics.
++        // Human-readable source references stay in the bounded presentation string.
++        classifierInput,
++        message: boundedStreamErrorText(presentation, MAX_STREAM_ERROR_DIAGNOSTIC_CHARS),
++        rawStopReason: safeRawStopReason,
++    };
 +}
  function mapStopReason(reason) {
      if (reason === null)
          return { stopReason: "stop" };
+diff --git a/dist/utils/overflow.js b/dist/utils/overflow.js
+index 9b7e262..3bb402f 100644
+--- a/dist/utils/overflow.js
++++ b/dist/utils/overflow.js
+@@ -136,16 +136,27 @@ const NON_OVERFLOW_PATTERNS = [
+  * @param contextWindow - Optional context window size for detecting silent overflow (z.ai)
+  * @returns true if the message indicates a context overflow
+  */
++function streamErrorClassifierInput(message) {
++    const diagnostics = message.diagnostics ?? [];
++    for (let index = diagnostics.length - 1; index >= 0; index--) {
++        const diagnostic = diagnostics[index];
++        const classifierInput = diagnostic?.details?.classifierInput;
++        if (diagnostic?.type === "openai_completions_stream_error" && typeof classifierInput === "string")
++            return classifierInput;
++    }
++    return message.errorMessage;
++}
+ export function isContextOverflow(message, contextWindow) {
+     // Case 1: Check error message patterns
+-    if (message.stopReason === "error" && message.errorMessage) {
++    const errorMessage = streamErrorClassifierInput(message);
++    if (message.stopReason === "error" && errorMessage) {
+         // Skip messages matching known non-overflow patterns (e.g. throttling / rate-limit)
+-        const isNonOverflow = NON_OVERFLOW_PATTERNS.some((p) => p.test(message.errorMessage));
++        const isNonOverflow = NON_OVERFLOW_PATTERNS.some((p) => p.test(errorMessage));
+         if (!isNonOverflow) {
+-            if (OVERFLOW_PATTERNS.some((p) => p.test(message.errorMessage))) {
++            if (OVERFLOW_PATTERNS.some((p) => p.test(errorMessage))) {
+                 return true;
+             }
+-            if (message.provider === "cerebras" && CEREBRAS_BODYLESS_OVERFLOW_PATTERN.test(message.errorMessage)) {
++            if (message.provider === "cerebras" && CEREBRAS_BODYLESS_OVERFLOW_PATTERN.test(errorMessage)) {
+                 return true;
+             }
+         }
+diff --git a/dist/utils/retry.js b/dist/utils/retry.js
+index a2b1fd3..88a9c2a 100644
+--- a/dist/utils/retry.js
++++ b/dist/utils/retry.js
+@@ -251,10 +251,20 @@ export async function retryAssistantCall(produce, policy, signal, callbacks) {
+  * overflow separately, then apply their own retry budget, backoff, and reporting
+  * before restarting the assistant turn.
+  */
++function streamErrorClassifierInput(message) {
++    const diagnostics = message.diagnostics ?? [];
++    for (let index = diagnostics.length - 1; index >= 0; index--) {
++        const diagnostic = diagnostics[index];
++        const classifierInput = diagnostic?.details?.classifierInput;
++        if (diagnostic?.type === "openai_completions_stream_error" && typeof classifierInput === "string")
++            return classifierInput;
++    }
++    return message.errorMessage;
++}
+ export function isRetryableAssistantError(message) {
+-    if (message.stopReason !== "error" || !message.errorMessage)
++    const errorMessage = streamErrorClassifierInput(message);
++    if (message.stopReason !== "error" || !errorMessage)
+         return false;
+-    const errorMessage = message.errorMessage;
+     if (NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN.test(errorMessage))
+         return false;
+     return RETRYABLE_PROVIDER_ERROR_PATTERN.test(errorMessage);

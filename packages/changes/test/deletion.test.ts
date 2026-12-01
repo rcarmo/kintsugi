@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { localRepository } from "../../workspace/test/support/local-repository.ts";
@@ -9,7 +9,26 @@ import { command } from "./support/repository.ts";
 const workspaceId = "de1e7e01";
 let dataDir: string;
 let previousDataDir: string | undefined;
-const { clearDeletionReview, deletionReviewCommitResponse, deletionReviewFileResponse, changesDeletionReview } = createDeletionReview((id, path) => localRepository(join(dataDir, "workspaces", id, "work", path)));
+async function localDiscoveredRepositories(id: string): Promise<string[]> {
+  const workspace = join(dataDir, "workspaces", id, "work");
+  const repositories: string[] = [];
+  async function walk(directory: string, relative: string, depth: number) {
+    const entries = await readdir(directory, { withFileTypes: true });
+    if (entries.some(entry => entry.name === ".git")) repositories.push(relative);
+    if (depth === 12) return;
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name === ".git" || ["node_modules", ".cache", ".bun"].includes(entry.name)) continue;
+      await walk(join(directory, entry.name), relative ? `${relative}/${entry.name}` : entry.name, depth + 1);
+    }
+  }
+  try { if ((await lstat(workspace)).isDirectory()) await walk(workspace, "", 0); }
+  catch (error) {
+    // SAFETY: Node's filesystem promises reject ENOENT with an ErrnoException.
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  return repositories.sort((a, b) => a === "" ? -1 : b === "" ? 1 : a.localeCompare(b));
+}
+const { clearDeletionReview, deletionReviewCommitResponse, deletionReviewFileResponse, changesDeletionReview } = createDeletionReview((id, path) => localRepository(join(dataDir, "workspaces", id, "work", path)), undefined, localDiscoveredRepositories);
 
 beforeEach(async () => {
   previousDataDir = process.env.KINTSUGI_DATA_DIR;
@@ -130,6 +149,28 @@ describe("Workspace deletion review", () => {
     });
   });
 
+  test("protects nested-only untracked files and unpushed commits when /work is not a repository", async () => {
+    const workspace = join(dataDir, "workspaces", workspaceId, "work");
+    const nested = join(workspace, "services", "api");
+    await mkdir(nested, { recursive: true });
+    await command(nested, "git", "init", "-q");
+    await command(nested, "git", "config", "user.email", "review@example.test");
+    await command(nested, "git", "config", "user.name", "Review Test");
+    await writeFile(join(nested, "tracked.txt"), "initial\n");
+    await command(nested, "git", "add", "tracked.txt");
+    await command(nested, "git", "commit", "-qm", "nested initial");
+    await writeFile(join(nested, "untracked.txt"), "keep me\n");
+    expect(await changesDeletionReview.inspect(workspaceId)).toMatchObject({
+      status: "blocked",
+      details: { repositories: [{ relativePath: "services/api", uncommitted: [{ path: "untracked.txt", untracked: true }], unpushedCommits: [{ subject: "nested initial" }] }] },
+    });
+  });
+
+  test("fails closed when bounded repository discovery is incomplete", async () => {
+    const review = createDeletionReview((id, path) => localRepository(join(dataDir, "workspaces", id, "work", path)), undefined, async () => { throw new Error("Repository discovery limit reached"); });
+    await expect(review.changesDeletionReview.inspect(workspaceId)).rejects.toThrow("discovery limit");
+  });
+
   test("changes the fingerprint when unpushed commits change", async () => {
     const root = await workspaceRepository();
     await command(root, "git", "commit", "--allow-empty", "-qm", "first");
@@ -211,7 +252,7 @@ describe("Review comments in workspace deletion safety", () => {
     const { captureChanges } = await import("../src/server/snapshot.ts");
     const root = await workspaceRepository();
     const comments = createReviewCommentStore({ dataDir });
-    const review = createDeletionReview((id, path) => localRepository(join(dataDir, "workspaces", id, "work", path)), comments);
+    const review = createDeletionReview((id, path) => localRepository(join(dataDir, "workspaces", id, "work", path)), comments, localDiscoveredRepositories);
     await writeFile(join(root, "tracked.txt"), "review this\n");
     const snapshot = await captureChanges(localRepository(root));
     const comment = comments.save(workspaceId, { id: "review", revision: 0, body: "Needs work", path: "tracked.txt", side: "additions", start: 1, end: 1 }, snapshot);
@@ -239,7 +280,7 @@ test("copied comments are excluded without hiding other deletion risks", async (
   const { captureChanges } = await import("../src/server/snapshot.ts");
   const root = await workspaceRepository();
   const comments = createReviewCommentStore({ dataDir });
-  const review = createDeletionReview((id, path) => localRepository(join(dataDir, "workspaces", id, "work", path)), comments);
+  const review = createDeletionReview((id, path) => localRepository(join(dataDir, "workspaces", id, "work", path)), comments, localDiscoveredRepositories);
   await writeFile(join(root, "tracked.txt"), "review this\n");
   const snapshot = await captureChanges(localRepository(root));
   const copiedComment = comments.save(workspaceId, { id: "copied", revision: 0, body: "Already copied", path: "tracked.txt", side: "additions", start: 1, end: 1 }, snapshot);

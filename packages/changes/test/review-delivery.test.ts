@@ -38,6 +38,30 @@ test("stale previews cannot send and deleted or edited comments revoke reads", (
   expect(() => store.readForAgent("workspace", agent.id, batch.id, [])).toThrow("deleted");
   expect(() => store.readForAgent("workspace", agent.id, batch.id, [edited])).toThrow("changed");
 });
+test("delivery previews and status are scoped per repository without discarding workspace history", () => {
+  const { dataDir, store, comment, agent } = fixture();
+  const nested = { ...comment, comparison: { ...comment.comparison, repository: "api" } };
+  const rootBatch = store.prepare("workspace", agent, [comment]);
+  store.begin("workspace", rootBatch.id, [comment]); store.complete("workspace", rootBatch.id, "queued");
+  const nestedBatch = store.prepare("workspace", agent, [nested], "api");
+  store.begin("workspace", nestedBatch.id, [nested]); store.complete("workspace", nestedBatch.id, "queued");
+  expect(store.recent("workspace", "").map(batch => batch.id)).toEqual([rootBatch.id]);
+  expect(store.recent("workspace", "api").map(batch => batch.id)).toEqual([nestedBatch.id]);
+  expect(createReviewDeliveryStore({ dataDir }).get("workspace", rootBatch.id).repository).toBe("");
+  expect(store.get("workspace", nestedBatch.id).repository).toBe("api");
+  expect(store.list("workspace", agent.id)).toHaveLength(2);
+});
+
+test("pending deliveries remain visible and block the same Agent across repository switches", () => {
+  const { store, comment, agent } = fixture();
+  const nested = { ...comment, comparison: { ...comment.comparison, repository: "api" } };
+  const batch = store.prepare("workspace", agent, [nested], "api");
+  store.begin("workspace", batch.id, [nested]);
+  expect(store.recent("workspace", "")).toContainEqual(expect.objectContaining({ id: batch.id, repository: "api" }));
+  expect(() => store.prepare("workspace", agent, [comment], "")).toThrow("/work/api");
+  expect(batch.prompt).toContain('filename="api/example.ts:1-1"');
+});
+
 test("queued revisions are not resent, while changed comments and other targets are separate", () => {
   const { store, comment, agent } = fixture(), batch = store.prepare("workspace", agent, [comment]);
   store.begin("workspace", batch.id, [comment]); store.complete("workspace", batch.id, "queued");

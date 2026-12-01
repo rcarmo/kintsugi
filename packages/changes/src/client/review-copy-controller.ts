@@ -12,7 +12,7 @@ export function createReviewCopyController(Controller: WorkspaceClientController
     declare readonly errorTarget: HTMLElement;
     async copy(): Promise<void> {
       // SAFETY: The server owns this clipboard bundle and its exact comment revisions.
-      const model = JSON.parse(this.modelTarget.textContent!) as { text: string; versions: CommentVersion[] };
+      const model = JSON.parse(this.modelTarget.textContent!) as { text: string; versions: CommentVersion[]; repository?: string };
       const button = this.buttonTarget;
       button.disabled = true;
       this.errorTarget.hidden = true;
@@ -29,6 +29,7 @@ export function createReviewCopyController(Controller: WorkspaceClientController
       try {
         const data = new FormData();
         data.set("versions", JSON.stringify(model.versions));
+        if (model.repository !== undefined) data.set("repository", model.repository);
         const result = await fetch(`/workspaces/${encodeURIComponent(this.workspaceIdValue)}/changes/comments/copied`, { method: "POST", body: data, headers: { Accept: "text/vnd.turbo-stream.html" } });
         if (!result.ok) throw new Error(await result.text());
         window.Turbo!.renderStreamMessage(await result.text());

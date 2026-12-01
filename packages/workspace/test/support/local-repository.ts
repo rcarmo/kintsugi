@@ -8,7 +8,9 @@ import { createWorkspaceRepository, safeGitArguments, type Repository } from "..
 /** Explicitly trusted host repositories for local tools and domain fixtures; application workspaces never use this adapter. */
 export function localRepository(root: string): Repository {
   const bounded = createWorkspaceRepository("fixture", "", async (_id, command, options) => {
-    const child = Bun.spawn(command, { cwd: root, stdin: options.stdin === undefined ? "ignore" : Buffer.from(String(options.stdin)), stdout: "pipe", stderr: "pipe" });
+    const batch = options.stdin === undefined ? undefined : JSON.parse(String(options.stdin));
+    if (batch) batch.expectedCwd = root;
+    const child = Bun.spawn(command, { cwd: root, stdin: batch === undefined ? "ignore" : Buffer.from(JSON.stringify(batch)), stdout: "pipe", stderr: "pipe" });
     const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).arrayBuffer(), new Response(child.stderr).text(), child.exited]);
     return { stdout: Buffer.from(stdout), stderr, exitCode };
   });
@@ -25,7 +27,7 @@ export function localRepository(root: string): Repository {
     },
     workingFile: bounded.workingFile,
     async writeWorkingFile(path, expected, contents) {
-      const child = Bun.spawn(["bun", "--no-env-file", "--config=/dev/null", "--eval", repositoryBatchRunner], { cwd: root, stdin: Buffer.from(JSON.stringify([{ kind: "write-working-file", path, expected, contents }])), stdout: "pipe", stderr: "pipe" });
+      const child = Bun.spawn(["bun", "--no-env-file", "--config=/dev/null", "--eval", repositoryBatchRunner], { cwd: root, stdin: Buffer.from(JSON.stringify({ expectedCwd: root, requests: [{ kind: "write-working-file", path, expected, contents }] })), stdout: "pipe", stderr: "pipe" });
       const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).arrayBuffer(), new Response(child.stderr).text(), child.exited]);
       if (exitCode !== 0) throw new Error(stderr);
       return decodeWorkingFileWrite(decodeRepositoryBatch(Buffer.from(stdout), 1)[0]!);

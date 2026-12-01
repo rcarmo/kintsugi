@@ -7,7 +7,7 @@ export const reviewCommentSchema = Type.Object({
   id: Type.String(), revision: Type.Integer({ minimum: 1 }), copiedRevision: Type.Integer({ minimum: 0 }),
   body: Type.String({ minLength: 1, maxLength: 10000 }), path: Type.String({ minLength: 1 }),
   side: Type.Union([Type.Literal("additions"), Type.Literal("deletions")]), start: line, end: line,
-  comparison: Type.Object({ key: Type.String(), label: Type.String(), baseLabel: Type.String(), targetLabel: Type.String(), base: Type.Union([Type.String(), Type.Null()]), target: Type.String() }),
+  comparison: Type.Object({ repository: Type.Optional(Type.String({ maxLength: 4096 })), key: Type.String(), label: Type.String(), baseLabel: Type.String(), targetLabel: Type.String(), base: Type.Union([Type.String(), Type.Null()]), target: Type.String() }),
   anchor: Type.Object({ code: Type.Array(Type.String()), before: Type.Array(Type.String()), after: Type.Array(Type.String()) }),
 });
 export type ReviewComment = Static<typeof reviewCommentSchema>;
@@ -59,7 +59,7 @@ export function locateCommentAnchor(anchor: ReviewComment["anchor"], contents: s
 
 export function sortedComments<T extends ReviewComment>(comments: readonly T[]): T[] {
   const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
-  return [...comments].sort((a, b) => compare(a.path, b.path) || compare(a.comparison.key, b.comparison.key) || compare(a.side, b.side) || a.start - b.start || a.end - b.end || compare(a.id, b.id));
+  return [...comments].sort((a, b) => compare(a.path, b.path) || compare(a.comparison.repository ?? "", b.comparison.repository ?? "") || compare(a.comparison.key, b.comparison.key) || compare(a.side, b.side) || a.start - b.start || a.end - b.end || compare(a.id, b.id));
 }
 
 function userComment(body: string, language: string | undefined): string[] {
@@ -81,6 +81,11 @@ function userComment(body: string, language: string | undefined): string[] {
   }
 }
 
+export function reviewCommentPath(comment: ReviewComment): string {
+  const repository = comment.comparison.repository ?? "";
+  return repository ? `${repository}/${comment.path}` : comment.path;
+}
+
 export function exportReviewComments(comments: readonly CommentPlacement[]): string {
   const entries = sortedComments(comments).map(comment => {
     const before = [...comment.anchor.before, ...comment.anchor.code].slice(-Math.max(3, comment.anchor.code.length));
@@ -89,7 +94,7 @@ export function exportReviewComments(comments: readonly CommentPlacement[]): str
     const end = comment.end + after.length;
     const language = languageFromPath(comment.path);
     const body = [...before, ...userComment(comment.body, language), ...after].join("\n");
-    const filename = `${comment.path.replaceAll("\n", "\\n").replaceAll("\r", "\\r")}:${start}-${end}`;
+    const filename = `${reviewCommentPath(comment).replaceAll("\n", "\\n").replaceAll("\r", "\\r")}:${start}-${end}`;
     // The renderer also accepts a bare filename, including quotes and spaces.
     const info = `${language === "json" ? "jsonc" : language ?? "text"} ${filename.includes('"') ? filename : `filename="${filename}"`}`;
     const marker = info.includes("`") ? "~" : "`";

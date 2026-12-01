@@ -1,1 +1,1 @@
-export const kintsugiVersion = "v0.10.2";
+export const kintsugiVersion = "v0.10.3";

@@ -48,12 +48,21 @@ export function renderNotice(workspaceId: string, historyId: string, message?: s
   return `<div id="${noticeId(workspaceId, historyId)}">${message ? `<div class="changes-diff-endpoints-error" role="alert"><span>${escapeHtml(message)}</span>${dismiss}</div>` : ""}</div>`;
 }
 
-export function renderChangesOpening(workspaceId: string, failed: boolean): string {
-  if (!failed) return `<div class="changes-empty" role="status"><span><span class="changes-spinner" aria-hidden="true"></span> Loading changes…</span></div>`;
-  return `<div class="changes-empty"><form method="post" action="/workspaces/${encodeURIComponent(workspaceId)}/changes/retry" data-turbo="true"><p>Couldn’t load changes.</p>${buttonHtml({ type: "submit", variant: "secondary", content: { kind: "caption", caption: "Try again" } })}</form></div>`;
+export const repositoryPickerErrorId = (workspaceId: string) => domId("changes", workspaceId, "repository-error");
+function renderRepositoryPicker(workspaceId: string, repository: string, repositories: readonly string[]): string {
+  const selected = repository ? `/work/${repository}` : "/work";
+  const listId = domId("changes", workspaceId, "repositories");
+  const hint = repositories.length ? `${repositories.length} ${repositories.length === 1 ? "repository" : "repositories"} found under /work. You can also enter another repository path.` : "Enter the path of a Git repository inside /work.";
+  const choices = ["", ...repositories].filter((path, index, paths) => paths.indexOf(path) === index).map(path => `<option value="${escapeHtml(path ? `/work/${path}` : "/work")}"></option>`).join("");
+  return `<form class="changes-repository-picker" method="post" action="/workspaces/${encodeURIComponent(workspaceId)}/changes/repository" data-turbo="true"><label class="settings-field"><span class="settings-field-label">Repository</span><input class="text-field" name="repository" list="${listId}" value="${escapeHtml(selected)}" autocomplete="off" required></label><datalist id="${listId}">${choices}</datalist>${buttonHtml({ type: "submit", variant: "secondary", content: { kind: "caption", caption: "Open repository" } })}<p class="settings-help">${escapeHtml(hint)}</p><span id="${repositoryPickerErrorId(workspaceId)}" class="changes-error" role="alert"></span></form>`;
 }
 
-export function renderChanges(workspaceId: string, snapshot: ChangesSnapshot, buckets: readonly ChangeBucket[], pickerOpen = false): string {
+export function renderChangesOpening(workspaceId: string, failed: boolean, repository = "", repositories: readonly string[] = []): string {
+  if (!failed) return `<div class="changes-empty" role="status"><span><span class="changes-spinner" aria-hidden="true"></span> Loading changes…</span></div>`;
+  return `<div class="changes-empty"><p>Couldn’t load this repository. Choose another one below, or try again.</p>${renderRepositoryPicker(workspaceId, repository, repositories)}<form method="post" action="/workspaces/${encodeURIComponent(workspaceId)}/changes/retry" data-turbo="true">${buttonHtml({ type: "submit", variant: "secondary", content: { kind: "caption", caption: "Try again" } })}</form></div>`;
+}
+
+export function renderChanges(workspaceId: string, snapshot: ChangesSnapshot, buckets: readonly ChangeBucket[], pickerOpen = false, repository = "", repositories: readonly string[] = [], generation = ""): string {
   const history = snapshot.history;
   const pickerId = domId("changes", history.id, "picker");
   const header = history.phase === "ready" ? contentRowHtml({
@@ -63,8 +72,8 @@ export function renderChanges(workspaceId: string, snapshot: ChangesSnapshot, bu
   }) : '<strong>Changes</strong>';
   const picker = history.phase === "ready" ? `<div id="${pickerId}" class="changes-picker-host" data-changes-diff-endpoints-target="picker" role="region" aria-label="Commit history" ${pickerOpen ? "" : "hidden"}><div class="changes-history-scroll" data-changes-diff-endpoints-target="historyScroll">${renderHistory(snapshot)}</div><div class="changes-picker-resizer" role="separator" aria-label="Resize commit history" aria-orientation="horizontal" tabindex="0" data-action="pointerdown->changes-diff-endpoints#beginResize pointermove->changes-diff-endpoints#dragResize keydown->changes-diff-endpoints#resizeWithKeyboard"></div></div>` : "";
   // History is the permanent shell; live comparisons replace only the Pierre island underneath it.
-  return `<section id="${changesBodyId(workspaceId, history.id)}" data-turbo-permanent class="changes-body" data-controller="changes-diff-endpoints" data-changes-diff-endpoints-workspace-id-value="${escapeHtml(workspaceId)}" data-changes-diff-endpoints-history-id-value="${history.id}" data-changes-diff-endpoints-open-value="${pickerOpen}" data-action="changes-edit:refresh->changes-diff-endpoints#refresh live:before-stream-render@document->changes-diff-endpoints#preservePresentation turbo:before-stream-render@document->changes-diff-endpoints#preservePresentation keydown.esc->changes-diff-endpoints#escape">
-    <header class="changes-diff-endpoints-header">${header}${buttonHtml({ type: "button", variant: "secondary", content: { kind: "icon-only", iconHtml: Icons.Refresh, label: "Refresh history and diff" }, attributesHtml: 'data-action="changes-diff-endpoints#refresh" data-changes-diff-endpoints-target="refresh"' })}</header>${picker}${renderComparison(workspaceId, snapshot, buckets)}
+  return `<section id="${changesBodyId(workspaceId, history.id)}" data-turbo-permanent class="changes-body" data-controller="changes-diff-endpoints" data-changes-diff-endpoints-workspace-id-value="${escapeHtml(workspaceId)}" data-changes-diff-endpoints-generation-value="${escapeHtml(generation)}" data-changes-diff-endpoints-history-id-value="${history.id}" data-changes-diff-endpoints-open-value="${pickerOpen}" data-action="changes-edit:refresh->changes-diff-endpoints#refresh live:before-stream-render@document->changes-diff-endpoints#preservePresentation turbo:before-stream-render@document->changes-diff-endpoints#preservePresentation keydown.esc->changes-diff-endpoints#escape">
+    ${renderRepositoryPicker(workspaceId, repository, repositories)}<header class="changes-diff-endpoints-header">${header}${buttonHtml({ type: "button", variant: "secondary", content: { kind: "icon-only", iconHtml: Icons.Refresh, label: "Refresh history and diff" }, attributesHtml: 'data-action="changes-diff-endpoints#refresh" data-changes-diff-endpoints-target="refresh"' })}</header>${picker}${renderComparison(workspaceId, snapshot, buckets)}
     <div class="changes-loading" data-changes-diff-endpoints-target="loading" role="status" hidden><span class="changes-spinner" aria-hidden="true"></span><span>Generating comparison…</span></div><div class="changes-alerts">${renderNotice(workspaceId, history.id, snapshot.notice)}${renderError(workspaceId, history.id)}</div>
   </section>`;
 }
@@ -148,7 +157,7 @@ function renderGroupHeadings(totals: ChangeTotals): string {
 }
 
 export function renderDiff(workspaceId: string, snapshot: ChangesSnapshot, buckets: readonly ChangeBucket[], collapsed: boolean): string {
-  const comments = placeReviewComments(reviewComments.list(workspaceId), snapshot);
+  const comments = placeReviewComments(reviewComments.list(workspaceId, snapshot.repository ?? ""), snapshot);
   const files = snapshot.stats.map(file => {
     const captured = snapshot.files.get(file.path)!, working = snapshot.endpoints.target === workingTree;
     return { ...file, image: !!captured.images, editable: working && canEditFile(captured), revertible: working && canRevertFile(captured) };
@@ -190,13 +199,13 @@ export function renderDiff(workspaceId: string, snapshot: ChangesSnapshot, bucke
     <template data-changes-target="commentCard"><article class="changes-comment changes-comment-card">${contentRowHtml({ width: "fill", kind: "multiline", label: { kind: "text", text: "Comment", textAttributesHtml: "data-comment-body" }, element: { tag: "button", attributesHtml: 'type="button" aria-label="Edit comment" data-action="changes#editComment"' } })}<div class="changes-comment-tools">${renderCopyCommentButton()}${iconButton("Delete comment", "deleteComment", Icons.Trash)}</div></article></template>`;
   const empty = snapshot.index.phase === "not-git" ? "This workspace isn’t a Git repository." : snapshot.endpoints.target === workingTree && snapshot.base === (snapshot.history.head ?? snapshot.history.emptyTree) ? "No uncommitted changes." : snapshot.label === "Unstaged changes" ? "No unstaged changes." : snapshot.label === "Staged changes" ? "No staged changes." : "No changed files in this comparison.";
   // The history-keyed parent protects Pierre’s managed DOM during live shell morphs.
-  return `<section id="${domId("changes", snapshot.id, "diff")}" class="changes-diff" data-controller="changes changes-edit" data-action="changes-edit:viewer->changes#shareViewer" data-changes-edit-workspace-id-value="${escapeHtml(workspaceId)}" data-changes-edit-snapshot-id-value="${snapshot.id}" data-changes-workspace-id-value="${escapeHtml(workspaceId)}" data-changes-snapshot-id-value="${snapshot.id}" data-changes-collapsed-value="${collapsed}">
+  return `<section id="${domId("changes", snapshot.id, "diff")}" class="changes-diff" data-controller="changes changes-edit" data-action="changes-edit:viewer->changes#shareViewer" data-changes-edit-workspace-id-value="${escapeHtml(workspaceId)}" data-changes-edit-snapshot-id-value="${snapshot.id}" data-changes-workspace-id-value="${escapeHtml(workspaceId)}" data-changes-snapshot-id-value="${snapshot.id}" data-changes-repository-value="${escapeHtml(snapshot.repository ?? "")}" data-changes-collapsed-value="${collapsed}">
     <header class="changes-toolbar">
       <div class="changes-controls">${renderSummary(files.length, totals)}${files.length || comments.some(comment => comment.status !== "inline") ? buttonHtml({ type: "button", variant: "secondary", disabled: files.length > 0, content: { kind: "icon-only", iconHtml: collapseIcons, label: collapsed ? "Expand all" : "Collapse all" }, attributesHtml: `data-action="changes#toggleCollapse" data-changes-target="collapseToggle" data-collapsed="${collapsed}"` }) : ""}${displayMenu}</div>
     </header>
     ${renderEditFeedback()}
     <div data-controller="live-surface" data-live-surface-workspace-value="${escapeHtml(workspaceId)}" data-live-surface-kind-value="review-comments" data-live-surface-key-value="${snapshot.id}" data-live-surface-eager-value="true">${renderCommentsModel(snapshot.id, comments)}</div>
-    ${renderCommentActions(workspaceId, snapshot.id, comments)}
+    ${renderCommentActions(workspaceId, snapshot.id, comments, snapshot.repository ?? "")}
     <div id="${changesBodyId(workspaceId, snapshot.id)}-error" class="changes-error" data-changes-target="error" role="alert" hidden><span data-changes-target="errorMessage"></span>${iconButton("Dismiss file error", "dismissError", Icons.Close)}</div>
     <div class="changes-surface"><div class="changes-viewer kintsugi-pierre-host" data-changes-target="viewer" aria-label="Changes diff">${files.length ? "" : `<div class="changes-empty" data-changes-target="empty">${escapeHtml(empty)}</div>`}<div data-changes-target="viewHeader"></div><div data-changes-target="orphanHost">${renderOrphanComments(snapshot.id, comments)}<div class="changes-orphan-editor" data-changes-target="listEditor" hidden></div></div></div></div>
     <script type="application/json" data-changes-target="model">${json({ files: groupedFiles, items })}</script>${buckets.length ? renderGroupHeadings(totals) : ""}<script type="application/json" data-changes-diff-endpoints-target="comparisonModel">${json({ endpoints: snapshot.endpoints, label: snapshot.label, baseLabel: snapshot.baseLabel, targetLabel: snapshot.targetLabel })}</script>${headers}${mediaTemplates}${unchangedHeader}${commentTemplates}

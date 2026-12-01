@@ -44,6 +44,7 @@ export function createChangesEditController(Controller: WorkspaceClientControlle
     private historyEntries = new WeakSet<object>();
     private busy = false;
     private starting = false;
+    private heartbeat?: ReturnType<typeof setInterval>;
     private accepted = false;
     private continuation?: () => void;
     private editor?: Editor<"file" | "file-diff", ChangesAnnotation, undefined>;
@@ -67,6 +68,7 @@ export function createChangesEditController(Controller: WorkspaceClientControlle
       this.confirmationTarget.close();
       // Component teardown is never a persistence action.
       if (this.model && !this.busy) void this.release(this.model.token).catch(error => console.error(error));
+      clearInterval(this.heartbeat);
       this.model = undefined;
       this.history.clear();
     }
@@ -82,7 +84,7 @@ export function createChangesEditController(Controller: WorkspaceClientControlle
       this.dialogErrorTarget.textContent = message;
       this.dialogErrorTarget.hidden = false;
     }
-    private async request(operation: "begin" | "save" | "cancel", data: FormData): Promise<string> {
+    private async request(operation: "begin" | "save" | "cancel" | "touch", data: FormData): Promise<string> {
       const result = await fetch(`/workspaces/${encodeURIComponent(this.workspaceIdValue)}/changes/edit/${operation}`, { method: "POST", body: data, headers: { Accept: operation === "save" ? "text/vnd.turbo-stream.html" : "text/html" } });
       const html = await result.text();
       if (!result.ok) throw new Error(html);
@@ -109,6 +111,8 @@ export function createChangesEditController(Controller: WorkspaceClientControlle
         if (this.connection.signal.aborted) { await this.release(model.token); return; }
         this.element.dispatchEvent(new CustomEvent("changes-edit:viewer", { detail: { receive: (viewer: Viewer, configure: (options: CodeViewOptions<ChangesAnnotation, undefined>) => void) => { this.viewer = viewer; this.configure = configure; } } }));
         this.model = model;
+        clearInterval(this.heartbeat);
+        this.heartbeat = setInterval(() => { if (!this.model) return; void this.keepLease(this.model.token); }, 60_000);
         const original = this.viewer!.getItem(path)!;
         this.text = editorContents(model.contents);
         this.accepted = false;
@@ -182,10 +186,24 @@ export function createChangesEditController(Controller: WorkspaceClientControlle
       this.reverting = undefined;
       this.editor = undefined;
       delete this.element.dataset.codeEditing;
+      clearInterval(this.heartbeat);
       this.model = undefined;
+      this.staleTarget.textContent = "Changes updated in the workspace. Save or discard your edit to refresh.";
+      this.staleTarget.hidden = true;
       this.history.clear();
       this.historyEntries = new WeakSet();
       this.renderAvailability();
+    }
+    private async keepLease(token: string): Promise<void> {
+      const data = new FormData(); data.set("token", token);
+      try { await this.request("touch", data); }
+      catch (error) {
+        if (this.model?.token !== token) return;
+        clearInterval(this.heartbeat);
+        this.staleTarget.textContent = "This edit session ended. Copy your edits, then discard the editor and reopen the file.";
+        this.staleTarget.hidden = false;
+        console.error(error);
+      }
     }
     private async release(token: string): Promise<void> {
       const data = new FormData(); data.set("token", token); await this.request("cancel", data);
@@ -267,7 +285,8 @@ export function createChangesEditController(Controller: WorkspaceClientControlle
       window.KintsugiCable?.reconnect();
     }
     private guard(resume: () => void): void {
-      if (this.starting || this.busy) return;
+      if (this.starting) { this.showError("Wait for the editor to finish opening, then save or discard the edit."); return; }
+      if (this.busy) return;
       if (!this.model) { resume(); return; }
       this.continuation = resume;
       if (!this.dirty) { void this.discard(); return; }
@@ -335,7 +354,8 @@ export function createChangesEditController(Controller: WorkspaceClientControlle
       const leavesWorkspace = path.startsWith(`/workspaces/${this.workspaceIdValue}/`) && /\/(park|delete)$/.test(path);
       // Turbo submits commit links (`data-turbo-stream`) as forms; they replace this comparison.
       const opensCommitLink = path === `/workspaces/${this.workspaceIdValue}/changes/open`;
-      if (!closesChanges && !leavesWorkspace && !opensCommitLink) return;
+      const switchesRepository = path === `/workspaces/${this.workspaceIdValue}/changes/repository`;
+      if (!closesChanges && !leavesWorkspace && !opensCommitLink && !switchesRepository) return;
       event.preventDefault(); event.stopImmediatePropagation();
       // SAFETY: This listener handles native form submission events.
       const submitter = (event as SubmitEvent).submitter;

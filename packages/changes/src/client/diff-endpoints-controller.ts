@@ -11,8 +11,9 @@ export function createDiffEndpointsController(Controller: WorkspaceClientControl
   return class DiffEndpointsController extends Controller {
     declare readonly element: HTMLElement;
     static targets = ["diff", "trigger", "refresh", "picker", "loading", "error", "historyModel", "comparisonModel", "graph", "table", "row", "historyScroll", "more"];
-    static values = { workspaceId: String, historyId: String, open: Boolean };
+    static values = { workspaceId: String, generation: String, historyId: String, open: Boolean };
     declare readonly workspaceIdValue: string;
+    declare readonly generationValue: string;
     declare readonly historyIdValue: string;
     declare readonly openValue: boolean;
     declare readonly diffTarget: HTMLElement;
@@ -293,6 +294,7 @@ export function createDiffEndpointsController(Controller: WorkspaceClientControl
       this.errorTarget.hidden = true;
       this.syncAvailability();
       const data = new FormData();
+      data.set("generation", this.generationValue);
       data.set("history", this.historyIdValue);
       data.set("client", this.client);
       data.set("sequence", String(++this.sequence));

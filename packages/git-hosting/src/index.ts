@@ -20,19 +20,39 @@ export function connectedGitHostingProviders(): Array<{ provider: GitHostingProv
 }
 
 const listeners = new Set<() => void>();
+const credentialMutationFences = new WeakMap<GitHostingProvider, symbol>();
+
+export type GitHostingCredentialMutationFence = symbol;
 
 export function onGitHostingCredentialsChanged(listener: () => void): void {
   listeners.add(listener);
 }
 
-export function saveGitHostingCredential(provider: GitHostingProvider, credential: GitHostingCredential): void {
-  provider.saveCredential(credential);
-  for (const listener of listeners) listener();
+/** Start an authoritative credential mutation and invalidate older in-flight mutations. */
+export function beginGitHostingCredentialMutation(provider: GitHostingProvider): GitHostingCredentialMutationFence {
+  const fence = Symbol(provider.id);
+  credentialMutationFences.set(provider, fence);
+  return fence;
 }
 
-export function clearGitHostingCredential(provider: GitHostingProvider): void {
+export function isGitHostingCredentialMutationCurrent(provider: GitHostingProvider, fence: GitHostingCredentialMutationFence): boolean {
+  return credentialMutationFences.get(provider) === fence;
+}
+
+export function saveGitHostingCredential(provider: GitHostingProvider, credential: GitHostingCredential, fence?: GitHostingCredentialMutationFence): boolean {
+  if (fence && credentialMutationFences.get(provider) !== fence) return false;
+  if (!fence) beginGitHostingCredentialMutation(provider);
+  provider.saveCredential(credential);
+  for (const listener of listeners) listener();
+  return true;
+}
+
+export function clearGitHostingCredential(provider: GitHostingProvider, fence?: GitHostingCredentialMutationFence): boolean {
+  if (fence && credentialMutationFences.get(provider) !== fence) return false;
+  if (!fence) beginGitHostingCredentialMutation(provider);
   provider.clearCredential();
   for (const listener of listeners) listener();
+  return true;
 }
 
 export function gitHostingConnection(provider: GitHostingProvider, credential: GitHostingCredential) {

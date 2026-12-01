@@ -51,3 +51,78 @@ test("workspace attachment and unopened turn completion do not capture Changes",
   expect(stderr).toContain("fixture Git failure");
   expect(exitCode).toBe(0);
 });
+
+
+test("Changes repository selection accepts only a Git top-level inside /work and persists it", async () => {
+  const script = `
+    import { mock, expect } from "bun:test";
+    import { mkdtemp, readFile, rm } from "node:fs/promises";
+    import { tmpdir } from "node:os";
+    import { join } from "node:path";
+    import * as git from "@kintsugi/workspace/git";
+    const data = await mkdtemp(join(tmpdir(), "kintsugi-changes-repository-"));
+    process.env.KINTSUGI_DATA_DIR = data;
+    mock.module("@kintsugi/workspace/git", () => ({ ...git,
+      discoverWorkspaceRepositories: async () => ["api", "web"],
+      workspaceRepository(_id, path) { return { gitResult: async () => path === "api" || path === "api/src" ? { exitCode: 0, stdout: Buffer.from("/work/api\\n"), stderr: "" } : path === "outside" ? { exitCode: 0, stdout: Buffer.from("/outside/repo\\n"), stderr: "" } : path === "dot" ? { exitCode: 0, stdout: Buffer.from("/work/api/./nested\\n"), stderr: "" } : { exitCode: 128, stdout: Buffer.alloc(0), stderr: "not a git repository" } }; },
+    }));
+    try {
+      const { kintsugiServerModule: module } = await import("./packages/changes/src/server/index.ts");
+      module.initialize({ invalidateWorkspace() {}, events: { on() {} }, onWorkspaceRemoved() {} });
+      let opened;
+      const route = module.routes[0];
+      const send = repository => route.handle(new Request("http://localhost/workspaces/repo/changes/repository", { method: "POST", body: new URLSearchParams({ repository }) }), new URL("http://localhost/workspaces/repo/changes/repository"), { async openWorkView(_id, reference) { opened = reference; return new Response("opened"); } });
+      const selected = await send("/work/api/src");
+      expect(selected.status).toBe(200);
+      expect(opened).toEqual({ type: "changes" });
+      const saved = JSON.parse(await readFile(join(data, "workspaces", "repo", "metadata", "changes-repository.json"), "utf8"));
+      expect(saved).toEqual({ path: "api" });
+      const outside = await send("/work/other");
+      expect(outside.status).toBe(422);
+      expect((await outside.text()).includes("not a git repository")).toBe(true);
+      for (const invalid of ["/work/api/.", "/work/api//src", "api" + String.fromCharCode(0) + "bad"]) expect((await send(invalid)).status).toBe(422);
+    } finally { await rm(data, { recursive: true, force: true }); }
+  `;
+  const process = Bun.spawn([globalThis.process.execPath, "--eval", script], { cwd: new URL("../../..", import.meta.url).pathname, stdout: "pipe", stderr: "pipe" });
+  const [exit, stderr] = await Promise.all([process.exited, new Response(process.stderr).text()]);
+  expect(stderr).toBe("");
+  expect(exit).toBe(0);
+});
+
+test("unopened commit labels inspect only Git metadata in the persisted repository", async () => {
+  const script = `
+    import { mock, expect } from "bun:test";
+    import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+    import { tmpdir } from "node:os";
+    import { dirname, join } from "node:path";
+    import * as git from "@kintsugi/workspace/git";
+    const data = await mkdtemp(join(tmpdir(), "kintsugi-changes-label-"));
+    const selection = join(data, "workspaces", "label", "metadata", "changes-repository.json");
+    await mkdir(dirname(selection), { recursive: true });
+    await writeFile(selection, JSON.stringify({ path: "nested" }));
+    process.env.KINTSUGI_DATA_DIR = data;
+    const calls = [];
+    mock.module("@kintsugi/workspace/git", () => ({ ...git,
+      workspaceRepository(_id, path) { return { gitResult: async args => {
+        calls.push({ path, args });
+        if (args[0] === "rev-parse") return { exitCode: 0, stdout: Buffer.from("/work/nested\\n"), stderr: "" };
+        if (args[0] === "show") return { exitCode: 0, stdout: Buffer.from("Nested subject\\n"), stderr: "" };
+        throw new Error("commit label captured the full comparison");
+      } }; },
+    }));
+    try {
+      const { kintsugiServerModule: module } = await import("./packages/changes/src/server/index.ts");
+      module.initialize({ invalidateWorkspace() {}, events: { on() {} }, onWorkspaceRemoved() {} });
+      const url = new URL("http://localhost/workspaces/label/changes/commit-label?commit=1234567");
+      const result = await module.routes[0].handle(new Request(url), url, {});
+      expect(result.status).toBe(200);
+      expect(await result.text()).toBe("Nested subject");
+      expect(calls.map(call => call.path)).toEqual(["nested", "nested"]);
+      expect(calls.map(call => call.args[0])).toEqual(["rev-parse", "show"]);
+    } finally { await rm(data, { recursive: true, force: true }); }
+  `;
+  const process = Bun.spawn([globalThis.process.execPath, "--eval", script], { cwd: new URL("../../..", import.meta.url).pathname, stdout: "pipe", stderr: "pipe" });
+  const [exit, stderr] = await Promise.all([process.exited, new Response(process.stderr).text()]);
+  expect(stderr).toBe("");
+  expect(exit).toBe(0);
+});

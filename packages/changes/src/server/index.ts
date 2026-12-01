@@ -1,5 +1,6 @@
 import { registerWorkspaceAgentTool } from "@kintsugi/agent/server/tools";
 import { createCodeReviewTool } from "./review-tool.ts";
+import { createWorkspaceMetadataState } from "@kintsugi/workspace";
 import { reviewDeliveries } from "./review-delivery.ts";
 import { handleReviewDelivery, reviewDeliveryOpenApiPaths } from "./review-web.ts";
 import { maxChangesTextBytes, maxChangesTextLines } from "../editing.ts";
@@ -14,12 +15,12 @@ import { waitForCommand, withCommandSignal, type JsonValue } from "@kintsugi/cor
 import { Icons } from "@kintsugi/design-system/icons";
 import { escapeHtml, parseCommitLinkSpec, turboStreamResponse, type WorkspaceModule } from "@kintsugi/shared";
 import { matchRoute, response, textResponse } from "@kintsugi/shared/http";
-import { workspaceRepository } from "@kintsugi/workspace/git";
+import { discoverWorkspaceRepositories, RepositoryBoundaryError, validateWorkspaceRepositoryPath, workspaceRepository } from "@kintsugi/workspace/git";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { collectUnchangedPaths, readUnchangedContents, readUnchangedFile, unchangedMediaType, type ChangesFile, type UnchangedFile } from "./diff.ts";
 import { canEditFile } from "../editing.ts";
-import { renderChangesOpening, renderEditModel, renderUnchangedFile, renderUnchangedPaths, changesBodyId, comparisonId, errorId, historyContentId, renderChanges, renderChangesTitle, renderChangesFile, renderComparison, renderError, renderHistory, renderDiff, noticeId, renderNotice } from "./render.ts";
+import { renderChangesOpening, renderEditModel, renderUnchangedFile, renderUnchangedPaths, changesBodyId, comparisonId, errorId, historyContentId, renderChanges, renderChangesTitle, renderChangesFile, renderComparison, renderError, renderHistory, renderDiff, noticeId, renderNotice, repositoryPickerErrorId } from "./render.ts";
 import type { DiffEndpoints } from "../history.ts";
 import { workspaceChangeBuckets, type ChangeBucket } from "./buckets.ts";
 import { ChangesPublication } from "./publication.ts";
@@ -28,10 +29,57 @@ import { captureChanges, commitHistory, InvalidDiffEndpoints, workingTree, type 
 const reference = { type: "changes" } as const;
 const referenceSchema = Type.Object({ type: Type.Literal("changes") });
 /** Buckets are re-read whenever the whole view or a new comparison renders, so saved settings show up on the next refresh. */
-type ChangesState = ChangesPublication<ChangesSnapshot> & { buckets: readonly ChangeBucket[]; clients: Map<string, number> };
+type ChangesState = ChangesPublication<ChangesSnapshot> & { repository: string; generation: string; repositories: readonly string[]; buckets: readonly ChangeBucket[]; clients: Map<string, number> };
 let invalidateWorkspace: (workspaceId: string) => void;
 type ChangesLoad = { result: Promise<ChangesState>; cancel: AbortController; state?: ChangesState; failed?: true };
 const states = new Map<string, ChangesLoad>();
+const selectedRepositories = createWorkspaceMetadataState("changes-repository.json", value => Value.Parse(Type.Object({ path: Type.String({ maxLength: 4096 }) }, { additionalProperties: false }), value), () => ({ path: "" }));
+
+async function discoverSelectedRepositories(workspaceId: string): Promise<string[]> {
+  try { return await discoverWorkspaceRepositories(workspaceId); }
+  catch { /* Keep the existing /work view usable if optional discovery fails. */ return []; }
+}
+class InvalidRepository extends Error {}
+function requestedRepositoryPath(input: string): string {
+  const path = input === "/work" ? "" : input.startsWith("/work/") ? input.slice(6) : input;
+  try { validateWorkspaceRepositoryPath(path); }
+  catch { throw new InvalidRepository("Choose an exact repository path inside /work."); }
+  return path;
+}
+function topLevelRepository(output: Buffer): string {
+  const text = output.toString("utf8");
+  if (!text.endsWith("\n") || text.slice(0, -1).includes("\n") || text.includes("\0")) throw new InvalidRepository("Git returned an invalid repository path.");
+  const top = text.slice(0, -1);
+  if (top === "/work") return "";
+  if (!top.startsWith("/work/")) throw new InvalidRepository("Choose a repository inside /work.");
+  const path = top.slice(6);
+  try { validateWorkspaceRepositoryPath(path); }
+  catch { throw new InvalidRepository("Choose a repository inside /work."); }
+  return path;
+}
+async function inspectRepositoryPath(workspaceId: string, input: string): Promise<{ repository: string; root: ReturnType<typeof workspaceRepository> }> {
+  const path = requestedRepositoryPath(input);
+  const root = workspaceRepository(workspaceId, path);
+  let result;
+  try { result = await root.gitResult(["rev-parse", "--show-toplevel"]); }
+  catch (error) {
+    if (error instanceof RepositoryBoundaryError) throw new InvalidRepository("That repository changed or is no longer available. Choose an exact repository path inside /work.");
+    throw error;
+  }
+  if (result.exitCode !== 0) {
+    if (result.stderr.includes("not a git repository") || result.stderr.includes("No such file or directory")) throw new InvalidRepository(result.stderr.trim() || "That directory is not inside a Git repository.");
+    throw new Error(result.stderr.trim() || "Could not inspect that repository.");
+  }
+  const repository = topLevelRepository(result.stdout);
+  return { repository, root: repository === path ? root : workspaceRepository(workspaceId, repository) };
+}
+async function resolveRepositoryPath(workspaceId: string, input: string): Promise<string> {
+  return (await inspectRepositoryPath(workspaceId, input)).repository;
+}
+function rootFor(workspaceId: string, repository: string) { return workspaceRepository(workspaceId, repository); }
+function renderState(workspaceId: string, state: ChangesState, pickerOpen = false, snapshot = state.snapshot) {
+  return renderChanges(workspaceId, snapshot, state.buckets, pickerOpen, state.repository, state.repositories, state.generation);
+}
 
 function loadChanges(workspaceId: string): ChangesLoad {
   const existing = states.get(workspaceId);
@@ -40,13 +88,44 @@ function loadChanges(workspaceId: string): ChangesLoad {
   const signal = AbortSignal.any([cancel.signal, AbortSignal.timeout(60_000)]);
   // The live surface can confirm immediately; repository capture has its own deadline.
   const result = withCommandSignal(signal, async () => {
-    const root = workspaceRepository(workspaceId);
-    const [snapshot, buckets] = await waitForCommand(Promise.all([captureChanges(root), workspaceChangeBuckets(workspaceId)]));
+    const configured = selectedRepositories.read(workspaceId).path;
+    const attempt = (async () => {
+      try {
+        const { repository, root } = await inspectRepositoryPath(workspaceId, configured ? configured : "/work");
+        return { repository, root, snapshot: await captureChanges(root) };
+      } catch (error) {
+        if (error instanceof InvalidRepository) return undefined;
+        throw error;
+      }
+    })();
+    const [configuredResult, buckets, discovered] = await waitForCommand(Promise.all([attempt, workspaceChangeBuckets(workspaceId), discoverSelectedRepositories(workspaceId)]));
+    // A valid persisted selection is authoritative even when bounded discovery omitted it.
+    let selected = configuredResult;
+    if (!selected) {
+      for (const candidate of discovered) {
+        try {
+          const inspected = await inspectRepositoryPath(workspaceId, candidate || "/work");
+          if (inspected.repository !== candidate) continue;
+          selected = { ...inspected, snapshot: await captureChanges(inspected.root) };
+          break;
+        } catch (error) {
+          if (!(error instanceof InvalidRepository)) throw error;
+        }
+      }
+      if (!selected) throw new InvalidRepository("No readable Git repository was found. Choose an exact repository path inside /work.");
+    }
+    const { repository, root, snapshot } = selected;
+    snapshot.repository = repository;
+    if (repository !== configured) selectedRepositories.write(workspaceId, { path: repository });
+    const repositories = [...discovered];
+    if (repository && !repositories.includes(repository)) repositories.push(repository);
+    if (repository === "" && !repositories.includes("")) repositories.unshift("");
     const clients = new Map<string, number>();
+    const generation = crypto.randomUUID();
     return Object.assign(new ChangesPublication(snapshot, {
       capture: previous => states.get(workspaceId) === load ? refreshChanges(root, previous) : Promise.resolve(previous),
       published: () => { if (states.get(workspaceId) !== load) return; clients.clear(); invalidateWorkspace(workspaceId); },
-    }), { buckets, clients });
+    }), { repository, generation, repositories, buckets, clients });
   });
   const load: ChangesLoad = { result, cancel };
   states.set(workspaceId, load);
@@ -70,7 +149,7 @@ const unchangedPaths = new WeakMap<ChangesSnapshot, Promise<Set<string>>>();
 function unchanged(workspaceId: string, snapshot: ChangesSnapshot): Promise<Set<string>> {
   let paths = unchangedPaths.get(snapshot);
   if (!paths) {
-    paths = snapshot.index.phase === "ready" ? collectUnchangedPaths(workspaceRepository(workspaceId), snapshot.target, new Set(snapshot.files.keys())).then(list => new Set(list)) : Promise.resolve(new Set());
+    paths = snapshot.index.phase === "ready" ? collectUnchangedPaths(workspaceRepository(workspaceId, snapshot.repository ?? ""), snapshot.target, new Set(snapshot.files.keys())).then(list => new Set(list)) : Promise.resolve(new Set());
     unchangedPaths.set(snapshot, paths);
     void paths.catch(() => { if (unchangedPaths.get(snapshot) === paths) unchangedPaths.delete(snapshot); });
   }
@@ -83,7 +162,7 @@ function editableUnchangedFile(snapshot: ChangesSnapshot, path: string, file: Un
 }
 const replace = (target: string, html: string) => `<turbo-stream action="replace" target="${escapeHtml(target)}"><template>${html}</template></turbo-stream>`;
 const diffEndpointsSchema = Type.Object({ target: Type.String(), base: Type.Optional(Type.Union([Type.String(), Type.Null()])) });
-const requestSchema = Type.Object({ client: Type.String({ minLength: 1, maxLength: 64 }), sequence: Type.Integer({ minimum: 1 }), history: Type.String({ minLength: 1, maxLength: 64 }) });
+const requestSchema = Type.Object({ client: Type.String({ minLength: 1, maxLength: 64 }), sequence: Type.Integer({ minimum: 1 }), generation: Type.String({ minLength: 1, maxLength: 64 }), history: Type.String({ minLength: 1, maxLength: 64 }) });
 
 const editedRangesSchema = Type.Array(Type.Object({ id: Type.String({ minLength: 1, maxLength: 64 }), revision: Type.Integer({ minimum: 1 }), start: Type.Integer({ minimum: 1, maximum: maxChangesTextLines + 1 }), end: Type.Integer({ minimum: 1, maximum: maxChangesTextLines + 1 }) }), { maxItems: 10000 });
 const editSaveSchema = Type.Object({ token: Type.String({ minLength: 1, maxLength: 64 }), contents: Type.String({ maxLength: maxChangesTextBytes }), ranges: editedRangesSchema, history: Type.String({ minLength: 1, maxLength: 64 }) });
@@ -96,11 +175,11 @@ const commentVersionSchema = Type.Object({ id: Type.String({ minLength: 1, maxLe
 const copiedSchema = Type.Array(commentVersionSchema);
 function commentRegions(workspaceId: string, { snapshot, buckets }: ChangesState, key: string): LiveRegion[] {
   if (key !== snapshot.id) return [{ target: domId("changes", key, "diff"), html: renderDiff(workspaceId, snapshot, buckets, true), action: "replace", morph: false }];
-  const comments = placeReviewComments(reviewComments.list(workspaceId), snapshot);
+  const comments = placeReviewComments(reviewComments.list(workspaceId, snapshot.repository ?? ""), snapshot);
   return [
     { target: commentsModelId(key), html: renderCommentsModel(key, comments), action: "replace", morph: false },
     { target: orphanCommentsId(key), html: renderOrphanComments(key, comments), action: "replace" },
-    { target: commentsActionsId(key), html: renderCommentActions(workspaceId, key, comments), action: "replace", morph: false },
+    { target: commentsActionsId(key), html: renderCommentActions(workspaceId, key, comments, snapshot.repository ?? ""), action: "replace", morph: false },
   ];
 }
 function commentsResponse(workspaceId: string, state: ChangesState, key: string): Response {
@@ -120,15 +199,35 @@ export const kintsugiServerModule: WorkspaceModule = {
     identity: () => "workspace",
     async render({ workspaceId }) {
       const { state, failed } = loadChanges(workspaceId);
-      if (!state) return renderChangesOpening(workspaceId, failed === true);
+      if (!state) return renderChangesOpening(workspaceId, failed === true, selectedRepositories.read(workspaceId).path);
       state.buckets = await workspaceChangeBuckets(workspaceId);
-      return renderChanges(workspaceId, state.snapshot, state.buckets);
+      return renderState(workspaceId, state);
     },
   }],
   commands: [{ id: "changes.open", execute: () => ({ createdWorkView: reference }) }, { id: "review.open", execute: () => ({ createdWorkView: reference }) }],
   openApiPaths: reviewDeliveryOpenApiPaths,
   staticFiles: { "/deletion.css": { url: new URL("../client/deletion.css", import.meta.url), contentType: "text/css; charset=utf-8" }, "/changes.css": { url: new URL("../client/style.css", import.meta.url), contentType: "text/css; charset=utf-8" } },
   routes: [{ async handle(request, url, context) {
+    const repositoryRoute = matchRoute(url, /^\/workspaces\/([^/]+)\/changes\/repository$/);
+    if (repositoryRoute) {
+      if (request.method !== "POST") return textResponse("Method not allowed", { status: 405 });
+      const workspaceId = repositoryRoute[0]!;
+      const input = (await request.formData()).get("repository");
+      if (input === null || input instanceof File || !Value.Check(Type.String({ minLength: 1, maxLength: 4096 }), input)) return textResponse("Choose a repository.", { status: 400 });
+      let finishSwitch: (() => void) | undefined;
+      try {
+        finishSwitch = changesEdits.beginSwitch(workspaceId);
+        const repository = await resolveRepositoryPath(workspaceId, input);
+        const previous = states.get(workspaceId);
+        states.delete(workspaceId);
+        previous?.cancel.abort();
+        selectedRepositories.write(workspaceId, { path: repository });
+        invalidateWorkspace(workspaceId);
+        return await context.openWorkView(workspaceId, reference);
+      } catch (error) {
+        return turboStreamResponse(replace(repositoryPickerErrorId(workspaceId), `<span id="${repositoryPickerErrorId(workspaceId)}" class="settings-error" role="alert">${escapeHtml(error instanceof Error ? error.message : String(error))}</span>`), { status: error instanceof EditError ? error.status : 422 });
+      } finally { finishSwitch?.(); }
+    }
     const retry = matchRoute(url, /^\/workspaces\/([^/]+)\/changes\/retry$/);
     if (retry) {
       if (request.method !== "POST") return textResponse("Method not allowed", { status: 405 });
@@ -146,12 +245,13 @@ export const kintsugiServerModule: WorkspaceModule = {
       if (request.method !== "GET") return textResponse("Method not allowed", { status: 405 });
       const workspaceId = linkRoute[0]!, link = parseCommitLinkSpec(url.searchParams.get("commit") ?? "");
       if (!link) return textResponse("Invalid commit link", { status: 400 });
-      const root = workspaceRepository(workspaceId);
       if (linkRoute[1] === "commit-label") {
+        const opened = states.get(workspaceId)?.state;
+        const root = opened ? rootFor(workspaceId, opened.repository) : (await inspectRepositoryPath(workspaceId, selectedRepositories.read(workspaceId).path || "/work").then(({ root }) => root));
         const label = await commitLinkLabel(root, link);
         return label === undefined ? response("Commit details unavailable in this workspace’s repository.", { status: 404, headers: { "Cache-Control": "no-store" } }) : response(label, { headers: { "Cache-Control": "private, max-age=31536000, immutable" } });
       }
-      const state = await current(workspaceId), ticket = state.select(), previous = state.snapshot;
+      const state = await current(workspaceId), ticket = state.select(), previous = state.snapshot, root = rootFor(workspaceId, state.repository);
       // A later selection owns the comparison; still bring Changes forward.
       if (await state.publishSelection(ticket, () => openCommitLink(root, previous, link))) state.clients.clear();
       return await context.openWorkView(workspaceId, reference);
@@ -164,29 +264,39 @@ export const kintsugiServerModule: WorkspaceModule = {
       if (history === snapshot.history.id) snapshot.notice = undefined;
       return turboStreamResponse(replace(noticeId(workspaceId, history), renderNotice(workspaceId, history)));
     }
-    const editRoute = matchRoute(url, /^\/workspaces\/([^/]+)\/changes\/edit\/(begin|save|cancel)$/);
+    const editRoute = matchRoute(url, /^\/workspaces\/([^/]+)\/changes\/edit\/(begin|save|cancel|touch)$/);
     if (editRoute) {
       if (request.method !== "POST") return textResponse("Method not allowed", { status: 405 });
       const workspaceId = editRoute[0]!, operation = editRoute[1]!, data = await request.formData();
       try {
         if (operation === "begin") {
-          const { snapshot } = await current(workspaceId);
-          if (data.get("snapshot") !== snapshot.id) throw new EditError("This comparison changed. Refresh Changes before editing.", 409);
-          const path = data.get("path");
-          if (!Value.Check(Type.String({ minLength: 1, maxLength: 4096 }), path)) throw new EditError("Choose a file to edit.", 400);
-          const file = snapshot.files.get(path) ?? (await isUnchanged(workspaceId, snapshot, path) ? editableUnchangedFile(snapshot, path, await readUnchangedFile(workspaceRepository(workspaceId), undefined, path)) : undefined);
-          const model = await changesEdits.begin(workspaceId, workspaceRepository(workspaceId), snapshot, path, file);
-          return response(renderEditModel(model));
+          const reservation = changesEdits.reserve(workspaceId);
+          let acquired = false;
+          try {
+            const { snapshot } = await current(workspaceId);
+            if (data.get("snapshot") !== snapshot.id) throw new EditError("This comparison changed. Refresh Changes before editing.", 409);
+            const path = data.get("path");
+            if (!Value.Check(Type.String({ minLength: 1, maxLength: 4096 }), path) || path.includes("\0")) throw new EditError("Choose a file to edit.", 400);
+            const root = rootFor(workspaceId, snapshot.repository ?? "");
+            const file = snapshot.files.get(path) ?? (await isUnchanged(workspaceId, snapshot, path) ? editableUnchangedFile(snapshot, path, await readUnchangedFile(root, undefined, path)) : undefined);
+            const model = await changesEdits.begin(workspaceId, root, snapshot, path, file, reservation);
+            acquired = true;
+            return response(renderEditModel(model));
+          } finally { if (!acquired) changesEdits.cancel(workspaceId, reservation); }
         }
         const token = data.get("token");
         if (!Value.Check(Type.String({ minLength: 1, maxLength: 64 }), token)) throw new EditError("Invalid edit session.", 400);
         if (operation === "cancel") { changesEdits.cancel(workspaceId, token); return new Response(null, { status: 204 }); }
+        if (operation === "touch") { changesEdits.touch(workspaceId, token); return new Response(null, { status: 204 }); }
         let ranges: unknown;
         try { ranges = JSON.parse(String(data.get("ranges"))); }
         catch (error) { if (!(error instanceof SyntaxError)) throw error; throw new EditError("Invalid comment positions.", 400); }
         const input = { token, contents: data.get("contents"), ranges, history: data.get("history") };
         if (!Value.Check(editSaveSchema, input) || input.ranges.some(range => range.end < range.start)) throw new EditError("Invalid file edit.", 400);
-        const state = await current(workspaceId), root = workspaceRepository(workspaceId), ticket = state.select();
+        const lease = changesEdits.lease(workspaceId, input.token);
+        const state = await current(workspaceId);
+        if (state.repository !== lease.repository) throw new EditError("The repository changed. Copy your edits, then reopen the file in its repository.", 409);
+        const root = lease.root, ticket = state.select();
         let saved: ChangesSnapshot | undefined;
         // The save owns this browser's comparison; a later selection (say, from another browser) still wins.
         let published: ChangesSnapshot | undefined;
@@ -208,7 +318,7 @@ export const kintsugiServerModule: WorkspaceModule = {
         if (!published) await state.changed().catch(error => console.error("Could not refresh Changes after a save", error));
         const next = published ?? await state.settled();
         // Saving captures a new history, with this edit's Working tree and whatever changed in the workspace meanwhile.
-        return turboStreamResponse(replace(changesBodyId(workspaceId, input.history), renderChanges(workspaceId, next, state.buckets)));
+        return turboStreamResponse(replace(changesBodyId(workspaceId, input.history), renderState(workspaceId, state, false, next)));
       } catch (error) {
         if (!(error instanceof EditError)) throw error;
         return textResponse(error.message, { status: error.status });
@@ -220,19 +330,23 @@ export const kintsugiServerModule: WorkspaceModule = {
       const workspaceId = commentRoute[0]!, operation = commentRoute[1]!;
       const data = await request.formData();
       const state = await current(workspaceId), { snapshot } = state;
-      const key = String(data.get("snapshot") ?? snapshot.id);
+      const key = String(data.get("snapshot") ?? snapshot.id), repository = snapshot.repository ?? "";
       try {
         if (operation === "copied" || operation === "delete-many") {
           let versions: unknown;
           try { versions = JSON.parse(String(data.get("versions"))); }
           catch (error) { if (!(error instanceof SyntaxError)) throw error; return textResponse("Invalid comment revisions", { status: 400 }); }
           if (!Value.Check(copiedSchema, versions)) return textResponse("Invalid comment revisions", { status: 400 });
-          if (operation === "copied") reviewComments.markCopied(workspaceId, versions);
-          else reviewComments.removeMany(workspaceId, versions);
+          if (operation === "copied") {
+            const scope = data.has("repository") ? String(data.get("repository")) : undefined;
+            if (scope !== undefined && scope !== repository) return textResponse("This comparison changed. Refresh Changes before marking comments copied.", { status: 409 });
+            reviewComments.markCopied(workspaceId, versions, scope);
+          }
+          else reviewComments.removeMany(workspaceId, versions, repository);
         } else if (operation === "delete") {
           const version = { id: data.get("id"), revision: Number(data.get("revision")) };
           if (!Value.Check(commentVersionSchema, version)) return textResponse("Invalid comment revision", { status: 400 });
-          reviewComments.remove(workspaceId, version.id, version.revision);
+          reviewComments.remove(workspaceId, version.id, version.revision, repository);
         } else {
           const input = {
             id: data.get("id"), revision: Number(data.get("revision")), body: data.get("body"),
@@ -265,7 +379,7 @@ export const kintsugiServerModule: WorkspaceModule = {
       if (match[1] === "unchanged-media") {
         const contentType = unchangedMediaType(path);
         if (!contentType || !await isUnchanged(workspaceId, snapshot, path)) return textResponse("Unchanged file not found", { status: 404 });
-        const { contents, oversized } = await readUnchangedContents(workspaceRepository(workspaceId), snapshot.target, path);
+        const { contents, oversized } = await readUnchangedContents(rootFor(workspaceId, snapshot.repository ?? ""), snapshot.target, path);
         if (oversized) return textResponse("File is too large to preview safely", { status: 413 });
         return new Response(new Uint8Array(contents), { headers: {
           "Content-Type": contentType, "Cache-Control": "private, no-store",
@@ -274,7 +388,7 @@ export const kintsugiServerModule: WorkspaceModule = {
       }
       const file = snapshot.files.get(path);
       if (!file && match[1] === "file" && await isUnchanged(workspaceId, snapshot, path)) {
-        const unchangedFile = await readUnchangedFile(workspaceRepository(workspaceId), snapshot.target, path);
+        const unchangedFile = await readUnchangedFile(rootFor(workspaceId, snapshot.repository ?? ""), snapshot.target, path);
         const editable = editableUnchangedFile(snapshot, path, unchangedFile);
         return response(renderUnchangedFile(workspaceId, snapshot.id, path, unchangedFile, editable !== undefined && canEditFile(editable)));
       }
@@ -295,7 +409,7 @@ export const kintsugiServerModule: WorkspaceModule = {
       if (url.searchParams.get("history") !== history.id) return textResponse("This history has been refreshed.", { status: 409 });
       const skip = Number(url.searchParams.get("skip"));
       if (!Number.isInteger(skip) || skip !== history.loaded) return textResponse("Invalid history page", { status: 400 });
-      const page = await commitHistory(workspaceRepository(workspaceId), history, skip);
+      const page = await commitHistory(rootFor(workspaceId, state.repository), history, skip);
       // A refresh may have replaced this history while Git was reading its pinned tips.
       if (state.snapshot.history !== history || history.loaded !== skip) return new Response(null, { status: 204 });
       history.commits.push(...page.commits);
@@ -308,8 +422,9 @@ export const kintsugiServerModule: WorkspaceModule = {
     if (request.method !== "POST") return textResponse("Method not allowed", { status: 405 });
     const workspaceId = match[0]!, state = await current(workspaceId), previous = state.snapshot;
     const data = await request.formData();
-    const order = { client: data.get("client"), sequence: Number(data.get("sequence")), history: data.get("history") };
+    const order = { client: data.get("client"), sequence: Number(data.get("sequence")), generation: data.get("generation"), history: data.get("history") };
     if (!Value.Check(requestSchema, order)) return textResponse("Invalid comparison request", { status: 400 });
+    if (order.generation !== state.generation) return new Response(null, { status: 204 });
     if (order.sequence <= (state.clients.get(order.client) ?? 0)) return new Response(null, { status: 204 });
     state.clients.set(order.client, order.sequence);
     const ticket = state.select();
@@ -322,7 +437,7 @@ export const kintsugiServerModule: WorkspaceModule = {
     try {
       if (!Value.Check(diffEndpointsSchema, requestedEndpoints)) throw new InvalidDiffEndpoints("Invalid comparison endpoints.");
       const endpoints: DiffEndpoints = requestedEndpoints;
-      const root = workspaceRepository(workspaceId);
+      const root = rootFor(workspaceId, state.repository);
       // An older history is refreshed. A comparison picked or refreshed there still wins when its commits survived.
       // Changes refreshing because it was shown follows the server instead: a commit link that just opened it
       // replaced the comparison, and its live update may not have reached this browser yet.
@@ -333,6 +448,7 @@ export const kintsugiServerModule: WorkspaceModule = {
           match[1] === "compare" && upToDate && !outdated ? captureChanges(root, endpoints, previous.history) : refreshChanges(root, previous, kept ? endpoints : previous.endpoints),
           workspaceChangeBuckets(workspaceId),
         ]);
+        snapshot.repository = state.repository;
         return snapshot;
       });
     } catch (thrown) {
@@ -342,13 +458,15 @@ export const kintsugiServerModule: WorkspaceModule = {
       if (state.superseded(ticket)) return new Response(null, { status: 204 });
       return turboStreamResponse(replace(errorId(workspaceId, shown), renderError(workspaceId, shown, invalid ? error.message : `Couldn’t generate this comparison: ${error.message}`)), { status: invalid ? 422 : 500 });
     }
+    // Repository switches invalidate the old loaded state even if its capture is still running.
+    if (states.get(workspaceId)?.state !== state) return new Response(null, { status: 204 });
     // Last request wins. A slow earlier capture must not publish or overwrite a newer selection.
     if (!next) return new Response(null, { status: 204 });
     state.buckets = buckets;
     invalidateWorkspace(workspaceId);
     if (next.history.id !== shown) {
       state.clients.clear();
-      return turboStreamResponse(replace(changesBodyId(workspaceId, shown), renderChanges(workspaceId, next, state.buckets, data.get("pickerOpen") === "true")));
+      return turboStreamResponse(replace(changesBodyId(workspaceId, shown), renderState(workspaceId, state, data.get("pickerOpen") === "true", next)));
     }
     return turboStreamResponse(replace(comparisonId(workspaceId, shown), renderComparison(workspaceId, next, state.buckets, true)) + replace(errorId(workspaceId, shown), renderError(workspaceId, shown)));
   } }],
@@ -371,7 +489,7 @@ export const kintsugiServerModule: WorkspaceModule = {
       const load = states.get(workspaceId);
       states.delete(workspaceId);
       load?.cancel.abort();
-      changesEdits.delete(workspaceId); clearDeletionReview(workspaceId); reviewComments.delete(workspaceId); reviewDeliveries.delete(workspaceId);
+      selectedRepositories.delete(workspaceId); changesEdits.delete(workspaceId); clearDeletionReview(workspaceId); reviewComments.delete(workspaceId); reviewDeliveries.delete(workspaceId);
     });
   },
   attachToWorkspace() {

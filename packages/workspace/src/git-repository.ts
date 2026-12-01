@@ -5,6 +5,7 @@ import { workspaceRoot, type WorkspaceCommandOptions } from "./index.ts";
 export interface GitResult { stdout: Buffer; stderr: string; exitCode: number }
 export interface RepositoryContent { contents: Buffer; size: number; oversized?: true }
 export interface WorkingFile extends RepositoryContent { mode: string }
+export class RepositoryBoundaryError extends Error {}
 
 export function decodeWorkingFile(result: GitResult): WorkingFile | undefined {
   if (result.exitCode === 44) return undefined;
@@ -30,6 +31,13 @@ export interface WorkingFileRevision { hash: string; mode: string }
 export type WorkingFileWriteResult = "saved" | "changed" | "unsupported";
 const writes = new Map<string, Promise<void>>();
 
+export function validateWorkspaceRepositoryPath(path: string): void {
+  if (Buffer.byteLength(path) > 4096) throw new Error("Repository path is too long");
+  if (path.includes("\0")) throw new Error("Repository path contains a null byte");
+  if (path.startsWith("/")) throw new Error("Repository path must be workspace-relative");
+  if (path && path.split("/").some(part => !part || part === "." || part === "..")) throw new Error("Repository path escapes workspace");
+}
+
 export interface Repository {
   gitResult(args: string[]): Promise<GitResult>;
   workingFile(path: string, editable?: true, maxBytes?: number): Promise<WorkingFile | undefined>;
@@ -49,7 +57,7 @@ export function createWorkspaceRepository(
   path: string,
   execute: (workspaceId: string, command: string[], options: WorkspaceCommandOptions) => Promise<GitResult>,
 ): Repository {
-  if (path.startsWith("/")) throw new Error("Repository path must be workspace-relative");
+  validateWorkspaceRepositoryPath(path);
   const workdir = join(workspaceRoot, path);
   const within = relative(workspaceRoot, workdir);
   if (within === ".." || within.startsWith(`..${sep}`)) throw new Error("Repository path escapes workspace");
@@ -62,8 +70,11 @@ export function createWorkspaceRepository(
     try {
       const requests = batch.map(({ request }) => request.kind === "git" ? { ...request, args: safeGitArguments(request.args) }
         : request.kind === "index-tree" ? { ...request, args: safeGitArguments(["rev-parse", "--git-path", "index"]), writeArgs: safeGitArguments(["write-tree"]) } : request);
-      const result = await execute(workspaceId, ["bun", "--no-env-file", "--config=/dev/null", "--eval", repositoryBatchRunner], { workdir, user: "agent", stdin: JSON.stringify(requests) });
-      if (result.exitCode !== 0) throw new Error(result.stderr.trim() || "Workspace repository batch failed");
+      const result = await execute(workspaceId, ["bun", "--no-env-file", "--config=/dev/null", "--eval", repositoryBatchRunner], { workdir, user: "agent", stdin: JSON.stringify({ expectedCwd: workdir, requests }) });
+      if (result.exitCode !== 0) {
+        const message = result.stderr.trim() || "Workspace repository batch failed";
+        throw message.includes("Repository boundary:") ? new RepositoryBoundaryError(message) : new Error(message);
+      }
       const results = decodeRepositoryBatch(result.stdout, batch.length);
       batch.forEach((request, index) => request.resolve(results[index]!));
     } catch (error) {
@@ -80,13 +91,15 @@ export function createWorkspaceRepository(
   return {
     gitResult: args => enqueue({ kind: "git", args }),
     async workingFile(path, editable, maxBytes) {
-      if (path.startsWith("/")) throw new Error("File path must be repository-relative");
+      validateRepositoryFilePath(path);
       const within = relative(workdir, join(workdir, path));
       if (within === ".." || within.startsWith(`..${sep}`)) throw new Error("File path escapes repository");
       return decodeWorkingFile(await enqueue({ kind: "working-file", path, editable, maxBytes }));
     },
     async writeWorkingFile(path, expected, contents) {
-      if (!path || path.startsWith("/") || path.split("/").some(part => part === ".." || part === ".git") || path.includes("\0")) throw new Error("Invalid editable repository path");
+      try { validateRepositoryFilePath(path); }
+      catch { throw new Error("Invalid editable repository path"); }
+      if (path.split("/").includes(".git")) throw new Error("Invalid editable repository path");
       const key = `${workspaceId}:${workdir}`;
       const previous = writes.get(key) ?? Promise.resolve();
       const write = previous.then(async () => decodeWorkingFileWrite(await enqueue({ kind: "write-working-file", path, expected, contents })));
@@ -100,6 +113,10 @@ export function createWorkspaceRepository(
       return result.stdout;
     },
   };
+}
+
+function validateRepositoryFilePath(path: string): void {
+  if (!path || path.startsWith("/") || path.includes("\0") || path.split("/").some(part => !part || part === "." || part === "..")) throw new Error(path.startsWith("/") ? "File path must be repository-relative" : "File path escapes repository");
 }
 
 export async function git(root: Repository, args: string[], allowFailure = false): Promise<Buffer> {

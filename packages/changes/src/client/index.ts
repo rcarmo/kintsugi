@@ -25,7 +25,7 @@ function createChangesController(Controller: WorkspaceClientControllerConstructo
   return class ChangesController extends Controller {
     declare readonly element: HTMLElement;
     static targets = ["unchangedHeader", "empty", "revertBlock", "viewHeader", "viewer", "model", "error", "errorMessage", "collapseToggle", "commentGutter", "commentEditor", "commentCard", "commentsModel", "listEditor", "orphanHost", "orphanDisclosure", "orphanContent"];
-    static values = { workspaceId: String, snapshotId: String, collapsed: Boolean };
+    static values = { workspaceId: String, snapshotId: String, repository: String, collapsed: Boolean };
     declare readonly unchangedHeaderTarget: HTMLTemplateElement;
     declare readonly emptyTarget: HTMLElement;
     declare readonly hasEmptyTarget: boolean;
@@ -47,6 +47,7 @@ function createChangesController(Controller: WorkspaceClientControllerConstructo
     declare readonly hasCollapseToggleTarget: boolean;
     declare readonly workspaceIdValue: string;
     declare readonly snapshotIdValue: string;
+    declare readonly repositoryValue: string;
     declare readonly collapsedValue: boolean;
     private viewer?: CodeView<ChangesAnnotation, undefined>;
     private comments = new Map<string, CommentAnnotation>();
@@ -432,6 +433,7 @@ function createChangesController(Controller: WorkspaceClientControllerConstructo
     }
     private async commentRequest(operation: "save" | "delete" | "delete-many" | "copied", data: FormData): Promise<string> {
       data.set("snapshot", this.snapshotIdValue);
+      data.set("repository", this.repositoryValue);
       const result = await fetch(`/workspaces/${encodeURIComponent(this.workspaceIdValue)}/changes/comments/${operation}`, { method: "POST", body: data, headers: { Accept: "text/vnd.turbo-stream.html" } });
       const html = await result.text();
       if (!result.ok) throw new Error(html);

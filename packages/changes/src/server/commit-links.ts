@@ -38,7 +38,9 @@ export async function openCommitLink(root: Repository, previous: ChangesSnapshot
   try {
     const endpoints = await linkEndpoints(root, history, link);
     await loadHistoryThrough(root, history, [endpoints.target, endpoints.base]);
-    return await captureChanges(root, endpoints, history);
+    const snapshot = await captureChanges(root, endpoints, history);
+    snapshot.repository = previous.repository;
+    return snapshot;
   } catch (error) {
     if (!(error instanceof CommitLinkError)) throw error;
     const snapshot = await refreshChanges(root, previous);

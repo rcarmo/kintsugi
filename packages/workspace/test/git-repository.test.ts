@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parseWorkspaceRepositoryPaths } from "../src/git.ts";
 import { createWorkspaceRepository, git, readRepositoryBlob, type GitResult } from "../src/git-repository.ts";
 import type { WorkspaceCommandOptions } from "../src/index.ts";
 import { localRepository } from "./support/local-repository.ts";
@@ -21,7 +22,9 @@ async function fixture() {
     if (options.stdin !== undefined) expect(options.stdin).toBeString();
     // SAFETY: the assertion above checks the runner supplies string stdin; direct Git supplies none.
     const input = options.stdin as string | undefined;
-    const child = Bun.spawn(command, { cwd: root, stdin: input === undefined ? "ignore" : Buffer.from(input), stdout: "pipe", stderr: "pipe" });
+    const batch = input === undefined ? undefined : JSON.parse(input);
+    if (batch) batch.expectedCwd = root;
+    const child = Bun.spawn(command, { cwd: root, stdin: batch === undefined ? "ignore" : Buffer.from(JSON.stringify(batch)), stdout: "pipe", stderr: "pipe" });
     const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).arrayBuffer(), new Response(child.stderr).text(), child.exited]);
     return { stdout: Buffer.from(stdout), stderr, exitCode };
   });
@@ -60,6 +63,18 @@ test("independent Git, file and index reads share one workspace exec; dependent 
   expect(calls.every(call => call.options.user === "agent")).toBe(true);
 });
 
+test("repository batches reject a physical cwd that differs from the selected path through a symlink", async () => {
+  const root = await mkdtemp(join(tmpdir(), "workspace-git-cwd-")); directories.push(root);
+  await mkdir(join(root, "real"));
+  await symlink("real", join(root, "linked"));
+  const repo = createWorkspaceRepository("fixture", "linked", async (_id, command, options) => {
+    const child = Bun.spawn(command, { cwd: join(root, "linked"), stdin: Buffer.from(options.stdin!), stdout: "pipe", stderr: "pipe" });
+    const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).arrayBuffer(), new Response(child.stderr).text(), child.exited]);
+    return { stdout: Buffer.from(stdout), stderr, exitCode };
+  });
+  await expect(repo.gitResult(["rev-parse", "--show-toplevel"])).rejects.toThrow("working directory changed");
+});
+
 test("Git failure remains an individual result; transport failure rejects every queued request", async () => {
   const { repo } = await fixture();
   const [failed, successful] = await Promise.all([
@@ -79,9 +94,14 @@ test("repository and working-file escape paths are rejected before execution", a
   const execute = async () => { throw new Error("must not execute"); };
   expect(() => createWorkspaceRepository("fixture", "../outside", execute)).toThrow("escapes workspace");
   expect(() => createWorkspaceRepository("fixture", "/outside", execute)).toThrow("workspace-relative");
+  for (const path of [".", "./repo", "repo/.", "repo//nested", "repo/", "repo\0bad"]) expect(() => createWorkspaceRepository("fixture", path, execute)).toThrow();
   const repo = createWorkspaceRepository("fixture", "", execute);
   await expect(repo.workingFile("../outside")).rejects.toThrow("escapes repository");
   await expect(repo.workingFile("/outside")).rejects.toThrow("repository-relative");
+  await expect(repo.workingFile("nested//file")).rejects.toThrow("escapes repository");
+  await expect(repo.workingFile("nested/../file")).rejects.toThrow("escapes repository");
+  await expect(repo.workingFile("nested/./file")).rejects.toThrow("escapes repository");
+  await expect(repo.workingFile("file\0bad")).rejects.toThrow("escapes repository");
 });
 
 test("shared execution policy suppresses hostile hooks, fsmonitor, external diff and textconv", async () => {
@@ -157,4 +177,15 @@ test("workspace-owned conditional writes serialize conflicting saves and retain 
   expect(calls.every(call => call.options.user === "agent")).toBe(true);
   await expect(repo.writeWorkingFile(".git/config", expected, "unsafe")).rejects.toThrow("Invalid editable");
   await expect(repo.writeWorkingFile("../outside", expected, "unsafe")).rejects.toThrow("Invalid editable");
+});
+
+
+test("workspace Git discovery only returns bounded workspace-relative repository roots", () => {
+  const paths = parseWorkspaceRepositoryPaths(Buffer.from("./.git\0./nested repo/.git\0./nested/deeper/.git\0./nested repo/.git\0"));
+  expect(paths).toEqual(["", "nested repo", "nested/deeper"]);
+  expect(() => parseWorkspaceRepositoryPaths(Buffer.from("../outside/.git\0"))).toThrow("unsafe path");
+  expect(() => parseWorkspaceRepositoryPaths(Buffer.from("./repo//nested/.git\0"))).toThrow("unsafe path");
+  expect(() => parseWorkspaceRepositoryPaths(Buffer.from("./repo/./nested/.git\0"))).toThrow("unsafe path");
+  expect(() => parseWorkspaceRepositoryPaths(Buffer.from("./repo\0bad/.git\0"))).toThrow();
+  expect(() => parseWorkspaceRepositoryPaths(Buffer.from(Array.from({ length: 257 }, (_, index) => `./repo-${index}/.git\0`).join("")))).toThrow("too many");
 });

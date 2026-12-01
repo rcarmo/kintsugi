@@ -19,6 +19,7 @@ export interface ChangesHistory extends HistoryModel {
   phase: ChangesIndex["phase"];
 }
 export interface ChangesSnapshot {
+  repository?: string;
   id: string;
   index: ChangesIndex;
   stats: ChangesFileStats[];

@@ -12,7 +12,7 @@ import { Icons } from "@kintsugi/design-system/icons";
 import { createPiModelRuntime, modelsDialogId, popularProviderIds, setEnabledModels } from "@kintsugi/llm/server";
 import { kintsugiEnv, invalidArguments } from "@kintsugi/core";
 import { errorMessage, escapeHtml, providerBadgeHtml, type SettingsContribution } from "@kintsugi/shared";
-import { clearGitHostingCredential, gitHostingProviders } from "@kintsugi/git-hosting";
+import { beginGitHostingCredentialMutation, clearGitHostingCredential, gitHostingProviders } from "@kintsugi/git-hosting";
 import { kintsugiUrl } from "@kintsugi/proxy-ingress";
 import { clearCommitIdentity, getStoredCommitIdentity, setCommitIdentity } from "@kintsugi/workspace-templates";
 import { kintsugiUrlHtml } from "../kintsugi-url.ts";
@@ -165,8 +165,14 @@ export async function renderDeveloperToolsSettings(request: Request): Promise<st
 }
 
 async function deleteAllStoredSettings(): Promise<void> {
+  // Fence pending token validations before the first async reset operation. A
+  // connect that starts after reset may still win, but an older one cannot
+  // restore a credential after this reset has cleared it.
+  for (const provider of gitHostingProviders) {
+    const fence = beginGitHostingCredentialMutation(provider);
+    clearGitHostingCredential(provider, fence);
+  }
   await resetOnboarding();
-  for (const provider of gitHostingProviders) clearGitHostingCredential(provider);
   await clearCommitIdentity();
   await setEnabledModels([]);
   const runtime = await createPiModelRuntime();

@@ -7,7 +7,7 @@ import { collectUnpushedCommits, type UnpushedCommit } from "@kintsugi/core";
 import { domId, escapeHtml, type WorkspaceDeletionAssessment, type WorkspaceDeletionReview } from "@kintsugi/shared";
 import { response, textResponse } from "@kintsugi/shared/http";
 import { collectCommitChangesFile, collectCommitChangesStats, collectChangesFile, collectChangesIndex, collectChangesStats, type ChangesFileStats } from "./diff.ts";
-import { repositoryPaths, workspaceRepository, type Repository, git } from "@kintsugi/workspace/git";
+import { discoverWorkspaceRepositories, validateWorkspaceRepositoryPath, workspaceRepository, type Repository, git } from "@kintsugi/workspace/git";
 import { renderFileStats, deletionFileSummary, renderDeletionFile } from "./deletion-render.ts";
 
 type DeletionRepository = {
@@ -21,17 +21,20 @@ type DeletionAssessment = {
   details: { repositories: DeletionRepository[]; comments?: ReviewComment[] };
 };
 
-export function createDeletionReview(repositoryFor: (workspaceId: string, path: string) => Repository, comments?: ReviewCommentStore) {
+export function createDeletionReview(repositoryFor: (workspaceId: string, path: string) => Repository, comments?: ReviewCommentStore, repositoriesFor: (workspaceId: string) => Promise<string[]> = discoverWorkspaceRepositories) {
   const assessments = new Map<string, DeletionAssessment>();
 
   async function inspect(workspaceId: string): Promise<WorkspaceDeletionAssessment> {
-    const workspaceRoot = repositoryFor(workspaceId, "");
+    const discovered = await repositoriesFor(workspaceId);
+    const relativePaths = [...new Set(discovered)];
+    if (relativePaths.length > 256) throw new Error("Repository discovery was incomplete");
+    for (const relativePath of relativePaths) validateWorkspaceRepositoryPath(relativePath);
     const repositories: DeletionRepository[] = [];
     const fingerprintMaterial: string[] = [];
-    for (const relativePath of await repositoryPaths(workspaceRoot)) {
+    for (const relativePath of relativePaths) {
       const root = repositoryFor(workspaceId, relativePath);
       const index = await collectChangesIndex(root);
-      if (index.phase !== "ready") continue;
+      if (index.phase !== "ready") throw new Error(`Repository disappeared during deletion inspection: ${relativePath || "/work"}`);
       const uncommitted = await collectChangesStats(root, index);
       const unpushedCommits = await collectUnpushedCommits((args) => root.gitResult(args));
       if (!uncommitted.length && !unpushedCommits.length) continue;

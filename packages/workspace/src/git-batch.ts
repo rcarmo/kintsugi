@@ -11,12 +11,16 @@ export function decodeWorkingFileWrite(result: GitResult): WorkingFileWriteResul
 
 /** Fixed trusted source, not loaded from the repository. Requests travel on stdin, never in shell source or argv. */
 export const repositoryBatchRunner = String.raw`
-const { lstat, readlink, mkdtemp, copyFile, rm, open, rename } = require('node:fs/promises');
+const { lstat, readlink, mkdtemp, copyFile, rm, open, realpath, rename } = require('node:fs/promises');
 const { resolve, join, relative, sep } = require('node:path');
 const { tmpdir } = require('node:os');
 const { constants } = require('node:fs');
 const { createHash, randomUUID } = require('node:crypto');
-const requests = JSON.parse(await Bun.stdin.text());
+const input = JSON.parse(await Bun.stdin.text());
+if (!input || !Array.isArray(input.requests) || typeof input.expectedCwd !== 'string' || !input.expectedCwd.startsWith('/')) throw new Error('Invalid repository batch');
+const requests = input.requests;
+const expectedCwd = input.expectedCwd;
+const validationArgs = ['git', '--no-pager', '--no-optional-locks', '--no-replace-objects', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'log.showSignature=false', '-c', 'color.ui=false', 'rev-parse', '--show-toplevel'];
 const maxFileBytes = 16 * 1024 * 1024;
 const maxBatchBytes = 32 * 1024 * 1024;
 let retainedBytes = 0;
@@ -24,6 +28,20 @@ function reserve(size) {
   if (size > maxBatchBytes - retainedBytes) return false;
   retainedBytes += size;
   return true;
+}
+async function validateRepositoryBoundary() {
+  try {
+    const cwd = process.cwd();
+    const physicalCwd = await realpath(cwd);
+    if (cwd !== expectedCwd || physicalCwd !== expectedCwd) throw new Error('Repository boundary: working directory changed or contains a symlink');
+    const child = Bun.spawn(validationArgs, { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+    const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).arrayBuffer(), new Response(child.stderr).text(), child.exited]);
+    if (exitCode !== 0 || !Buffer.from(stdout).equals(Buffer.from(expectedCwd + '\n'))) throw new Error('Repository boundary: ' + (stderr.trim() || 'top-level does not match the selected workspace path'));
+    if (await realpath(expectedCwd) !== physicalCwd) throw new Error('Repository boundary: top-level changed or contains a symlink');
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('Repository boundary:')) throw error;
+    throw new Error('Repository boundary: ' + (error instanceof Error ? error.message : String(error)));
+  }
 }
 async function execute(args, env) {
   const child = Bun.spawn(args, { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env });
@@ -70,7 +88,7 @@ async function boundedFile(handle, limit) {
 function fileLimit(request) {
   return Math.max(0, Math.min(maxFileBytes, request.maxBytes ?? maxFileBytes));
 }
-async function run(request) {
+async function operate(request) {
   if (request.kind === 'git') return execute(request.args);
   if (request.kind === 'write-working-file') {
     const result = exitCode => ({ stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), exitCode });
@@ -180,6 +198,12 @@ async function run(request) {
     catch (error) { if (error.code !== 'ENOENT') throw error; }
     return await execute(request.writeArgs, { ...process.env, GIT_INDEX_FILE: join(directory, 'index') });
   } finally { await rm(directory, { recursive: true, force: true }); }
+}
+async function run(request) {
+  await validateRepositoryBoundary();
+  const result = await operate(request);
+  await validateRepositoryBoundary();
+  return result;
 }
 // Bounded parallelism inside one exec; output is ordered and byte-length framed.
 const results = new Array(requests.length);

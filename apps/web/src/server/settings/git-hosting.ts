@@ -2,7 +2,7 @@ import { actionLinkHtml } from "@kintsugi/design-system/action-link";
 import { buttonHtml } from "@kintsugi/design-system/button";
 import { destructiveConfirmationHtml } from "@kintsugi/design-system/destructive-confirmation";
 import type { GitHostingProvider, GitHostingCredential } from "@kintsugi/core";
-import { clearGitHostingCredential, gitHostingProvider, gitHostingProviders, saveGitHostingCredential } from "@kintsugi/git-hosting";
+import { beginGitHostingCredentialMutation, clearGitHostingCredential, gitHostingProvider, gitHostingProviders, isGitHostingCredentialMutationCurrent, saveGitHostingCredential } from "@kintsugi/git-hosting";
 import { getStoredCommitIdentity, setCommitIdentity } from "@kintsugi/workspace-templates";
 import { renderOnboardingDialog } from "../onboarding/routes.ts";
 import { replace, stream, update } from "@kintsugi/shared/http";
@@ -100,6 +100,7 @@ export async function handleGitHostingSettingsRequest(request: Request, url: URL
   if (match[2] === "connect" && request.method === "GET") return stream(replace(connectionId("settings", provider), renderGitHostingConnection("settings", provider, { expanded: !url.searchParams.has("cancel") })));
   if (request.method !== "POST") return undefined;
   if (match[2] === "connect") {
+    const fence = beginGitHostingCredentialMutation(provider);
     const form = await request.formData();
     const token = String(form.get("token") ?? "").trim();
     const account = form.has("account") ? String(form.get("account")).trim() : undefined;
@@ -107,8 +108,13 @@ export async function handleGitHostingSettingsRequest(request: Request, url: URL
     const credential: GitHostingCredential = { token, account, serverUrl };
     if (provider.connectForm.allowUntrustedCertificate && form.get("allowUntrustedCertificate") === "true") credential.allowUntrustedCertificate = true;
     const validation = await provider.validateCredential(credential);
-    if (!validation.ok) return stream(replace(connectionId(surface, provider), renderGitHostingConnection(surface, provider, { error: validation.message })));
-    saveGitHostingCredential(provider, validation.credential ?? credential);
+    if (!validation.ok) {
+      const error = isGitHostingCredentialMutationCurrent(provider, fence) ? validation.message : undefined;
+      return stream(replace(connectionId(surface, provider), renderGitHostingConnection(surface, provider, { error })));
+    }
+    if (!saveGitHostingCredential(provider, validation.credential ?? credential, fence)) {
+      return stream(replace(connectionId(surface, provider), renderGitHostingConnection(surface, provider)));
+    }
     if (!await getStoredCommitIdentity()) await setCommitIdentity(validation.identity);
     return surface === "onboarding"
       ? stream(update("onboarding_modal_host", await renderOnboardingDialog({ resumeAfterConnect: true })))
