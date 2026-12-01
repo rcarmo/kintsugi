@@ -252,17 +252,24 @@ export function createNativeDelegationExtension(
       },
     }),
     ...(["send_message", "followup_task"] as const).map(name => defineTool({ name, description: codexSubagentDescriptions[name], replay: "safe", parameters: Type.Object({ target: Type.String(), message: Type.String() }, { additionalProperties: false }), execute: (args, api, context) => send(api, context, args.target, args.message, name === "followup_task" ? "task" : "message") })),
-    defineTool({ name: "list_agents", description: codexSubagentDescriptions.list_agents, replay: "safe", parameters: Type.Object({ path_prefix: Type.Optional(Type.String()) }, { additionalProperties: false }), async execute(args, api, context) {
+    defineTool({ name: "list_agents", description: `${codexSubagentDescriptions.list_agents} Subagent rows also include model and thinkingLevel (null when unreported).`, replay: "safe", parameters: Type.Object({ path_prefix: Type.Optional(Type.String()) }, { additionalProperties: false }), async execute(args, api, context) {
       if (args.path_prefix === "" || args.path_prefix?.endsWith("/")) throw new Error("path_prefix must not have a trailing slash");
       const agents = await api.commit(async tx => {
         const records = (await tx.doc(WorkspaceAgents)).agents;
         const caller = callerRecord(records, api.conversationId);
         const prefix = args.path_prefix?.startsWith("/") ? args.path_prefix : args.path_prefix ? `${nativePath(records, caller)}/${args.path_prefix}` : undefined;
-        const agents = [];
+        const agents: Array<{ agent_name: string; agent_status: JsonValue; [key: string]: JsonValue }> = [];
         for (const record of records.filter(item => root(item) === root(caller) && !isOneShotAgent(item))) {
           const path = nativePath(records, record);
           const status = await nativeStatus(tx, record);
-          if (status !== "closed" && (!prefix || path === prefix || path.startsWith(`${prefix}/`))) agents.push({ agent_name: path, agent_status: await codexStatus(tx, record) });
+          if (status === "closed" || (prefix && path !== prefix && !path.startsWith(`${prefix}/`))) continue;
+          const row = { agent_name: path, agent_status: await codexStatus(tx, record) };
+          if (record.parentId) {
+            const { model, thinkingLevel } = await tx.doc(AgentDoc, record.durableId);
+            agents.push({ ...row, model: model ? `${model.provider}/${model.modelId}` : null, thinkingLevel: thinkingLevel ?? null });
+          } else {
+            agents.push(row);
+          }
         }
         return agents.sort((a, b) => a.agent_name.localeCompare(b.agent_name));
       }, context);

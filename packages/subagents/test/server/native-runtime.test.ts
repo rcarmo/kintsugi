@@ -236,9 +236,13 @@ test("parallel persistent subagents use distinct chosen models on their first tu
     const agents = await owner.harness.commit(tx => nativeSubagentViews(tx, rootId), context);
     expect(agents.find(agent => agent.taskName === "review")).toMatchObject({ thinkingLevel: "low" });
     const activities = subagentActivities({ agents, messages: [] }, rootId);
-    expect(Object.fromEntries(activities.map(activity => [activity.title, [activity.subtitle, activity.details.Model]]))).toEqual({
-      fast: ["faux/fast", "faux/fast"], review: ["faux/vendor/review", "faux/vendor/review"], inherit: ["faux/faux-1", "faux/faux-1"],
+    expect(Object.fromEntries(activities.map(activity => [activity.title, [activity.subtitle, activity.details.Model, activity.details.Thinking]]))).toEqual({
+      fast: ["faux/fast · Thinking: off", "faux/fast", "off"],
+      review: ["faux/vendor/review · Thinking: low", "faux/vendor/review", "low"],
+      inherit: ["faux/faux-1 · Thinking: off", "faux/faux-1", "off"],
     });
+    const [unreported] = subagentActivities({ agents: [{ ...agents[0]!, thinkingLevel: null }], messages: [] }, rootId);
+    expect(unreported?.details.Thinking).toBe("Not reported");
     const history = JSON.stringify(await root.history({}, 100, undefined, context));
     expect(history).toContain("Model faux/disabled isn’t available");
     expect(history).toContain("Use provider/modelId for model.");
@@ -294,6 +298,20 @@ test("spawn validates explicit thinking and persists inherited, combined and cla
   expect(views.map(agent => [agent.taskName, agent.thinkingLevel])).toEqual([
     ["combined", "low"], ["thinking_only", "medium"], ["inherited", "high"], ["clamped", "off"],
   ]);
+  faux.setResponses([
+    fauxAssistantMessage(fauxToolCall("list_agents", {}), { stopReason: "toolUse" }),
+    fauxAssistantMessage("Listed"),
+  ]);
+  await (await root.submit({ requestId: "list-settings", text: "List subagent settings" })).wait(context);
+  const history = await root.history({}, 100, undefined, context);
+  const listing = history.items.flatMap(entry => entry.model ?? []).find(message => message.role === "toolResult" && message.toolName === "list_agents");
+  expect(listing).toMatchObject({ content: [{ type: "text", text: JSON.stringify({ agents: [
+    { agent_name: "/root", agent_status: "running" },
+    { agent_name: "/root/clamped", agent_status: { completed: "Child done" }, model: "faux/fast", thinkingLevel: "off" },
+    { agent_name: "/root/combined", agent_status: { completed: "Child done" }, model: "faux/vendor/review", thinkingLevel: "low" },
+    { agent_name: "/root/inherited", agent_status: { completed: "Child done" }, model: "faux/faux-1", thinkingLevel: "high" },
+    { agent_name: "/root/thinking_only", agent_status: { completed: "Child done" }, model: "faux/faux-1", thinkingLevel: "medium" },
+  ] }) }] });
   await root.close();
 });
 

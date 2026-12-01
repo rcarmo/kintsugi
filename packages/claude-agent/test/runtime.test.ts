@@ -217,7 +217,7 @@ test("workflow progress retains phases and lists only agents that have started",
   const activities = claudeBackgroundActivities(runtime);
   expect(activities.map(({ key, kind, opens, title, running, progress, details, parentKey }) => ({ key, kind, opens, title, running, progress, details, parentKey }))).toEqual([
     { key: "w1", kind: "workflow", opens: "drill-in", title: "review-changes", running: true, progress: undefined, details: { "Tool uses": "3", Tokens: "900" }, parentKey: undefined },
-    { key: "abugs", kind: "workflow agent", opens: "drill-in", title: "bugs", running: true, progress: "Bash: git diff", details: { Phase: "Find", Model: "claude-haiku-5-5", "Tool uses": "3", Tokens: "900" }, parentKey: "w1" },
+    { key: "abugs", kind: "workflow agent", opens: "drill-in", title: "bugs", running: true, progress: "Bash: git diff", details: { Phase: "Find", Model: "claude-haiku-5-5", Thinking: "Not reported", "Tool uses": "3", Tokens: "900" }, parentKey: "w1" },
     { key: "aperf", kind: "workflow agent", opens: "drill-in", title: "perf", running: false, progress: undefined, details: { Phase: "Find", "Tool uses": "1", Tokens: "400" }, parentKey: "w1" },
   ]);
   expect(runtime.tasks[0].workflow.phases).toEqual(["Find", "Verify"]);

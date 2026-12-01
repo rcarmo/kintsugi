@@ -88,10 +88,8 @@ function branchSummary(agent: SubagentRecord, agents: SubagentRecord[]): Disclos
     width: "fill", attributesHtml: `id="subagent-summary-${h(agent.id)}"`, label: { kind: "text", text: viewPath(agents, agent.id) },
     trailingHtml: `<span class="subagent-state"><span class="status-dot ${tone}"></span>${h(agent.status)}</span>`,
   };
-  const settings: WorkspaceAgentSettings = {};
-  if (agent.model) settings.model = `${agent.model.provider}/${agent.model.modelId}`;
-  if (agent.thinkingLevel) settings.thinkingLevel = agent.thinkingLevel;
-  const description = settingsText(settings);
+  const model = agent.model ? `${agent.model.provider}/${agent.model.modelId}` : undefined;
+  const description = settingsText({ model, thinkingLevel: agent.thinkingLevel ?? (model ? "Not reported" : undefined) });
   return description ? { ...slots, kind: "multiline", description } : { ...slots, kind: "compact" };
 }
 function branchHtml(workspaceId: string, agent: SubagentRecord, all: SubagentRecord[], group: SubagentRecord[], open: Set<string>): string {

@@ -43,13 +43,18 @@ const workflowAgentRunning = (agent: ClaudeWorkflowAgent) => agent.state === "st
 function workflowAgentActivity(workflow: ClaudeTask, agent: ClaudeWorkflowAgent & { agentId: string }): BackgroundActivity {
   const details: Record<string, string> = {};
   if (agent.phaseTitle) details.Phase = agent.phaseTitle;
-  if (agent.model) details.Model = agent.model;
+  if (agent.model) {
+    details.Model = agent.model;
+    // Claude's workflow progress reports the model, not the agent's effort.
+    details.Thinking = "Not reported";
+  }
   if (agent.toolCalls !== undefined) details["Tool uses"] = String(agent.toolCalls);
   if (agent.tokens !== undefined) details.Tokens = formatTokens(agent.tokens);
   const running = workflowAgentRunning(agent);
   return {
     key: agent.agentId, kind: workflowAgentKind, opens: "drill-in", details, running, stoppable: false,
-    title: agent.label, startedAt: agent.startedAt, parentKey: workflow.id, result: agent.state === "done" ? agent.resultPreview : undefined,
+    title: agent.label, subtitle: agent.model ? `${agent.model} · Thinking: ${details.Thinking}` : undefined,
+    startedAt: agent.startedAt, parentKey: workflow.id, result: agent.state === "done" ? agent.resultPreview : undefined,
     progress: agent.error ?? (running && agent.lastToolName ? [agent.lastToolName, agent.lastToolSummary].filter(Boolean).join(": ") : undefined),
   };
 }
