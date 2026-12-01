@@ -22,18 +22,18 @@ export function mcpFormAccess(form:FormData):McpAccess {
   return canonicalMcpAccess(Value.Parse(mcpAccessSchema,{kind:"workspaces",grants}));
 }
 export function mcpSettingsInput(form:FormData,previous?:McpConnection){
-  const access=mcpFormAccess(form),transport=form.get("transport")==="stdio"?"stdio":"http",auth=form.get("auth")==="oauth"?"oauth":"bearer",allowHttp=form.get("allowHttp")==="true";
+  const access=mcpFormAccess(form),transport=form.get("transport")==="stdio"?"stdio":"http",requestedAuth=String(form.get("auth")??"bearer"),auth=requestedAuth==="oauth"?"oauth":requestedAuth==="none"?"none":"bearer",allowHttp=form.get("allowHttp")==="true";
   if(transport==="stdio"&&(access.kind!=="workspaces"||access.grants.length!==1))throw new McpSettingsInputError("Workspace stdio needs one workspace. Use HTTP to share a server.");
   let endpoint="";
   if(transport==="http")try{endpoint=mcpEndpoint(String(form.get("url")??""),allowHttp);}catch{throw new McpSettingsInputError("Use an HTTP(S) endpoint without credentials, query or fragment. Allow HTTP explicitly for a trusted network.");}
   const sameEndpoint=previous?.transport!=="stdio"&&previous?.url===endpoint&&(previous?.auth??"bearer")===auth;
   const clientId=String(form.get("clientId")??"");
   const enteredBearer=String(form.get("bearer")??"").trim(),enteredSecret=String(form.get("clientSecret")??"");
-  const bearer=enteredBearer||(previous?.auth!=="oauth"?previous?.bearer:"")||"";
-  const hasSavedCredentials=auth==="oauth"?Boolean(previous?.oauth?.clientSecret&&previous.oauth.clientId===clientId):Boolean(previous?.bearer&&previous.auth!=="oauth");
+  const bearer=auth==="none"?"":enteredBearer||(previous?.auth!=="oauth"?previous?.bearer:"")||"";
+  const hasSavedCredentials=auth==="none"?false:auth==="oauth"?Boolean(previous?.oauth?.clientSecret&&previous.oauth.clientId===clientId):Boolean(previous?.bearer&&previous.auth!=="oauth");
   const approvedUrl=previous?.credentialUrl??previous?.url;
-  const credentialUrl=(auth==="bearer"&&enteredBearer)||(auth==="oauth"&&enteredSecret)||form.get("reuseCredentials")==="true"||!hasSavedCredentials?endpoint:approvedUrl??endpoint;
-  if(transport==="http"&&auth==="bearer"&&!bearer&&!previous)throw new McpSettingsInputError("Enter a bearer token to connect this server.");
+  const credentialUrl=auth==="none"?endpoint:(auth==="bearer"&&enteredBearer)||(auth==="oauth"&&enteredSecret)||form.get("reuseCredentials")==="true"||!hasSavedCredentials?endpoint:approvedUrl??endpoint;
+  if(transport==="http"&&auth==="bearer"&&!bearer&&!previous)throw new McpSettingsInputError("Enter a bearer token or choose No authentication.");
   if(/[\r\n]/.test(bearer))throw new McpSettingsInputError("The token must not contain line breaks.");
   const command=(()=>{
     if(transport!=="stdio")return [];
@@ -53,7 +53,7 @@ export function mcpSettingsInput(form:FormData,previous?:McpConnection){
   const needsCredentials=transport==="http"&&(auth==="bearer"&&!bearer||credentialUrl!==endpoint);
   const enabled=needsCredentials||transport==="http"&&auth==="oauth"&&changed?false:previous?.enabled??true;
   const connection={id:String(form.get("id")??""),name:String(form.get("name")??""),url:endpoint,credentialUrl,transport,auth,bearer,workspaceId,agentIds,access,command,workdir:String(form.get("workdir")??"/work"),recall,allowHttp,timeoutSeconds:Number(form.get("timeoutSeconds")??30),enabled,
-    oauth:{clientId:clientId||undefined,clientSecret:enteredSecret||(previous?.oauth?.clientId===clientId?previous?.oauth?.clientSecret:undefined),scope:String(form.get("oauthScope")??"")||undefined},
+    oauth:auth==="none"?undefined:{clientId:clientId||undefined,clientSecret:enteredSecret||(previous?.oauth?.clientId===clientId?previous?.oauth?.clientSecret:undefined),scope:String(form.get("oauthScope")??"")||undefined},
   } satisfies Omit<McpConnection,"revision">;
   const message=needsCredentials?auth==="oauth"?"Saved. Enter OAuth credentials or approve reuse, save, then enable and sign in.":"Saved. Enter a token or approve reuse, then save and enable this connection.":transport==="http"&&auth==="oauth"&&changed?"Saved. Enable this connection, then sign in again.":!enabled?"Saved. This connection is disabled.":transport==="http"&&auth==="oauth"?"Saved. Sign in if this server needs authorisation.":"Saved. Connection discovery runs in the background.";
   return {connection,message};

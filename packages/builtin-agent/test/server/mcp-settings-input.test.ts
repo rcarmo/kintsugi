@@ -13,7 +13,7 @@ afterEach(async()=>{for(const fn of cleanup.splice(0).reverse())await fn();});
 const original={id:"memory",name:"memory",url:"https://memory.example/mcp",bearer:"private-saved-bearer",enabled:true,workspaceId:"alpha",agentIds:["agent_a"],allowHttp:false,timeoutSeconds:2,revision:1} satisfies McpConnection;
 function form(changes:Record<string,string>={}){
   const value=new FormData();
-  for(const [key,text] of Object.entries({id:"memory",name:"memory",url:original.url,transport:"http",auth:"bearer",bearer:"",accessMode:"workspaces",workspaceIds:"alpha",agentsMode_alpha:"selected",agentIds_alpha:"agent_a",timeoutSeconds:"2",...changes}))value.set(key,text);
+  for(const [key,text] of Object.entries({id:"memory",name:"memory",revision:"1",url:original.url,transport:"http",auth:"bearer",bearer:"",accessMode:"workspaces",workspaceIds:"alpha",agentsMode_alpha:"selected",agentIds_alpha:"agent_a",timeoutSeconds:"2",...changes}))value.set(key,text);
   return value;
 }
 async function fixture(){const directory=await mkdtemp(join(tmpdir(),"mcp-sharing-input-"));cleanup.push(()=>rm(directory,{recursive:true,force:true}));const store=new McpConnectionStore(directory);await store.load();return {directory,store};}
@@ -28,6 +28,28 @@ test("an endpoint edit persists without losing or silently forwarding the saved 
   const reopened=new McpConnectionStore(directory);await reopened.load();expect(reopened.credential("memory")!.url).toBe(saved.url);expect(reopened.credential("memory")!.bearer).toBe(original.bearer);
   expect((await stat(join(directory,"mcp/connections.json"))).mode&0o777).toBe(0o600);
 });
+test("MCP settings mutations reject stale revisions without deleting or resurrecting a connection",async()=>{
+  const {store}=await fixture();await store.save(original);const first=store.credential("memory")!;
+  await store.save({...first,enabled:false},first.revision);
+  await expect(store.save({...first,enabled:true},first.revision)).rejects.toThrow("changed in another view");
+  expect(store.credential("memory")!.enabled).toBe(false);expect(store.credential("memory")!.revision).toBe(2);
+  await expect(store.remove("memory",first.revision)).rejects.toThrow("changed in another view");expect(store.credential("memory")).toBeDefined();
+  const [a,b]=await Promise.allSettled([store.save({...store.credential("memory")!,timeoutSeconds:3},2),store.save({...store.credential("memory")!,timeoutSeconds:4},2)]);
+  expect([a.status,b.status].sort()).toEqual(["fulfilled","rejected"]);expect(store.credential("memory")!.revision).toBe(3);
+});
+
+test("No authentication clears credentials and writes an explicitly versioned compatible store",async()=>{
+  const {directory,store}=await fixture();await store.save(original);
+  const anonymous=mcpSettingsInput(form({auth:"none",bearer:"private-entered-token",clientId:"ignored",clientSecret:"ignored-secret"}),store.credential("memory"));
+  expect(anonymous.connection.auth).toBe("none");expect(anonymous.connection.bearer).toBe("");expect(anonymous.connection.oauth).toBeUndefined();
+  await store.save(anonymous.connection,store.credential("memory")!.revision);
+  expect((await Bun.file(join(directory,"mcp/connections.json")).json()).version).toBe(3);
+  expect(store.list()[0]!.hasSavedCredentials).toBe(false);expect(store.list()[0]!.needsCredentialApproval).toBe(false);expect(mcpConnectionConfig(store.credential("memory")!).auth).toBe("none");
+  const reopened=new McpConnectionStore(directory);await reopened.load();expect(reopened.credential("memory")!.auth).toBe("none");
+  await store.save({...store.credential("memory")!,auth:"bearer",bearer:"replacement"},store.credential("memory")!.revision);
+  expect((await Bun.file(join(directory,"mcp/connections.json")).json()).version).toBe(2);
+});
+
 test("normalising the same URL keeps approved credentials without asking for reuse",()=>{
   const input=mcpSettingsInput(form({url:"  https://MEMORY.example/mcp  "}),original);
   expect(input.connection.url).toBe(original.url);expect(input.connection.enabled).toBe(true);expect(input.connection.bearer).toBe(original.bearer);expect(input.connection.credentialUrl).toBe(original.url);
@@ -103,5 +125,11 @@ test("HTTP Settings save persists the edited URL and reports approval errors wit
   const store=await mcpConnections();await store.save(original);
   async function action(name:string,data:FormData){const url=new URL(`http://localhost/settings/mcp/${name}`);return mcpSettingsContribution.handleAction!({request:new Request(url,{method:"POST",body:data}),url});}
   const response=await action("save",form({url:"https://replacement.example/mcp"}));expect(response!.status).toBe(200);expect(store.credential("memory")!.url).toBe("https://replacement.example/mcp");expect(await response!.text()).not.toContain(original.bearer);
-  const enable=new FormData();enable.set("id","memory");expect((await action("enable",enable))!.status).toBe(422);expect(store.credential("memory")!.enabled).toBe(false);
+  const stale=new FormData();stale.set("id","memory");stale.set("revision","1");expect((await action("disable",stale))!.status).toBe(409);expect(store.credential("memory")!.revision).toBe(2);
+  const enable=new FormData();enable.set("id","memory");enable.set("revision",String(store.credential("memory")!.revision));expect((await action("enable",enable))!.status).toBe(422);expect(store.credential("memory")!.enabled).toBe(false);
+  const chunk=new Uint8Array(64*1024);const body=new ReadableStream<Uint8Array>({start(controller){for(let index=0;index<33;index++)controller.enqueue(chunk);controller.close();}});
+  // SAFETY: Bun accepts WHATWG's duplex flag for streaming Request bodies even though this lib type predates it.
+  const streamed=new Request("http://localhost/settings/mcp/save",{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded"},body,duplex:"half"} as RequestInit);
+  expect(streamed.headers.get("content-length")).toBeNull();
+  expect((await mcpSettingsContribution.handleAction!({request:streamed,url:new URL(streamed.url)}))!.status).toBe(422);expect(store.credential("memory")!.revision).toBe(2);
 });

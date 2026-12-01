@@ -58,11 +58,11 @@ Each Agent's composer footer shows a small status chip while the optimizer is on
 
 In **Settings → MCP servers**, configure an HTTP server once and use the searchable picker to grant selected workspaces and their Agents access. **All workspaces** includes future workspaces and all their Agents. Stdio servers stay bound to one execution workspace.
 
-Endpoint edits persist with a blank password field. Saved credentials stay bound to the old endpoint until you replace them or explicitly approve reuse; a changed connection may need enabling again. OAuth URL changes require a new sign-in.
+Choose **Bearer token**, **OAuth browser sign-in** or **No authentication** explicitly. No authentication sends no saved bearer or OAuth material. Endpoint edits persist with a blank password field. Saved credentials stay bound to the old endpoint until you replace them or explicitly approve reuse; a changed connection may need enabling again. OAuth URL changes require a new sign-in. A stale Settings view cannot overwrite, delete or sign out a newer connection revision.
 
-Saving a connection writes MCP settings version 2, which v0.6.8 and earlier cannot read. Keep a pre-upgrade backup if you need to downgrade.
+Ordinary saves use MCP settings version 2, which v0.6.8 and earlier cannot read. A connection using No authentication writes the explicit version 3 format; releases without that format cannot read the settings file. Changing every connection back to Bearer or OAuth writes version 2 again. Keep a pre-upgrade backup if you need to downgrade.
 
-MCP connections support tool and resource discovery, including resource-only servers. Servers that advertise tool-list changes can refresh their tools without reconnecting or replaying calls.
+MCP connections support tool and resource discovery, including resource-only servers. Servers that advertise tool-list changes can refresh their tools without reconnecting or replaying calls. Code Mode aliases are versioned and bound to the connection and destination, so a stale alias cannot be redirected to a replaced tool. Discover the current names with `searchTools` rather than saving executable aliases in scripts.
 
 Per-server recall settings control retained tool results: **Off** blocks capture and access, **Watch** retains originals, and **On** also shortens large MCP output sent to the model. Scripts keep full values. Sensitive tools and detected secrets are excluded; recall makes no model calls. Turning it off preserves unexpired copies. Retention and storage limits apply to each conversation's recall index; reads do not extend retention, and forgetting or expiry does not erase the source journal.
 

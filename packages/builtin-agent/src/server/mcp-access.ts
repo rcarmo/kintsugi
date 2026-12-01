@@ -1,6 +1,6 @@
 import type {Agent,ConversationId,DocumentReader} from "@earendil-works/pi-durable";
 import type {Context} from "@earendil-works/chord/context";
-import {mcpNamespace} from "@earendil-works/pi-mcp";
+import {mcpToolAliasPrefix} from "./mcp-client.ts";
 import {mcpConnections} from "./mcp-connections.ts";
 import {WorkspaceAgents} from "./durable-workspace.ts";
 import {mcpAgentAllowed} from "./mcp-policy.ts";
@@ -9,6 +9,6 @@ export async function visibleMcpAgent(workspaceId:string,conversationId:Conversa
   if(!agent.callable.some(tool=>tool.name.startsWith("mcp__")))return agent;
   const servers=(await mcpConnections()).list();
   const identity=(await read.snapshot(WorkspaceAgents,context))?.agents.find(record=>record.durableId===conversationId||record.branches?.includes(conversationId));
-  const prefixes=identity&&!identity.readOnly?servers.filter(server=>mcpAgentAllowed(server,workspaceId,identity.agentId)).map(server=>mcpNamespace(server.name)):[];
+  const prefixes=identity&&!identity.readOnly?servers.filter(server=>mcpAgentAllowed(server,workspaceId,identity.agentId)).map(server=>mcpToolAliasPrefix(server)):[];
   return {...agent,callable:agent.callable.filter(tool=>!tool.name.startsWith("mcp__")||prefixes.some(prefix=>tool.name.startsWith(prefix)))};
 }

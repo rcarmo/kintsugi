@@ -115,9 +115,9 @@ export function createMcpRecallStore(workspaceId:string,harness:()=>Harness,conn
     return {results:results.slice(0,limit),limited:results.length>limit};
     });
   }
-  async function capture(conversationId:ConversationId,input:Pick<McpRecallRecord,"grants"|"tool"|"kind"|"raw"|"summary"|"handler"|"sources"|"isError">,context:Context){
+  async function capture(conversationId:ConversationId,input:Pick<McpRecallRecord,"grants"|"tool"|"kind"|"raw"|"summary"|"handler"|"sources"|"isError"> & {privacy?:{server:string;tool:string}},context:Context){
     const owner=await mcpRecallOwner(conversationId,harness(),context),bytes=Buffer.byteLength(input.raw);
-    if(!bytes||bytes>1024*1024||!input.grants.length||!recallStorageAllowed(input.tool,input.raw))return null;
+    if(!bytes||bytes>1024*1024||!input.grants.length||!recallStorageAllowed(input.tool,input.raw,input.privacy))return null;
     const digest=createHash("sha256").update(JSON.stringify([owner,input.grants,input.tool,input.kind,input.raw])).digest("hex"),conversation=Number(conversationId);
     const scope=await visible(conversationId,context),id=scope.legacy.includes(`mcp_${digest}`)?`mcp_${digest}`:"mcp_"+createHash("sha256").update(JSON.stringify([digest,conversation])).digest("hex"),after=await captureMark(harness(),conversationId,context),at=now();
     const draft:McpRecallItem={...input,grants:input.grants.map(grant=>({...grant})),sources:[...input.sources],owner,id,bytes,createdAt:at,lastSeen:at,hits:1,pinned:false};
