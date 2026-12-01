@@ -1,0 +1,72 @@
+diff --git a/dist/api/openai-completions.js b/dist/api/openai-completions.js
+--- a/dist/api/openai-completions.js
++++ b/dist/api/openai-completions.js
+@@ -144,6 +144,7 @@
+             let textBlock = null;
+             let thinkingBlock = null;
+             let hasFinishReason = false;
++            let finishError;
+             const isOpenRouter = isOpenRouterModel(model);
+             // OpenRouter's native_finish_reason, only ever set for OpenRouter models, so the checks on it below
+             // are OpenRouter-only. Kept across chunks so a trailing chunk that repeats finish_reason without it
+@@ -305,6 +306,10 @@
+                     nativeFinishReason = readOpenRouterNativeFinishReason(choice) ?? nativeFinishReason;
+                 }
+                 if (choice.finish_reason) {
++                    // Some compatible gateways put the error on the choice rather than sending an SDK error.
++                    if (choice.finish_reason === "error") {
++                        finishError = choice.error ?? choice.delta?.error ?? finishError;
++                    }
+                     output.rawStopReason = choice.finish_reason;
+                     const finishReasonResult = mapStopReason(choice.finish_reason);
+                     output.stopReason = finishReasonResult.stopReason;
+@@ -424,7 +429,11 @@
+                 flagOpenRouterEmptyStop(output, nativeFinishReason);
+             }
+             if (output.stopReason === "error") {
+-                throw new Error(output.errorMessage || "Provider returned an error stop reason");
++                const message = output.errorMessage || "Provider returned an error stop reason";
++                if (output.rawStopReason?.split(".", 1)[0] === "error") {
++                    throw new Error(describeStreamFinishError(message, finishError, model, options, output.responseId, response.headers.get("x-request-id")));
++                }
++                throw new Error(message);
+             }
+             if ((compat.supportsFinishReason && !hasFinishReason) || output.stopReason === "pending") {
+                 throw new Error("Stream ended without finish_reason");
+@@ -1155,6 +1164,36 @@
+     }
+     return usage;
+ }
++function describeStreamFinishError(message, error, model, options, responseId, requestId) {
++    // Keep only the declared diagnostic fields. Do not copy upstream metadata, bodies or headers.
++    const secrets = [options?.apiKey];
++    for (const [name, value] of [...Object.entries(model.headers ?? {}), ...Object.entries(options?.headers ?? {})]) {
++        if (typeof value === "string" && /authorization|api[-_]?key|token|secret|cookie/i.test(name)) {
++            secrets.push(value.trim(), value.trim().replace(/^(?:Bearer|Basic)\s+/i, ""));
++        }
++    }
++    const knownSecrets = secrets.filter(Boolean).sort((a, b) => b.length - a.length);
++    function redact(text) {
++        for (const secret of knownSecrets) {
++            text = text.replaceAll(secret, "[redacted]");
++        }
++        return text;
++    }
++    function identifier(value) {
++        const text = typeof value === "string" || typeof value === "number" ? String(value) : "";
++        return /^[\w][\w.:-]{0,127}$/.test(text) && text.trim() === text && redact(text) === text ? text : undefined;
++    }
++    const reported = typeof error === "string" ? error : error?.message;
++    const detail = typeof reported === "string" ? redact(reported).replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, 1000) : "";
++    const code = identifier(error?.code);
++    const request = identifier(requestId);
++    const response = identifier(responseId);
++    const source = [`Provider: ${model.provider}`, `Model: ${model.id}`];
++    if (request) source.push(`Request ID: ${request}`);
++    if (response && response !== request) source.push(`Response ID: ${response}`);
++    const explanation = [detail, code && `Provider error code: ${code}`].filter(Boolean).join(" · ");
++    return `${redact(message)}\n${explanation || "The provider did not send an error message."}\n${redact(source.join(" · "))}`;
++}
+ function mapStopReason(reason) {
+     if (reason === null)
+         return { stopReason: "stop" };

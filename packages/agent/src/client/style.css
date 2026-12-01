@@ -81,7 +81,7 @@
 .agent-final:empty { display: none; }
 .agent-final-json { margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-control); }
 
-.agent-error { color: var(--danger); background: var(--danger-soft); border: 1px solid var(--danger-line); border-radius: var(--radius-control); padding: 6px 8px; }
+.agent-error { color: var(--danger); background: var(--danger-soft); border: 1px solid var(--danger-line); border-radius: var(--radius-control); padding: 6px 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* notes (steer / rewind summaries / system) */
 .agent-note { color: var(--text); background: var(--warning-soft); border: 1px solid var(--line); border-radius: var(--radius-control); padding: 6px 8px; }
