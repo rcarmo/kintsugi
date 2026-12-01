@@ -15,7 +15,8 @@ function syncFrameTheme(frame: HTMLIFrameElement, element: HTMLElement): void {
   const styles = getComputedStyle(element);
   root.dataset.kintsugiChrome = "";
   root.dataset.kintsugiAppearance = getComputedStyle(document.documentElement).colorScheme === "dark" ? "dark" : "light";
-  root.style.setProperty("--kintsugi-color-scheme", root.dataset.kintsugiAppearance);
+  // `only light` keeps browser auto-darkening off a chosen light theme.
+  root.style.setProperty("--kintsugi-color-scheme", root.dataset.kintsugiAppearance === "dark" ? "dark" : "only light");
   for (const token of ["bg", "panel", "elev", "line", "line-strong", "text", "text-bright", "text-muted", "accent", "accent-soft", "font-sans", "radius-control"]) {
     root.style.setProperty(`--kintsugi-${token}`, styles.getPropertyValue(`--${token}`).trim());
   }

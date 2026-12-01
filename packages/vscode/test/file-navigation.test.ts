@@ -80,3 +80,16 @@ test("the navigation signal tells the browser whether its VS Code already has th
   expect(vscodeFileNavigationStream("navigation", "VS Code", { path: "/work/a.ts" }, true)).toContain('data-vscode-navigate-delivered-value="true"');
   expect(vscodeFileNavigationStream("navigation", "VS Code", { path: "/work/a.ts" }, false)).toContain('data-vscode-navigate-delivered-value="false"');
 });
+
+async function workbenchHtml(bg: string): Promise<string> {
+  const url = new URL("https://workspace.example:41000/");
+  for (const [name, value] of Object.entries({ kintsugiBg: bg, kintsugiPanel: bg, kintsugiElev: bg, kintsugiText: bg === "#ffffff" ? "#1f2328" : "#e6edf3" })) url.searchParams.set(name, value);
+  const settings = JSON.stringify({ remoteAuthority: "localhost:24800" }).replaceAll('"', "&quot;");
+  const response = new Response(`<html><head><meta id="vscode-workbench-web-configuration" data-settings="${settings}"></head></html>`, { headers: { "content-type": "text/html" } });
+  return (await patchVSCodeWorkspaceAppResponse(app, response, new Request(url))).text();
+}
+
+test("VS Code declares the Kintsugi theme's colour scheme so browsers do not auto-darken a light theme", async () => {
+  expect(await workbenchHtml("#ffffff")).toContain('<meta name="color-scheme" content="only light"><meta id="vscode-workbench-web-configuration"');
+  expect(await workbenchHtml("#0d1117")).toContain('<meta name="color-scheme" content="dark"><meta id="vscode-workbench-web-configuration"');
+});

@@ -76,8 +76,10 @@
   --radius-overlay: 14px;
   --radius-round: 999px;
 
-  /* Daylight is the unthemed default. */
-  color-scheme: light;
+  /* Daylight is the unthemed default. Light themes say `only light` so browsers that
+   * auto-darken pages when the system is dark (Chrome's Auto Dark Mode, Android's
+   * "Darken websites") leave a chosen light theme and its native controls alone. */
+  color-scheme: only light;
   accent-color: var(--accent);
   caret-color: var(--accent);
   --bg: #f3f5f9;
@@ -213,7 +215,7 @@
 }
 
 [data-theme="crema"] {
-  color-scheme: light;
+  color-scheme: only light;
   --bg: #f3ebe1;
   --panel: #fbf6ef;
   --elev: #fffcf8;
@@ -246,7 +248,7 @@
 }
 
 [data-theme="porcelain"] {
-  color-scheme: light;
+  color-scheme: only light;
   --bg: #e9e4d8;
   --panel: #f6f1e7;
   --elev: #fbf9f5;
@@ -312,7 +314,7 @@
 }
 
 [data-theme="github-light"] {
-  color-scheme: light;
+  color-scheme: only light;
   --bg: #f6f8fa;
   --panel: #ffffff;
   --elev: #ffffff;
@@ -404,7 +406,7 @@
 }
 
 [data-theme="vscode-light-modern"] {
-  color-scheme: light;
+  color-scheme: only light;
   --bg: #f8f8f8;
   --panel: #ffffff;
   --elev: #ffffff;
@@ -486,7 +488,7 @@
 }
 
 [data-theme="paper"] {
-  color-scheme: light;
+  color-scheme: only light;
   --bg: #efeee8;
   --panel: #f8f7f3;
   --elev: #fcfcfa;
@@ -585,7 +587,7 @@
 }
 
 [data-theme="accessible-light"] {
-  color-scheme: light;
+  color-scheme: only light;
   --bg: #f3f5f6;
   --panel: #ffffff;
   --elev: #ffffff;
@@ -650,7 +652,7 @@
 }
 
 [data-theme="nord-light"] {
-  color-scheme: light;
+  color-scheme: only light;
   --bg: #e7e8ea;
   --panel: #f0f1f3;
   --elev: #fafafa;
@@ -730,7 +732,7 @@
 }
 
 [data-theme="tokyo-night-light"] {
-  color-scheme: light;
+  color-scheme: only light;
   --bg: #d6d8df;
   --panel: #e6e7ed;
   --elev: #f5f5f8;
@@ -831,7 +833,7 @@
 }
 
 [data-theme="catppuccin-latte"] {
-  color-scheme: light;
+  color-scheme: only light;
   --bg: #e6e9ef;
   --panel: #eff1f5;
   --elev: #f9f9fb;
@@ -931,7 +933,7 @@
 }
 
 [data-theme="alucard"] {
-  color-scheme: light;
+  color-scheme: only light;
   --bg: #f7f2de;
   --panel: #fffbeb;
   --elev: #fffdf5;
@@ -1025,7 +1027,7 @@
 }
 
 [data-theme="gruvbox-light"] {
-  color-scheme: light;
+  color-scheme: only light;
   --bg: #f2e5bc;
   --panel: #fbf1c7;
   --elev: #fdf9e9;
@@ -1123,7 +1125,7 @@
 }
 
 [data-theme="noctis-lux"] {
-  color-scheme: light;
+  color-scheme: only light;
   --bg: #f9f1e1;
   --panel: #fef8ec;
   --elev: #fffcf7;
@@ -1226,7 +1228,7 @@
 }
 
 [data-theme="ivory-petrol"] {
-  color-scheme: light;
+  color-scheme: only light;
   --bg: #e5ddcd;
   --panel: #f0e8da;
   --elev: #f9f6f0;
@@ -1307,7 +1309,7 @@
 }
 
 [data-theme="solarized-light"] {
-  color-scheme: light;
+  color-scheme: only light;
   --bg: #f5efdc;
   --panel: #fdf6e3;
   --elev: #fefbf4;
@@ -1405,7 +1407,7 @@
 }
 
 [data-theme="atom-one-light"] {
-  color-scheme: light;
+  color-scheme: only light;
   --bg: #eaeaeb;
   --panel: #fafafa;
   --elev: #ffffff;
@@ -1497,7 +1499,7 @@
 }
 
 [data-theme="rose-pine-dawn"] {
-  color-scheme: light;
+  color-scheme: only light;
   --bg: #faf4ed;
   --panel: #fffaf3;
   --elev: #fffdfa;
@@ -1590,7 +1592,7 @@
 }
 
 [data-theme="ayu-light"] {
-  color-scheme: light;
+  color-scheme: only light;
   --bg: #f3f4f5;
   --panel: #fafafa;
   --elev: #fdfdfd;

@@ -1692,7 +1692,8 @@ test("theme registry and CSS blocks match exactly without duplicates", () => {
   expect(base["--control-boundary"]).toBe("var(--text-muted)");
   for (const { id, background, appearance } of kintsugiThemes) {
     expect(themes[id]!["--bg"], `${id} registry background`).toBe(background);
-    expect(themes[id]!["color-scheme"], `${id} registry appearance`).toBe(appearance);
+    // Light themes opt out of browser auto-darkening when the system is dark.
+    expect(themes[id]!["color-scheme"], `${id} registry appearance`).toBe(appearance === "light" ? "only light" : "dark");
   }
 });
 

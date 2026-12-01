@@ -59,7 +59,7 @@
 
 /* Leave the artboard, shape colors, labels and inline label editor alone. */
 [data-kintsugi-chrome] .geDiagramContainer {
-  color-scheme: light;
+  color-scheme: only light;
 }
 
 [data-kintsugi-chrome] :is(.geMenubarContainer, .geToolbarContainer, .geSidebarContainer, .geTabContainer, .geDialog, .mxPopupMenu, .mxWindow) {

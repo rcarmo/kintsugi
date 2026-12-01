@@ -51,7 +51,7 @@ export function createPageLayout(options: { devReload?: boolean; workspaceModule
 <head>
 <meta charset="utf-8">
 <style>
-${kintsugiThemes.map(({ id, background, appearance }) => `html[data-theme="${id}"] { background: ${background}; color-scheme: ${appearance}; }`).join("\n")}
+${kintsugiThemes.map(({ id, background, appearance }) => `html[data-theme="${id}"] { background: ${background}; color-scheme: ${appearance === "light" ? "only light" : "dark"}; }`).join("\n")}
 ${options.devReload ? `
 /* Keep the previous page painted while a rebuilt development page loads. */
 @view-transition { navigation: auto; }

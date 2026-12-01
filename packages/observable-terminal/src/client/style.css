@@ -14,6 +14,9 @@
 }
 
 /* Keep input focus and measurement available while the first output is painted. */
+/* Gespenst sets an inline color-scheme of plain light or dark. Inherit the page's
+ * scheme instead so a light theme's `only light` also keeps browser auto-darkening off. */
+.observable-terminal-mount > .gespenst { color-scheme: inherit !important; }
 .observable-terminal-mount > .gespenst:not(.observable-terminal-painted) { background: transparent; }
 .observable-terminal-mount > .gespenst:not(.observable-terminal-painted) > .gespenst__canvas { visibility: hidden; }
 
