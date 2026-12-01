@@ -535,7 +535,7 @@ function renderSidebarRow(snapshot: StateSnapshot): string {
 function renderNotesButton(snapshot: StateSnapshot, surface: UpdateControlSurface): string {
   if (!snapshot.selfUpdatable || !snapshot.target || snapshot.state === "idle" || snapshot.state === "checking") return "";
   const repository = snapshot.updateChannel === "custom" || snapshot.releaseSource.appRepository !== appRepository ? `<label>GitHub notes repository (optional)<input class="text-field" name="repository" placeholder="Auto from image, or owner/name" value="${escapeHtml(imageNotesRepository(snapshot.target.source) ?? "")}" autocomplete="off"></label>` : "";
-  return `<form class="update-notes-form" method="get" action="/update/notes" data-turbo="true" data-turbo-frame="update_notes_${surface}"><input type="hidden" name="surface" value="${surface}">${repository}${buttonHtml({ type: "submit", variant: "secondary", content: { kind: "caption", caption: "What’s new" } })}</form>`;
+  return `<form class="update-notes-form" method="get" action="/update/notes" data-turbo="true" data-turbo-frame="update_notes_${surface}"><input type="hidden" name="surface" value="${surface}">${repository}${buttonHtml({ type: "submit", variant: "secondary", content: { kind: "caption", caption: "What’s new" }, attributesHtml: 'data-turbo-submits-with="Loading…"' })}</form>`;
 }
 
 function renderError(snapshot: StateSnapshot): string {

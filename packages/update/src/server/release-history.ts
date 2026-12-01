@@ -7,6 +7,9 @@ import type { HttpFetcher } from "./registry.ts";
 const revisionSchema = Type.String({ pattern: "^[a-f0-9]{40}$" });
 const comparisonSchema = Type.Object({ commits: Type.Array(Type.Object({ sha: revisionSchema })), status: Type.Union([Type.Literal("ahead"), Type.Literal("behind"), Type.Literal("identical"), Type.Literal("diverged")]) });
 const releaseSchema = Type.Object({ tag_name: Type.String(), body: Type.Union([Type.String({ maxLength: 1_000_000 }), Type.Null()]), draft: Type.Boolean(), prerelease: Type.Boolean(), published_at: Type.Union([Type.String(), Type.Null()]) });
+const tagsSchema = Type.Array(Type.Object({ name: Type.String(), commit: Type.Object({ sha: revisionSchema }) }));
+const pageSize = 100;
+const maxPages = 100;
 const repositorySchema = Type.String({ pattern: "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9_.-]{1,100}$" });
 export function parseNotesRepository(value: string): string {
   const repository = value.trim();
@@ -36,39 +39,63 @@ export async function fetchReleaseHistory(current: string, target: string, fetch
   Value.Assert(revisionSchema, target);
   const repository = parseNotesRepository(options.repository ?? githubRepository);
   const base = `https://api.github.com/repos/${repository}`;
+  const headers = new Headers({ accept: "application/vnd.github+json" });
+  if (options.token) headers.set("authorization", `Bearer ${options.token}`);
+  const signal = AbortSignal.timeout(15_000);
   async function get<T extends TSchema>(path: string, schema: T): Promise<Static<T>> {
-    const headers = new Headers({ accept: "application/vnd.github+json" });
-    if (options.token) headers.set("authorization", `Bearer ${options.token}`);
-    const response = await fetcher(`${base}/${path}`, { headers, signal: AbortSignal.timeout(15_000), redirect: "error" });
-    if (!response.ok) throw new Error(`Could not load release history (GitHub ${response.status})`);
-    return Value.Parse(schema, await response.json());
+    try {
+      const response = await fetcher(`${base}/${path}`, { headers, signal, redirect: "error" });
+      if (!response.ok) throw new Error(`Could not load release history (GitHub ${response.status})`);
+      return Value.Parse(schema, await response.json());
+    } catch (error) {
+      if (signal.aborted) throw new Error("GitHub took too long to load release notes. Try again.");
+      throw error;
+    }
   }
-  async function pages<T>(load: (page: number) => Promise<T[]>): Promise<T[]> {
-    const result: T[] = [];
-    for (let page = 1; page <= 100; page++) {
+  async function* pages<T>(load: (page: number) => Promise<T[]>) {
+    for (let page = 1; page <= maxPages; page++) {
       const entries = await load(page);
-      result.push(...entries);
-      if (entries.length < 100) return result;
+      yield entries;
+      if (entries.length < pageSize) return;
     }
     throw new Error("Release history exceeds the pagination limit");
   }
-  const commits = await pages(async page => {
-    const comparison = await get(`compare/${current}...${target}?per_page=100&page=${page}`, comparisonSchema);
-    if (comparison.status !== "ahead" && comparison.status !== "identical") throw new Error("This target is older or on a different branch. Release notes cannot be shown as changes since your installation.");
-    return comparison.commits;
-  });
+  async function collect<T>(load: (page: number) => Promise<T[]>): Promise<T[]> {
+    const result: T[] = [];
+    for await (const entries of pages(load)) result.push(...entries);
+    return result;
+  }
+  const [commits, entries] = await Promise.all([
+    collect(async page => {
+      const comparison = await get(`compare/${current}...${target}?per_page=${pageSize}&page=${page}`, comparisonSchema);
+      if (comparison.status !== "ahead" && comparison.status !== "identical") throw new Error("This target is older or on a different branch. Release notes cannot be shown as changes since your installation.");
+      return comparison.commits;
+    }),
+    collect(page => get(`releases?per_page=${pageSize}&page=${page}`, Type.Array(releaseSchema))),
+  ]);
   const crossed = new Set(commits.map(commit => commit.sha));
   const releases: PublishedRelease[] = [];
   let targetHasNotes = false;
-  const entries = await pages(page => get(`releases?per_page=100&page=${page}`, Type.Array(releaseSchema)));
+  const pending = new Map<string, { notes: string; publishedAt: string }>();
   for (const entry of entries) {
     if (entry.draft || entry.prerelease || !entry.tag_name) continue;
     if (!entry.published_at) throw new Error("Published release is missing its publication date");
-    // target_commitish may be a moving branch. Resolve the published tag, including annotated tags.
-    const { sha } = await get(`commits/${encodeURIComponent(`refs/tags/${entry.tag_name}`)}`, Type.Object({ sha: revisionSchema }));
     const notes = publishedReleaseNotes(entry.body ?? "");
-    if (sha === target && notes) targetHasNotes = true;
-    if (crossed.has(sha) && notes) releases.push({ tag: entry.tag_name, revision: sha, notes, publishedAt: entry.published_at, url: `https://github.com/${repository}/releases/tag/${encodeURIComponent(entry.tag_name)}` });
+    if (notes) pending.set(entry.tag_name, { notes, publishedAt: entry.published_at });
+  }
+  if (pending.size) {
+    // GitHub's tag listing gives the commit for lightweight and annotated tags in batches.
+    // Never use release.target_commitish: it may be a moving branch or have the same name as a tag.
+    for await (const tags of pages(page => get(`tags?per_page=${pageSize}&page=${page}`, tagsSchema))) {
+      for (const { name: tag, commit: { sha } } of tags) {
+        const published = pending.get(tag);
+        if (!published) continue;
+        pending.delete(tag);
+        if (sha === target) targetHasNotes = true;
+        if (crossed.has(sha)) releases.push({ tag, revision: sha, ...published, url: `https://github.com/${repository}/releases/tag/${encodeURIComponent(tag)}` });
+      }
+      if (!pending.size) break;
+    }
   }
   releases.sort((a, b) => b.publishedAt.localeCompare(a.publishedAt));
   return { releases, targetHasNotes, compareUrl: `https://github.com/${repository}/compare/${current}...${target}` };
