@@ -254,10 +254,10 @@ async function initializeTerminalViewer(options: ObservableTerminalViewerOptions
     size.rows = Math.max(1, options.rows ?? Math.floor((mount.clientHeight || 24 * cellHeight) / cellHeight));
   }
   if (signal.aborted) return;
-  const pendingOutput: (string | Uint8Array)[] = [];
+  const pendingOutput: { data: string | Uint8Array; generation: number | undefined }[] = [];
   let pendingBytes = 0;
   let replayNeeded = false;
-  let receiveOutput = (data: string | Uint8Array): void => {
+  let receiveOutput = (data: string | Uint8Array, generation: number | undefined): void => {
     if (replayNeeded) return;
     // A slow WASM/worker startup must not retain an unbounded early output stream.
     const bytes = Math.max(64, data instanceof Uint8Array ? data.byteLength : data.length * 2);
@@ -269,16 +269,48 @@ async function initializeTerminalViewer(options: ObservableTerminalViewerOptions
       return;
     }
     pendingBytes += bytes;
-    pendingOutput.push(data);
+    pendingOutput.push({ data, generation });
   };
   let applyEnded = (): void => {};
   let rendererReady = false;
+  let outputQueuedGeneration: number | undefined;
+  const outputWaiters = new Map<number, Set<(ready: boolean) => void>>();
+  const outputQueued = (generation: number | undefined): void => {
+    if (generation === undefined) return;
+    outputQueuedGeneration = generation;
+    for (const finish of outputWaiters.get(generation) ?? []) finish(true);
+    outputWaiters.delete(generation);
+  };
+  const waitForOutput = (generation: number): Promise<boolean> => {
+    if (outputQueuedGeneration === generation) return Promise.resolve(true);
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const finish = (ready: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const waiters = outputWaiters.get(generation);
+        waiters?.delete(finish);
+        if (waiters?.size === 0) outputWaiters.delete(generation);
+        resolve(ready);
+      };
+      const timer = setTimeout(() => finish(false), 5000);
+      const waiters = outputWaiters.get(generation) ?? new Set();
+      waiters.add(finish);
+      outputWaiters.set(generation, waiters);
+      if (outputQueuedGeneration === generation) finish(true);
+    });
+  };
   const connection = createTerminalConnection({
     url: websocketUrl, interactive: options.mode === "interactive", size,
-    output: data => receiveOutput(data), onOutput: options.onOutput,
+    output: receiveOutput, onOutput: options.onOutput,
     disconnectedMessage: options.disconnectedMessage, errorMessage: options.errorMessage,
     state: state => {
       if (state === "ended") applyEnded();
+      if (state !== "connected") {
+        for (const waiters of outputWaiters.values()) for (const finish of waiters) finish(false);
+        outputWaiters.clear();
+      }
       // Callers use "connected" to enable input; the renderer must be ready too.
       if (state !== "connected" || rendererReady) options.onConnectionStateChange?.(state);
     },
@@ -402,18 +434,20 @@ async function initializeTerminalViewer(options: ObservableTerminalViewerOptions
       term.element.addEventListener("focusout", () => { focused = false; updateCursorVisibility(); });
       updateCursorVisibility();
     }
-    const writeOutput = (data: string | Uint8Array): void => {
+    const writeOutput = (data: string | Uint8Array, generation: number | undefined): void => {
       if (disposed) return;
       const text = data instanceof Uint8Array ? latin1.decode(data) : data;
       if (cursorHidden) cursorWasVisible = lastPrivateMode(text, 25) ?? cursorWasVisible;
       colorSchemeUpdates = lastPrivateMode(text, 2031) ?? colorSchemeUpdates;
       if (!awaitingFirstOutput) {
         term.write(data);
+        outputQueued(generation);
         hideCursor();
         return;
       }
       awaitingFirstOutput = false;
       // Keep the pane background visible until the first output has been rendered.
+      outputQueued(generation);
       void term.writeAsync(data).then(() => {
         if (!disposed) { hideCursor(); term.element.classList.add("observable-terminal-painted"); }
       }).catch((error: Error) => {
@@ -526,7 +560,7 @@ async function initializeTerminalViewer(options: ObservableTerminalViewerOptions
       connection.reconnect();
     }
     receiveOutput = writeOutput;
-    for (const data of pendingOutput) writeOutput(data);
+    for (const { data, generation } of pendingOutput) writeOutput(data, generation);
     pendingOutput.length = 0;
     pendingBytes = 0;
     rendererReady = true;
@@ -582,6 +616,9 @@ async function initializeTerminalViewer(options: ObservableTerminalViewerOptions
       pressEnter: () => term.sendKey({ code: "Enter", text: "\r" }),
       async sendPrompt(text) {
         if (connection.state !== "connected") return "failed";
+        const promptGeneration = connection.generation;
+        if (promptGeneration === undefined || !await waitForOutput(promptGeneration)) return "failed";
+        if (connection.state !== "connected" || connection.generation !== promptGeneration) return "failed";
         const pasteGeneration = await new Promise<number | undefined | "timeout">((resolve) => {
           let settled = false;
           const finish = (result: number | undefined | "timeout") => {

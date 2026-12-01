@@ -9,7 +9,7 @@ export function createTerminalConnection(options: {
   url: URL;
   interactive: boolean;
   size: TerminalSize;
-  output(data: string | Uint8Array): void;
+  output(data: string | Uint8Array, generation: number): void;
   onOutput?: (text: string) => void;
   state(state: TerminalConnectionState): void;
   disconnectedMessage?: string;
@@ -73,7 +73,7 @@ export function createTerminalConnection(options: {
     socket.onmessage = (event: MessageEvent<string | ArrayBuffer>) => {
       const data = event.data instanceof ArrayBuffer ? new Uint8Array(event.data) : event.data;
       options.onOutput?.(data instanceof Uint8Array ? outputDecoder.decode(data, { stream: true }) : data);
-      options.output(data);
+      options.output(data, generation);
     };
     socket.onclose = (event) => {
       if (ws !== socket || disposed) return;
