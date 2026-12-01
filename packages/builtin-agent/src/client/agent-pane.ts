@@ -334,6 +334,7 @@ export function createAgentPaneController(Controller: StimulusControllerConstruc
     }
 
     async sendPrompt(event: CustomEvent<AgentComposerSendPromptDetail>): Promise<void> {
+      event.detail.handled = true;
       try {
         const body = new FormData();
         body.set("text", event.detail.text);

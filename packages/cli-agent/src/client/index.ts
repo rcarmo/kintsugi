@@ -1,6 +1,10 @@
 import { createNativeTerminalTextInputController, createTerminalKeyBarController, kintsugiObservableTerminalTheme, createObservableTerminalViewer, observableWebSocketUrl, TerminalFrame, type ObservableTerminalViewer } from "@kintsugi/observable-terminal/client";
 import { latestExchangeTop } from "@kintsugi/agent/client/transcript-navigation";
-import { anchorScrollBottom, CableTopics, changeLayout, type CableSubscription, composerSubmitKey, errorMessage, type AgentComposerSendPromptDetail, isWorkspacePaneVisible, setTextInputValue, workspaceFileOpenUrl, type WorkspaceClientModule } from "@kintsugi/shared";
+import { anchorScrollBottom, CableTopics, changeLayout, type CableSubscription, composerSubmitKey, errorMessage, type AgentComposerDeliveryResult, type AgentComposerSendPromptDetail, isWorkspacePaneVisible, setTextInputValue, workspaceFileOpenUrl, type WorkspaceClientModule } from "@kintsugi/shared";
+
+class BrowserPromptDeliveryError extends Error {
+  constructor(readonly result: "failed" | "uncertain", message: string) { super(message); }
+}
 
 export const kintsugiClientModule: WorkspaceClientModule = {
   id: "cli-agent",
@@ -41,6 +45,7 @@ export const kintsugiClientModule: WorkspaceClientModule = {
       protected get accessoryViewer(): ObservableTerminalViewer | undefined { return this.viewer; }
       private connected = false;
       private sending = false;
+      private readonly connectionWaiters = new Set<(state: string) => void>();
       private get draftKey(): string { return `kintsugi.cliComposerText:${JSON.stringify([this.workspaceIdValue, this.urlValue])}`; }
       private readonly inputChanged = (): void => { localStorage.setItem(this.draftKey, this.inputTarget.value); };
       private touch?: { id: number; startX: number; startY: number; x: number; y: number; time: number; velocity: number; scrolling: boolean };
@@ -95,6 +100,7 @@ export const kintsugiClientModule: WorkspaceClientModule = {
           nativeTextInput: true,
           onConnectionStateChange: (state) => {
             this.connected = state === "connected";
+            for (const waiter of this.connectionWaiters) waiter(state);
             // The server shows why the CLI ended, and stops offering the composer.
             if (state === "ended") this.visitStream(`${this.urlValue}/tab`);
           },
@@ -133,6 +139,8 @@ export const kintsugiClientModule: WorkspaceClientModule = {
         if (this.hasTerminalTarget) this.resetAccessoryKeys();
         this.viewer?.dispose();
         this.viewer = undefined;
+        for (const waiter of this.connectionWaiters) waiter("unavailable");
+        this.connectionWaiters.clear();
       }
       // Gespenst captures touch pointers as terminal mouse drags. Defer mouse input
       // until a completed tap so a swipe cannot click or select in the TUI.
@@ -317,21 +325,52 @@ export const kintsugiClientModule: WorkspaceClientModule = {
         finally { this.sending = false; }
       }
       async sendPrompt(event: CustomEvent<AgentComposerSendPromptDetail>): Promise<void> {
-        if (this.sending) { event.detail.onComplete?.(new Error("The composer is already sending a prompt")); return; }
+        event.detail.handled = true;
+        if (this.sending) { event.detail.onComplete?.(new Error("The composer is busy."), "failed"); return; }
         const status = this.element.querySelector<HTMLElement>('[data-agent-attachments-target="status"]')!;
         const data = new FormData();
         data.set("text", event.detail.text);
         data.set("attachmentDraft", String(new FormData(this.formTarget).get("attachmentDraft")));
         this.sending = true;
         status.hidden = true;
-        this.startSending(false);
         try {
+          await this.connectForPromptDelivery();
+          this.startSending(false);
           await this.deliver(data);
           this.sent();
           event.detail.onComplete?.();
         }
-        catch (error) { this.failed(); status.textContent = errorMessage(error); status.hidden = false; event.detail.onComplete?.(error instanceof Error ? error : new Error(String(error))); }
+        catch (error) {
+          this.failed();
+          status.textContent = "Review comments were not confirmed in this terminal. Check delivery in Changes before retrying.";
+          status.hidden = false;
+          const result: AgentComposerDeliveryResult = error instanceof BrowserPromptDeliveryError ? error.result : "uncertain";
+          event.detail.onComplete?.(error instanceof Error ? error : new Error("Terminal delivery failed."), result);
+        }
         finally { this.sending = false; }
+      }
+      private async connectForPromptDelivery(): Promise<void> {
+        if (this.connected && this.viewer) return;
+        this.start();
+        if (this.connected && this.viewer) return;
+        if (!this.viewer) throw new BrowserPromptDeliveryError("failed", "Terminal unavailable.");
+        await new Promise<void>((resolve, reject) => {
+          let settled = false;
+          const finish = (error?: BrowserPromptDeliveryError) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            this.connectionWaiters.delete(waiter);
+            if (error) reject(error); else resolve();
+          };
+          const waiter = (state: string) => {
+            if (state === "connected") finish();
+            else if (state === "ended" || state === "unavailable") finish(new BrowserPromptDeliveryError("failed", "Terminal disconnected."));
+          };
+          const timer = setTimeout(() => finish(new BrowserPromptDeliveryError("failed", "Terminal connection timed out.")), 10000);
+          this.connectionWaiters.add(waiter);
+        });
+        if (!this.connected || !this.viewer) throw new BrowserPromptDeliveryError("failed", "Terminal disconnected.");
       }
       /** The terminal replaces the transcript before anything else moves; the composer empties at once. */
       private startSending(fromComposer: boolean): void {
@@ -351,18 +390,19 @@ export const kintsugiClientModule: WorkspaceClientModule = {
       }
       // Returns false when the server handled the prompt itself without terminal input.
       private async deliver(data: FormData): Promise<boolean> {
-        if (!this.connected || !this.viewer) throw new Error("Terminal disconnected. Reconnect and try again.");
-        const response = await fetch(this.formTarget.action, { method: "POST", body: data });
-        if (!response.ok) throw new Error(await response.text());
+        if (!this.connected || !this.viewer) throw new BrowserPromptDeliveryError("failed", "Terminal disconnected before delivery.");
+        let response: Response;
+        try { response = await fetch(this.formTarget.action, { method: "POST", body: data }); }
+        catch { throw new BrowserPromptDeliveryError("failed", "The prompt could not reach the terminal bridge."); }
+        if (!response.ok) throw new BrowserPromptDeliveryError("failed", "The terminal bridge rejected the prompt.");
         if (response.status === 204) return false;
-        const text = await response.text();
-        if (!this.connected) throw new Error("Terminal disconnected. Prompt retained; check the terminal before retrying.");
-        this.viewer.paste(text);
-        // The TUI handles bracketed paste asynchronously; let it finish before
-        // submitting a real Enter key, rather than merging Enter into the paste.
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        if (!this.connected) throw new Error("Terminal disconnected after paste. Check the terminal before retrying.");
-        this.viewer.pressEnter();
+        let text: string;
+        try { text = await response.text(); }
+        catch { throw new BrowserPromptDeliveryError("failed", "The terminal prompt could not be prepared."); }
+        if (!this.connected || !this.viewer) throw new BrowserPromptDeliveryError("failed", "Terminal disconnected before delivery.");
+        const sent = await this.viewer.sendPrompt(text);
+        if (sent === "failed") throw new BrowserPromptDeliveryError("failed", "The terminal did not accept the prompt.");
+        if (sent === "uncertain") throw new BrowserPromptDeliveryError("uncertain", "The terminal connection changed during delivery.");
         return true;
       }
       retry(): void {

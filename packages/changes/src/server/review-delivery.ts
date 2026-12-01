@@ -34,6 +34,21 @@ export function createReviewDeliveryStore(options: { dataDir?: string } = {}) {
     state.write(workspaceId, next);
     return structuredClone(batch);
   }
+  const sending = new Set<string>();
+  function begin(workspaceId: string, id: string, comments: readonly ReviewComment[]) {
+    const batch = find(workspaceId, id);
+    if (batch.status !== "prepared") throw new ReviewDeliveryError("This send has already started. Check the Agent before trying again.");
+    if (!current(batch, comments)) throw new ReviewDeliveryError("The comments changed. Preview the latest comments before sending.");
+    const pending = batches(workspaceId).find(other => other.id !== id && other.agentId === batch.agentId && (other.status === "sending" || other.status === "uncertain"));
+    if (pending) throw new ReviewDeliveryError(`The earlier delivery${pending.repository ? ` for /work/${pending.repository}` : " for /work"} needs checking first.`);
+    return replace(workspaceId, { ...batch, status: "sending" });
+  }
+  function complete(workspaceId: string, id: string, status: "queued" | "uncertain" | "failed") {
+    const batch = find(workspaceId, id);
+    if (batch.status === "queued" || batch.status === "failed") return structuredClone(batch);
+    if (batch.status !== "sending" && batch.status !== "uncertain") throw new ReviewDeliveryError("This delivery has not started.");
+    return replace(workspaceId, { ...batch, status });
+  }
   return {
     get(workspaceId: string, id: string) { return structuredClone(find(workspaceId, id)); },
     recent(workspaceId: string, repository?: string) {
@@ -68,21 +83,32 @@ export function createReviewDeliveryStore(options: { dataDir?: string } = {}) {
       state.write(workspaceId, { batches: [...retained, batch] });
       return structuredClone(batch);
     },
-    begin(workspaceId: string, id: string, comments: readonly ReviewComment[]) {
-      const batch = find(workspaceId, id);
-      if (batch.status !== "prepared") throw new ReviewDeliveryError("This send has already started. Check the Agent before trying again.");
-      if (!current(batch, comments)) throw new ReviewDeliveryError("The comments changed. Preview the latest comments before sending.");
-      const pending = batches(workspaceId).find(other => other.id !== id && other.agentId === batch.agentId && (other.status === "sending" || other.status === "uncertain"));
-      if (pending) throw new ReviewDeliveryError(`The earlier delivery${pending.repository ? ` for /work/${pending.repository}` : " for /work"} needs checking first.`);
-      return replace(workspaceId, { ...batch, status: "sending" });
-    },
-    complete(workspaceId: string, id: string, status: "queued" | "uncertain") {
-      const batch = find(workspaceId, id);
-      if (batch.status === "queued") return structuredClone(batch);
-      if (batch.status !== "sending" && batch.status !== "uncertain") throw new ReviewDeliveryError("This delivery has not started.");
-      return replace(workspaceId, { ...batch, status });
+    begin,
+    complete,
+    isSending(id: string) { return sending.has(id); },
+    async send(
+      workspaceId: string,
+      id: string,
+      comments: readonly ReviewComment[],
+      sender: (prompt: { text: string; requestId: string }) => Promise<void>,
+      receipt: (requestId: string) => Promise<boolean | undefined>,
+    ) {
+      const batch = begin(workspaceId, id, comments);
+      sending.add(id);
+      try {
+        try { await sender({ text: batch.prompt, requestId: id }); }
+        catch { /* A durable receipt decides whether submission committed. */ }
+        let status: "queued" | "uncertain" | "failed" = "uncertain";
+        try {
+          const accepted = await receipt(id);
+          if (accepted === true) status = "queued";
+          else if (accepted === false) status = "failed";
+        } catch { /* Receipt failure is ambiguous; never make it retryable. */ }
+        return complete(workspaceId, id, status);
+      } finally { sending.delete(id); }
     },
     confirmNotDelivered(workspaceId: string, id: string) {
+      if (sending.has(id)) throw new ReviewDeliveryError("This send is still in progress. Check again in a moment.");
       const batch = find(workspaceId, id);
       if (batch.status !== "uncertain" && batch.status !== "sending") throw new ReviewDeliveryError("This delivery does not need checking.");
       return replace(workspaceId, { ...batch, status: "failed" });

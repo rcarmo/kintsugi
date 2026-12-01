@@ -25,6 +25,7 @@ export function createTerminalConnection(options: {
   let suspended = options.interactive && document.hidden;
   let hasConnected = false;
   let openedAt = 0;
+  let generation = 0;
   const retryDelays = [100, 250, 500, 1000, 2000, 5000, 5000, 5000];
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let retryAttempts = 0;
@@ -35,8 +36,12 @@ export function createTerminalConnection(options: {
     ws.close();
     ws = undefined;
   };
-  const send = (data: string): void => {
-    if (ws?.readyState === WebSocket.OPEN) ws.send(data);
+  const send = (data: string): number | undefined => {
+    const socket = ws;
+    if (socket?.readyState !== WebSocket.OPEN) return undefined;
+    try { socket.send(data); }
+    catch { return undefined; }
+    return generation;
   };
   const sendSize = (): void => {
     if (ws?.readyState !== WebSocket.OPEN || (size.cols === sentSize.cols && size.rows === sentSize.rows)) return;
@@ -56,6 +61,7 @@ export function createTerminalConnection(options: {
     }
     openedAt = 0;
     const socket = ws = new WebSocket(options.url);
+    generation++;
     socket.binaryType = "arraybuffer";
     socket.onopen = () => {
       openedAt = Date.now();
@@ -132,6 +138,7 @@ export function createTerminalConnection(options: {
   };
   return {
     get state(): TerminalConnectionState { return state; },
+    get generation(): number | undefined { return ws?.readyState === WebSocket.OPEN ? generation : undefined; },
     send,
     /** Stop an early attachment until its renderer can consume a fresh tmux snapshot. */
     pause(): void { paused = true; cancelRetry(); disconnect(); },
