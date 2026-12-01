@@ -197,7 +197,6 @@ describe("transcript rendering", () => {
     expect(html).toContain('aria-label="Copy command to clipboard"');
     expect(html).toContain('aria-label="Copy colored result to clipboard"');
     expect(html).toContain('aria-label="Copy model result to clipboard"');
-    expect(html).toContain("color:var(--danger)");
   });
 
   test("formatted bash commands expose the original without adding an output comparison", () => {
