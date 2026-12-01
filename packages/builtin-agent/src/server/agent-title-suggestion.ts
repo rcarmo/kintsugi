@@ -5,6 +5,7 @@ import { resolveNewWorkspaceAgentModel } from "@kintsugi/agent/server/model-stat
 import { cheapestAvailableProviderModel, claudeCodeHeaders, createPiModelRuntime, type ModelRef } from "@kintsugi/llm/server";
 import { listWorkspaceAgents, setWorkspaceAgentTitle, untitledAgentTitle, type WorkspaceAgentInfo } from "./agent-store.ts";
 import { agentTitleRequestOptions, normalizeSlug, promptFor, textFromResponse } from "@kintsugi/agent/server/slug-suggestion";
+import { assertBuiltinWorkspaceAgentGeneration, builtinWorkspaceAgentGeneration, serializeBuiltinWorkspaceAgentReset } from "./builtin-agent-reset-storage.ts";
 
 export function createAutomaticWorkspaceNamingGate() {
   const active = new Set<string>();
@@ -91,6 +92,7 @@ function suggestAgentTitle(agent: { workspaceId: string; agentId?: string }, use
   const suggest = async (): Promise<boolean> => {
     let titleModelRef = options.agentModel;
     try {
+      const generation = await builtinWorkspaceAgentGeneration(agent.workspaceId);
       // The persisted title also suppresses automatic naming after a server restart.
       if (agent.agentId) {
         const currentAgent = (await listWorkspaceAgents(agent.workspaceId)).find((candidate) => candidate.agentId === agent.agentId);
@@ -120,23 +122,27 @@ function suggestAgentTitle(agent: { workspaceId: string; agentId?: string }, use
         if (responseText.toLowerCase() === "error") return false;
         return fail(titleModelRef, "model returned an unusable Agent title", { responseText, stopReason: response.stopReason });
       }
-      if (!agent.agentId) {
-        await serializeTitleOperation(agent.workspaceId, async () => {
-          // Recheck after the LLM returns: a manual title always wins.
-          if (await getWorkspaceTitle(agent.workspaceId) !== null) return;
-          await setWorkspaceTitle(agent.workspaceId, title);
-          await options.events?.emit("workspace_title_changed", { workspaceId: agent.workspaceId, title });
-          const agents = await listWorkspaceAgents(agent.workspaceId);
-          const firstAgent = agents[0];
-          if (firstAgent?.title === untitledAgentTitle) {
-            await setWorkspaceAgentTitle(firstAgent, title);
-            await options.events?.emit("workspace_agent_title_changed", { workspaceId: agent.workspaceId, agentId: firstAgent.agentId, title });
-          }
-        });
-      } else {
-        const currentAgent = (await listWorkspaceAgents(agent.workspaceId)).find((candidate) => candidate.agentId === agent.agentId)!;
-        await setAgentTitle(currentAgent, title, { events: options.events, onlyIfUnnamed: true });
-      }
+      await serializeBuiltinWorkspaceAgentReset(agent.workspaceId, async () => {
+        await assertBuiltinWorkspaceAgentGeneration(agent.workspaceId, generation);
+        if (!agent.agentId) {
+          await serializeTitleOperation(agent.workspaceId, async () => {
+            // Recheck after the LLM returns: a manual title always wins.
+            if (await getWorkspaceTitle(agent.workspaceId) !== null) return;
+            await setWorkspaceTitle(agent.workspaceId, title);
+            await options.events?.emit("workspace_title_changed", { workspaceId: agent.workspaceId, title });
+            const agents = await listWorkspaceAgents(agent.workspaceId);
+            const firstAgent = agents[0];
+            if (firstAgent?.title === untitledAgentTitle) {
+              await setWorkspaceAgentTitle(firstAgent, title);
+              await options.events?.emit("workspace_agent_title_changed", { workspaceId: agent.workspaceId, agentId: firstAgent.agentId, title });
+            }
+          });
+        } else {
+          const currentAgent = (await listWorkspaceAgents(agent.workspaceId)).find((candidate) => candidate.agentId === agent.agentId);
+          if (!currentAgent) throw new Error(`Agent not found: ${agent.agentId}`);
+          await setAgentTitle(currentAgent, title, { events: options.events, onlyIfUnnamed: true });
+        }
+      });
       return true;
     } catch (error) {
       return fail(titleModelRef, errorMessage(error), { error });

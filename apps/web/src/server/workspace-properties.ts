@@ -111,7 +111,7 @@ async function deviceSection(base: string, catalogues: DeviceCatalogues, snapsho
   return `${title}<p>Changes take effect when you unpark. Your files and installed tools stay in place. Only grant USB access to workspaces you trust.</p>${status}${inventory}<form method="post" action="${base}/devices" class="form-stack">${choice("gpu", "GPU access", snapshot.hardware?.gpuProfile, gpu.status === "fulfilled" ? gpu.value : [])}${choice("usb", "USB access", snapshot.hardware?.usbProfile, usbChoices)}${submit("Save device grants")}</form></section>`;
 }
 
-async function renderProperties(id:string,title:string,backend:WorkspaceResourceBackend,catalogues:DeviceCatalogues,error="",notice="",proposal?:WorkspaceResourceChange):Promise<string>{
+async function renderProperties(id:string,title:string,backend:WorkspaceResourceBackend,catalogues:DeviceCatalogues,error="",notice="",proposal?:WorkspaceResourceChange,resetAgentsToken?:string):Promise<string>{
   let s:WorkspaceResourceSnapshot|undefined;let unavailable="";
   try{s=await backend.inspect(id);}catch(failure){unavailable=errorMessage(failure);}
   const config=await getNetworkConfiguration(),applied=getAppliedWorkspaceNetwork(id),mode=getWorkspaceNetworkMode(id),restart=await workspaceNetworkRestartRequired(id);
@@ -162,6 +162,13 @@ async function renderProperties(id:string,title:string,backend:WorkspaceResource
   ));
   const networkForm=`<form method="post" action="${base}/network" data-turbo="true" class="form-stack"><label class="settings-field"><span class="settings-field-label">Workspace LAN access</span><select class="popup-select" data-controller="popup-select" name="mode" aria-label="Workspace LAN access">${Object.entries(labels).map(([key,label])=>`<option value="${key}"${key===mode?" selected":""}>${e(label)}</option>`).join("")}</select></label><p>Saving changes desired policy only. Park/unpark applies it and closes terminal and VS Code views. Management, peer, tailnet and metadata exclusions remain enforced.</p>${submit("Save workspace network")}</form>`;
   const installationForm=`<form method="post" action="${base}/dns" data-turbo="true" class="form-stack"><p>These are installation-wide settings. Changes can affect every workspace using LAN access or custom DNS, after its next park/unpark.</p><label class="settings-field"><span class="settings-field-label">Installation LAN CIDRs</span><textarea class="textarea" name="cidrs" rows="3">${e(config.cidrs.join("\n"))}</textarea></label><label class="settings-field"><span class="settings-field-label">DNS forwarder IP addresses</span><textarea class="textarea" name="dns" rows="2">${e(config.dns.join("\n"))}</textarea></label><label class="settings-field"><span class="settings-field-label">DNS search domains</span><input class="text-field" name="search" value="${e(config.search.join(" "))}"></label><label><input type="checkbox" name="confirmGlobalNetworkChange" required> Apply these installation-wide network settings.</label>${submit("Save installation network")}</form>`;
+  const resetAgentsConfirmation = destructiveConfirmationHtml({
+    id: domId("properties_reset_agents", id),
+    trigger: { type: "button", variant: "danger", content: { kind: "caption", caption: "Reset Agents" } },
+    confirmCaption: "Yes, reset Agents",
+    cancelCaption: "Cancel",
+  });
+  const resetAgentsSection = resetAgentsToken ? `<section><h3>Reset Agents</h3><p>Stops running and queued Agent work. Permanently deletes local Agent and Subagent sessions, transcripts, conversation attachments, and learned facts. No archive is kept.</p><p>Workspace files, installed tools, settings, and plans stay. You can move plans to new Agents from Saved plans.</p><form method="post" action="/workspaces/${encodeURIComponent(id)}/reset-agents"><input type="hidden" name="confirm" value="reset-agents"><input type="hidden" name="resetToken" value="${e(resetAgentsToken)}">${resetAgentsConfirmation}</form></section>` : "";
   const deleteConfirmation = destructiveConfirmationHtml({
     id: domId("properties_delete_workspace", id),
     trigger: { type: "button", variant: "danger", content: { kind: "caption", caption: "Delete workspace" } },
@@ -182,12 +189,13 @@ async function renderProperties(id:string,title:string,backend:WorkspaceResource
       ${devices}
       <section><h3>Workspace network</h3>${networkStatus}${networkForm}${appliedNetwork}</section>
       <section><h3>Installation settings</h3>${more("LAN and DNS for all workspaces",installationForm)}</section>
+      ${resetAgentsSection}
       ${deleteSection}
     </div>`,
   });
 }
 
-export async function handleWorkspaceProperties(request:Request,url:URL,id:string,title:string,modalPage:(html:string)=>Promise<Response>,backend=defaultWorkspaceResourceBackend, catalogues=deviceCatalogues):Promise<Response>{
+export async function handleWorkspaceProperties(request:Request,url:URL,id:string,title:string,modalPage:(html:string)=>Promise<Response>,backend=defaultWorkspaceResourceBackend, catalogues=deviceCatalogues,resetAgentsToken?:string):Promise<Response>{
   if(!["GET","POST"].includes(request.method))return response("Method not allowed",{status:405,headers:{allow:"GET, POST"}});
   let error="",notice="",proposal:WorkspaceResourceChange|undefined;
   if(request.method==="POST")try{
@@ -212,6 +220,6 @@ export async function handleWorkspaceProperties(request:Request,url:URL,id:strin
     else if(url.pathname.endsWith("/dns")){const data=await request.formData();if(data.get("confirmGlobalNetworkChange")!=="on")throw Error("Confirm that the LAN and DNS settings apply installation-wide.");const list=(key:string)=>String(data.get(key)??"").split(/[\s,]+/).filter(Boolean);await setNetworkConfiguration(parseNetworkConfiguration({cidrs:list("cidrs"),dns:list("dns"),search:list("search")}));notice="Installation network settings saved. Park/unpark affected workspaces to apply them.";}
     else return response("Not found",{status:404});
   }catch(failure){error=errorMessage(failure);}
-  const html=await renderProperties(id,title,backend,catalogues,error,notice,proposal);
+  const html=await renderProperties(id,title,backend,catalogues,error,notice,proposal,resetAgentsToken);
   return wantsStream(request)?stream(update(workspaceModuleModalFrameId,html),{status:error?422:200}):modalPage(html);
 }

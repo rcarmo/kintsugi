@@ -8,7 +8,7 @@ import { requirePiModels } from "./auth.ts";
 import { piLaunchScript } from "./launch-command.ts";
 import { preparePiSession } from "./session.ts";
 import { piModelSettings } from "./model-settings.ts";
-import { loadPiTranscript, loadPiTranscriptImage, piResumePath, piHistoryFiles } from "./transcript.ts";
+import { loadPiTranscript, loadPiTranscriptImage, piResumePath, piHistoryFiles, piResetPaths } from "./transcript.ts";
 
 const cliModule = createCliAgentModule({
   id: "pi", label: "Pi", iconHtml: providerBrandIconHtml("pi", "Pi"),
@@ -21,6 +21,8 @@ const cliModule = createCliAgentModule({
   loadTranscript: loadPiTranscript,
   loadTranscriptImage: loadPiTranscriptImage,
   historyFiles: piHistoryFiles,
+  resetMarker: "pi-kintsugi/config.json",
+  resetPaths: piResetPaths,
 });
 
 export const kintsugiServerModule: WorkspaceModule = {

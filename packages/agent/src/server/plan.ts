@@ -7,10 +7,10 @@ import { getKintsugiRuntimeContext, invalidArguments, KintsugiCoreError } from "
 import { defineWorkspaceTool } from "./workspace-tool.ts";
 import { agentPlanAction, agentPlanInputSchema, changeAgentPlan, defaultAgentPlan, normalizeAgentPlan, parseAgentPlan, type AgentPlanInput } from "./plan-model.ts";
 export { agentPlanInputSchema, agentPlanAction, agentPlanSubmission, type AgentPlanInput } from "./plan-model.ts";
-const savedSchema = Type.Object({ agentId: Type.String(), markdown: Type.String(), revision: Type.Integer({ minimum: 1 }), updatedAt: Type.String() });
+const savedSchema = Type.Object({ agentId: Type.String(), markdown: Type.String(), revision: Type.Integer({ minimum: 1 }), updatedAt: Type.String(), retainedTitle: Type.Optional(Type.String()) });
 const storeSchema = Type.Object({ plans: Type.Array(savedSchema) });
 type SavedPlan = Static<typeof savedSchema>;
-export type AgentPlan = Omit<SavedPlan, "revision" | "updatedAt"> & { revision: number; updatedAt: string | null; explanation: string | null; plan: ReturnType<typeof parseAgentPlan>["plan"] };
+export type AgentPlan = Omit<SavedPlan, "revision" | "updatedAt" | "retainedTitle"> & { revision: number; updatedAt: string | null; explanation: string | null; plan: ReturnType<typeof parseAgentPlan>["plan"] };
 export interface PlanAgent { id: string; title: string; readOnly?: boolean }
 const resolvers = new Map<string, (workspaceId: string, agentId: string) => Promise<PlanAgent | undefined>>();
 export function registerPlanAgentResolver(kind: string, resolve: (workspaceId: string, agentId: string) => Promise<PlanAgent | undefined>): void { resolvers.set(kind, resolve); }
@@ -35,15 +35,43 @@ export function createAgentPlanStore(dataDir = getKintsugiRuntimeContext().kints
   }
   return {
     read,
+    retained(workspaceId: string) {
+      validateIdentity(workspaceId, "plan");
+      return storage.read(workspaceId).plans.flatMap(({ retainedTitle, ...plan }) => retainedTitle === undefined ? [] : [{ ...plan, title: retainedTitle }]);
+    },
+    retain(workspaceId: string, titles: ReadonlyMap<string, string>) {
+      validateIdentity(workspaceId, "plan");
+      const { plans } = storage.read(workspaceId);
+      if (!plans.some(plan => plan.markdown.trim() && plan.markdown !== defaultAgentPlan && plan.retainedTitle === undefined)) return;
+      storage.write(workspaceId, { plans: plans.map(plan => plan.markdown.trim() && plan.markdown !== defaultAgentPlan && plan.retainedTitle === undefined ? {
+        ...plan, retainedTitle: titles.get(plan.agentId) ?? `Plan from ${plan.agentId.slice(0, 12)}`,
+      } : plan) });
+    },
+    moveRetained(workspaceId: string, sourceId: string, agentId: string): AgentPlan {
+      validateIdentity(workspaceId, sourceId);
+      validateIdentity(workspaceId, agentId);
+      const { plans } = storage.read(workspaceId);
+      const source = plans.find(plan => plan.agentId === sourceId && plan.retainedTitle !== undefined);
+      if (!source || sourceId === agentId) throw invalidArguments("Saved plan not found");
+      const current = read(workspaceId, agentId);
+      if (current.markdown.trim() && current.markdown !== defaultAgentPlan) throw new AgentPlanConflict("This Agent already has a plan. Choose an Agent with an empty plan.");
+      storage.write(workspaceId, { plans: [...plans.filter(plan => plan.agentId !== sourceId && plan.agentId !== agentId), {
+        agentId, markdown: source.markdown, revision: current.revision + 1, updatedAt: new Date().toISOString(),
+      }] });
+      for (const listener of listeners) listener(workspaceId, agentId);
+      return read(workspaceId, agentId);
+    },
     change(workspaceId: string, agentId: string, input: AgentPlanInput): AgentPlan {
       if (!Value.Check(agentPlanInputSchema, input)) throw invalidArguments("Invalid plan action or fields");
       const current = read(workspaceId, agentId);
       if (agentPlanAction(input) === "read") return current;
       if (input.expectedRevision !== undefined && current.revision !== input.expectedRevision) throw new AgentPlanConflict("The plan changed elsewhere. Your draft is kept; refresh before replacing it.");
       const markdown = normalizeAgentPlan(changeAgentPlan(current.markdown, input));
-      const next = { agentId, markdown, revision: current.revision + 1, updatedAt: new Date().toISOString() };
-      const plans = storage.read(workspaceId).plans.filter(plan => plan.agentId !== agentId);
-      storage.write(workspaceId, { plans: [...plans, next] });
+      const { plans } = storage.read(workspaceId);
+      const retainedTitle = plans.find(plan => plan.agentId === agentId)?.retainedTitle;
+      const next: SavedPlan = { agentId, markdown, revision: current.revision + 1, updatedAt: new Date().toISOString() };
+      if (retainedTitle !== undefined) next.retainedTitle = retainedTitle;
+      storage.write(workspaceId, { plans: [...plans.filter(plan => plan.agentId !== agentId), next] });
       for (const listener of listeners) listener(workspaceId, agentId);
       return read(workspaceId, agentId);
     },

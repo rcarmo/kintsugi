@@ -9,10 +9,27 @@ import { acquireDurableHistorySnapshot } from "./durable-history-snapshot.ts";
 import { WorkspaceAgents, type DurableAgentRecord } from "./durable-workspace.ts";
 import { WorkspaceAdmission } from "./durable-lifecycle.ts";
 import { durableSqliteName, openReadOnlyDurableStorage } from "./durable-sqlite.ts";
+import { KintsugiCoreError } from "@kintsugi/core";
 import { durableImageEndpoint } from "./durable-images.ts";
+import { builtinWorkspaceAgentGeneration } from "./builtin-agent-reset-storage.ts";
+
+const activeReaders = new Map<string, Set<() => Promise<void>>>();
+const fencedDirectories = new Set<string>();
+
+/** Prevent a reset from racing a newly opened or already active read-only transcript. */
+export async function fenceDurableHistoryReaders(directory: string): Promise<() => void> {
+  fencedDirectories.add(directory);
+  const release = () => { fencedDirectories.delete(directory); };
+  try { await Promise.all([...(activeReaders.get(directory) ?? [])].map(dispose => dispose())); }
+  catch (error) { release(); throw error; }
+  return release;
+}
 
 /** Passive reader only: no prompt preparation, scheduler, telemetry registration, migration or writer lease. */
 export async function openDurableHistoryReader(directory: string, workspaceId: string) {
+  const generation = await builtinWorkspaceAgentGeneration(workspaceId);
+  const resetError = () => new KintsugiCoreError("agent_reset_pending", "Agent history is being reset. Reload this page before continuing.");
+  if (fencedDirectories.has(directory)) throw resetError();
   const path = join(directory, durableSqliteName);
   let snapshot:Awaited<ReturnType<typeof acquireDurableHistorySnapshot>>|undefined;
   if (!await Bun.file(path).exists()) {
@@ -30,6 +47,22 @@ export async function openDurableHistoryReader(directory: string, workspaceId: s
   try {
     if ((await harness.snapshot(WorkspaceAgents, context))?.workspaceId !== workspaceId) throw new Error("History workspace identity mismatch");
   } catch (error) {try {await harness.close(context);} finally {await release();}throw error;}
+  let closing: Promise<void> | undefined;
+  const dispose = () => closing ??= (async () => {
+    try { await harness.close(context); } finally {
+      try { await release(); } finally {
+        const active = activeReaders.get(directory);
+        active?.delete(dispose);
+        if (!active?.size) activeReaders.delete(directory);
+      }
+    }
+  })();
+  let active = activeReaders.get(directory);
+  if (!active) activeReaders.set(directory, active = new Set());
+  active.add(dispose);
+  try {
+    if (await builtinWorkspaceAgentGeneration(workspaceId) !== generation || fencedDirectories.has(directory)) throw resetError();
+  } catch (error) { await dispose(); throw error; }
   return {
     async catalog() {return (await harness.snapshot(WorkspaceAgents, context))!.agents;},
     async admission() {return harness.snapshot(WorkspaceAdmission, context);},
@@ -73,6 +106,6 @@ export async function openDurableHistoryReader(directory: string, workspaceId: s
         },
       };
     },
-    async dispose() {try {await harness.close(context);} finally {await release();}} ,
+    dispose,
   };
 }

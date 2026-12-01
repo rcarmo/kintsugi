@@ -23,6 +23,7 @@ import { agentKey } from "@kintsugi/agent/server/render-context";
 import { submitAgentPrompt } from "./message-routes.ts";
 import { handleAgentRequest } from "./routes.ts";
 import { backgroundChannelName, subscribeBackground } from "./background.ts";
+import { resetBuiltinWorkspaceAgents } from "./reset.ts";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { refreshWorkspaceCompletionCatalogs, closeWorkspaceAgent, getWorkspaceAgentController, getWorkspaceAgentPresentation, restoreWorkspaceAgentRuntime, knownWorkspaceAgentRequest } from "./runtime.ts";
@@ -220,7 +221,7 @@ export const builtinAgentWorkspaceModule: WorkspaceModule = {
   }],
   agentType: {
     id: "builtin", label: "Builtin", iconHtml: builtinAgentIconHtml,
-    tabs: workspaceAgentTabProvider,
+    tabs: { ...workspaceAgentTabProvider, reset: ({ workspaceId }) => resetBuiltinWorkspaceAgents(workspaceId) },
     create: createBuiltinAgent,
     launch: nativeAgentLaunch,
   },

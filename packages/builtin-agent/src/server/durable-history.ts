@@ -37,8 +37,13 @@ export async function retainedDurableHistories(workspaceId: string) {
     if (!entry.isDirectory()) continue;
     const path = durableJournalDirectory(share, entry.name);
     if (!durableJournalExists(path)) continue;
-    const reader = await openDurableHistoryReader(path,entry.name);
-    histories.push({workspaceId:entry.name,owner:reader,dispose:reader.dispose});
+    try {
+      const reader = await openDurableHistoryReader(path,entry.name);
+      histories.push({workspaceId:entry.name,owner:reader,dispose:reader.dispose});
+    } catch (error) {
+      // A single reset must not hide other retained histories in the same share.
+      if (!(error instanceof KintsugiCoreError) || error.code !== "agent_reset_pending") throw error;
+    }
   }
   return histories;
   } catch (error) {await Promise.all(histories.map(item => item.dispose()));throw error;}

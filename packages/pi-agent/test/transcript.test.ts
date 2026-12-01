@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { piResumePath, loadPiTranscript, loadPiTranscriptImage, piTranscriptRecords } from "../src/server/transcript.ts";
+import { piResetPaths, piResumePath, loadPiTranscript, loadPiTranscriptImage, piTranscriptRecords } from "../src/server/transcript.ts";
 
 function row(id: string, parentId: string | null, type: string, extra: { message?: { role: string; content: object[]; stopReason?: string; toolCallId?: string; isError?: boolean }; summary?: string }) {
   return JSON.stringify({ type, id, parentId, timestamp: "2026-01-01T00:00:00.000Z", ...extra });
@@ -25,6 +25,18 @@ test("projects the active Pi branch into the shared readonly transcript", () => 
     { kind: "assistant", parts: [{ type: "text", text: "Here it is" }] },
     { kind: "note", text: "Context compacted" },
   ]);
+});
+
+test("reset plans only Pi's exact workspace session directory", async () => {
+  const previous = process.env.KINTSUGI_DATA_DIR;
+  process.env.KINTSUGI_DATA_DIR = "/tmp/pi-reset-root";
+  try {
+    const paths = await piResetPaths("workspace", { id: "tab", directory: "/private/tab", turnSignalCommand: "/private/tab/signal" });
+    expect(paths).toEqual([{ base: "/tmp/pi-reset-root", path: "/tmp/pi-reset-root/workspaces/workspace/home-local/.local/share/pi/sessions/tab", kind: "directory" }]);
+  } finally {
+    if (previous === undefined) delete process.env.KINTSUGI_DATA_DIR;
+    else process.env.KINTSUGI_DATA_DIR = previous;
+  }
 });
 
 test("loads native session files and serves only supported embedded images", async () => {

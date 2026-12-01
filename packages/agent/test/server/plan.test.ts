@@ -9,6 +9,26 @@ import { handlePlanRequest, planChannel } from "../../src/server/plan-web.ts";
 let directory: string;
 beforeEach(async () => { directory = await mkdtemp(join(tmpdir(), "agent-plan-")); });
 afterEach(async () => { await rm(directory, { recursive: true, force: true }); });
+test("reset retains only saved plan text and moves it once to an empty replacement Agent", () => {
+  const store = createAgentPlanStore(directory);
+  store.change("workspace", "old", { action: "write", markdown: "# Objective\n\n- [-] Active\n- [x] Done" });
+  store.change("workspace", "child", { action: "write", markdown: "- [ ] Child plan" });
+  store.change("workspace", "empty", { action: "write", markdown: "" });
+  store.change("other", "old", { action: "write", markdown: "- [ ] Other workspace" });
+  store.retain("workspace", new Map([["old", "Original Agent"]]));
+  store.change("workspace", "old", { action: "write", markdown: "# Objective\n\n- [x] Active\n- [x] Done" });
+  const reopened = createAgentPlanStore(directory);
+  expect(reopened.retained("workspace").map(({ agentId, title }) => [agentId, title])).toEqual([["child", "Plan from child"], ["old", "Original Agent"]]);
+  expect(reopened.retained("other")).toEqual([]);
+  expect(() => reopened.moveRetained("workspace", "old", "child")).toThrow(AgentPlanConflict);
+  const moved = reopened.moveRetained("workspace", "old", "replacement");
+  expect(moved).toMatchObject({ agentId: "replacement", markdown: "# Objective\n\n- [x] Active\n- [x] Done" });
+  expect(reopened.retained("workspace").map(plan => plan.agentId)).toEqual(["child"]);
+  expect(reopened.read("workspace", "old").revision).toBe(0);
+  expect(reopened.read("other", "old").markdown).toContain("Other workspace");
+  expect(() => reopened.moveRetained("workspace", "old", "another")).toThrow("Saved plan not found");
+});
+
 test("plans are persisted per Agent and workspace; defaults are passive and empty plans remain empty", async () => {
   const store = createAgentPlanStore(directory);
   expect(store.read("workspace", "a")).toMatchObject({ markdown: defaultAgentPlan, revision: 0, updatedAt: null });

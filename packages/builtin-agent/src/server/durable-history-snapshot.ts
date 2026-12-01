@@ -68,5 +68,7 @@ export async function acquireDurableHistorySnapshot(directory: string) {
   try {return { path: await selected.path, release };} catch (error) {await release();throw error;}
 }
 
-/** Retire cached snapshots at shutdown; an active reader still keeps its file until release. */
-export function retireDurableHistorySnapshots() {for (const [directory, snapshot] of snapshots) retire(directory, snapshot);}
+/** Retire one source's cached snapshots, or all of them at shutdown. Active readers retain their copy until release. */
+export function retireDurableHistorySnapshots(directory?: string) {
+  for (const [source, snapshot] of snapshots) if (directory === undefined || source === directory) retire(source, snapshot);
+}

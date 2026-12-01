@@ -1,4 +1,4 @@
-import { nativeJsonlRows, nativeImageTypes, nativeImageResponse, nativeTimestamp } from "@kintsugi/cli-agent/server";
+import { nativeJsonlRows, nativeImageTypes, nativeImageResponse, nativeTimestamp, type CliAgentSession, type CliAgentResetPath } from "@kintsugi/cli-agent/server";
 import { join } from "node:path";
 import { getKintsugiRuntimeContext, readTextIfExists } from "@kintsugi/core";
 import type { TranscriptRecord } from "@kintsugi/agent/server/transcript";
@@ -117,6 +117,14 @@ export function claudeTurnSettled(jsonl: string): boolean {
 
 function nativeSessionPath(sessionId: string): string {
   return join(getKintsugiRuntimeContext().kintsugiDataDir, "home", ".claude", "projects", workspaceRoot.replaceAll("/", "-"), `${sessionId}.jsonl`);
+}
+export async function claudeResetPaths(_workspaceId: string, session: CliAgentSession): Promise<CliAgentResetPath[]> {
+  const dataDir = getKintsugiRuntimeContext().kintsugiDataDir;
+  const file = nativeSessionPath(session.id);
+  return [
+    { base: dataDir, path: file, kind: "file" },
+    { base: dataDir, path: file.slice(0, -".jsonl".length), kind: "directory" },
+  ];
 }
 export async function loadClaudeTranscript(_workspaceId: string, sessionId: string): Promise<TranscriptRecord[] | undefined> {
   const text = await readTextIfExists(nativeSessionPath(sessionId));

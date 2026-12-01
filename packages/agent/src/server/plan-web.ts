@@ -4,11 +4,13 @@ import { Value } from "typebox/value";
 import { KintsugiCoreError, invalidArguments, readJsonObject, requestAcceptsJson } from "@kintsugi/core";
 import { buttonHtml } from "@kintsugi/design-system/button";
 import { dialogHtml } from "@kintsugi/design-system/dialog";
+import { disclosureHtml } from "@kintsugi/design-system/disclosure";
 import { Icons } from "@kintsugi/design-system/icons";
 import { renderMarkdownChecklist } from "@kintsugi/markdown";
 import { domId, escapeHtml as h, type WorkspaceModule, type WorkspaceWorkViewPresentation } from "@kintsugi/shared";
 import { jsonResponse, stream, update } from "@kintsugi/shared/http";
 import { AgentPlanConflict, agentPlanStore, agentPlanInputSchema, requirePlanAgent, type AgentPlan, type PlanAgent } from "./plan.ts";
+import { defaultAgentPlan } from "./plan-model.ts";
 
 export const planContentId = (workspaceId: string) => domId("agent_plan_content", workspaceId);
 const signalId = (workspaceId: string, agentId: string) => domId("agent_plan_signal", workspaceId, agentId);
@@ -44,8 +46,34 @@ function shell(workspaceId: string): string {
     <div id="${statusId(workspaceId)}" class="agent-plan-status" role="status" data-agent-plan-target="status">Select an Agent to view its plan.</div>${confirm}</div></section>`;
 }
 const reference = Type.Object({ type: Type.Literal("plan") }, { additionalProperties: false });
-export const planWorkViews: NonNullable<WorkspaceModule["workViews"]> = [{ type: "plan", parseReference(value) { if (!Value.Check(reference, value)) throw invalidArguments("Invalid Plan view"); return value; }, identity: () => "plan", render: ({ workspaceId }) => shell(workspaceId) }];
-export const planCommands: NonNullable<WorkspaceModule["commands"]> = [{ id: "plan.open", execute: () => ({ createdWorkView: { type: "plan" } }) }];
+const savedReference = Type.Object({ type: Type.Literal("saved-agent-plans") }, { additionalProperties: false });
+const planTargetSchema = Type.String({ pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,199}$" });
+export const savedPlansPresentation: WorkspaceWorkViewPresentation = { ...planPresentation, reference: { type: "saved-agent-plans" }, sourceKey: "saved-agent-plans", label: "Saved plans", kind: "resource" };
+export const savedPlansLauncher = { id: "plan.saved", label: "Open saved plans", description: "Open the plans kept by an Agent reset.", scope: "workspace" as const, surfaces: { ui: { placement: "work-launcher" as const, iconHtml: Icons.Check, label: "Saved plans" } } };
+export const planWorkViews: NonNullable<WorkspaceModule["workViews"]> = [{ type: "plan", parseReference(value) { if (!Value.Check(reference, value)) throw invalidArguments("Invalid Plan view"); return value; }, identity: () => "plan", render: ({ workspaceId }) => shell(workspaceId) }, {
+  type: "saved-agent-plans",
+  parseReference(value) { if (!Value.Check(savedReference, value)) throw invalidArguments("Invalid saved plans view"); return value; },
+  identity: () => "saved-agent-plans",
+  async render({ workspaceId }, listAgents) {
+    const store = agentPlanStore();
+    const saved = store.retained(workspaceId);
+    const agents = await listAgents();
+    const available = agents.filter(({ id }) => {
+      const markdown = store.read(workspaceId, id).markdown;
+      return !markdown.trim() || markdown === defaultAgentPlan;
+    });
+    const rows = saved.map(plan => {
+      const action = available.length ? `<form data-turbo="false" method="post" action="/workspaces/${encodeURIComponent(workspaceId)}/saved-agent-plans/${encodeURIComponent(plan.agentId)}"><label class="settings-field"><span class="settings-field-label">Move to Agent</span><select name="agentId" class="popup-select" required>${available.map(agent => `<option value="${h(agent.id)}">${h(agent.title)}</option>`).join("")}</select></label>${buttonHtml({ type: "submit", variant: "secondary", content: { kind: "caption", caption: "Move plan" } })}</form>` : '<p>Start an Agent with an empty plan to continue this plan.</p>';
+      const { html } = renderMarkdownChecklist(workspaceId, plan.markdown);
+      return disclosureHtml({ summary: { kind: "compact", width: "fill", label: { kind: "text", text: plan.title } }, bodyHtml: `<div class="markdown">${html}</div>${action}` });
+    });
+    return `<section class="work-view-pane" data-work-view-source="saved-agent-plans"><div class="agent-plan-pane"><div class="agent-plan-checklist"><h2>Saved plans</h2>${rows.length ? rows.join("") : "<p>No plans have been saved by an Agent reset.</p>"}</div></div></section>`;
+  },
+}];
+export const planCommands: NonNullable<WorkspaceModule["commands"]> = [
+  { id: "plan.open", execute: () => ({ createdWorkView: { type: "plan" } }) },
+  { id: "plan.saved", execute: () => ({ createdWorkView: { type: "saved-agent-plans" } }) },
+];
 export const planLauncher = { id: "plan.open", label: "Open Plan", description: "Open the editable plan for the selected Agent.", scope: "workspace" as const, surfaces: { ui: { placement: "work-launcher" as const, iconHtml: Icons.Check, label: "Plan" } } };
 export const planChannel: NonNullable<WorkspaceModule["cableChannels"]>[number] = {
   name: "agent-plan",
@@ -61,6 +89,23 @@ export const planChannel: NonNullable<WorkspaceModule["cableChannels"]>[number] 
   },
 };
 export const handlePlanRequest: NonNullable<WorkspaceModule["routes"]>[number]["handle"] = async (request, url) => {
+  const saved = url.pathname.match(/^\/workspaces\/([^/]+)\/saved-agent-plans\/([^/]+)$/);
+  if (saved && request.method === "POST") {
+    const workspaceId = decodeURIComponent(saved[1]!), sourceId = decodeURIComponent(saved[2]!);
+    const id = (await request.formData()).get("agentId");
+    if (!Value.Check(planTargetSchema, id)) throw invalidArguments("Choose an Agent for this plan");
+    const target = await requirePlanAgent(workspaceId, id);
+    if (target.readOnly) return new Response("This Agent is read-only", { status: 403 });
+    try {
+      await requirePlanAgent(workspaceId, sourceId);
+      return new Response("The original Agent is still available. Close it before moving the plan.", { status: 409 });
+    } catch (error) {
+      if (!(error instanceof KintsugiCoreError) || error.code !== "agent_not_found") throw error;
+    }
+    try { agentPlanStore().moveRetained(workspaceId, sourceId, target.id); }
+    catch (error) { if (error instanceof AgentPlanConflict) return new Response(error.message, { status: 409 }); throw error; }
+    return new Response(null, { status: 303, headers: { Location: `/workspaces/${encodeURIComponent(workspaceId)}?${new URLSearchParams({ agent: target.id, workView: "saved-agent-plans:saved-agent-plans" })}` } });
+  }
   const match = url.pathname.match(/^\/workspaces\/([^/]+)\/agent-plans\/([^/]+)$/);
   if (!match) return;
   const workspaceId = decodeURIComponent(match[1]!), agentId = decodeURIComponent(match[2]!);

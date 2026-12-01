@@ -5,6 +5,8 @@ import { handlePrivateNetworkSettings } from "./settings/private-network.ts";
 import { handleWorkspaceNetwork } from "./settings/network.ts";
 import { templateSettingsHostId, templateSettingsFrameId } from "./template-settings.ts";
 import { maybeNameWorkspaceFromPrompt } from "@kintsugi/builtin-agent/server";
+import { agentPlanStore } from "@kintsugi/agent/server/plan";
+import { createWorkspaceAgentResetGate, finishWorkspaceAgentReset } from "./workspace-agent-reset.ts";
 import {
   KintsugiCoreError,
   createKeyedOperationQueue,
@@ -150,6 +152,8 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     workViewContributions: workViewAdapters,
   });
   const serializePresentationMutation = createKeyedOperationQueue();
+  const agentReset = createWorkspaceAgentResetGate();
+  const resetSupported = agentTypes.length > 0 && agentTypes.every(type => type.tabs.reset !== undefined);
 
   const workPresentationIntents = new Map<string, { key: string; revision: string }>();
   type SurfaceState = { kind: "workspace"; presentation: FixedWorkspacePresentation }
@@ -919,7 +923,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
 
   async function forceDeleteAllWorkspacesFromSettings(): Promise<{ deleted: number; errors: string[] }> {
     const { workspaces } = await listWorkspaces();
-    if (changingDevices.size || deletingAllWorkspaces) throw new KintsugiCoreError("workspace_device_change_refused", "Wait for workspace changes to finish before deleting workspaces");
+    if (changingDevices.size || deletingAllWorkspaces || agentReset.isResettingAny()) throw new KintsugiCoreError("workspace_device_change_refused", "Wait for workspace changes to finish before deleting workspaces");
     deletingAllWorkspaces = true;
     try { return await deletion.destroyAll(workspaces.map((workspace) => workspace.id)); }
     finally { deletingAllWorkspaces = false; }
@@ -1241,6 +1245,67 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     return turboStreamResponse("");
   }
 
+  function workspaceResetAvailable(entry: WorkspaceEntry): boolean {
+    return resetSupported && !entry.parked && entry.phase.kind === "runningPhase" && !entry.phase.deletion
+      && !parking.has(entry.id) && !changingDevices.has(entry.id) && !deletingAllWorkspaces;
+  }
+
+  function workspaceResetToken(entry: WorkspaceEntry): string | undefined {
+    return workspaceResetAvailable(entry) && !agentReset.isResetting(entry.id) ? agentReset.issue(entry.id) : undefined;
+  }
+
+  async function resetWorkspaceAgentsEndpoint(workspaceId: string, request: Request): Promise<Response> {
+    const failure = (message: string, status = 409) => wantsStream(request)
+      ? turboStreamResponse(update(workspaceModuleModalFrameId, dialogHtml({ element: { id: "workspace_agent_reset_error", attributesHtml: "data-dialog-auto-show" }, iconHtml: Icons.Settings, titleCaption: "Agent reset not completed", bodyHtml: `<p role="alert">${escapeHtml(message)}</p>` })), { status })
+      : textResponse(message, { status });
+    const entry = requireWorkspace(workspaceId);
+    if (!workspaceResetAvailable(entry)) return failure("Agent reset is not available in this workspace right now.");
+    const form = await request.formData();
+    const token = form.get("resetToken");
+    if (form.get("confirm") !== "reset-agents" || !Value.Check(jsonStringSchema, token)) return failure("Confirm this reset in Workspace Properties.", 400);
+    const reset = agentReset.beginReset(workspaceId, token);
+    if (reset.status !== "started") return failure(reset.status === "expired"
+      ? "This confirmation has expired. Reopen Workspace Properties to confirm again."
+      : "The workspace is being changed. Wait, then reopen Workspace Properties to try again.");
+    try {
+      return await serializePresentationMutation(workspaceId, async () => {
+        if (!workspaceResetAvailable(requireWorkspace(workspaceId))) return failure("The workspace is being changed. Try again when it is ready.");
+        const tabs = await agentTabs.list({ workspaceId }).catch(error => {
+          // After a partial reset the plans were already saved. Retrying must not reopen a fenced Agent.
+          if (error instanceof KintsugiCoreError && error.code === "agent_reset_pending") return [];
+          throw error;
+        });
+        const plans = agentPlanStore();
+        const titles = new Map(tabs.map(tab => [tab.id, tab.title]));
+        plans.retain(workspaceId, titles);
+        try {
+          await finishWorkspaceAgentReset(async () => {
+            // Provider-backed runtimes must purge their own state, including closed Agents.
+            // Close the Builtin journal last, after other Agent runtimes have stopped.
+            for (const type of [...agentTypes.filter(type => type.id !== "builtin"), ...agentTypes.filter(type => type.id === "builtin")]) {
+              await type.tabs.reset!({ workspaceId });
+            }
+          }, () => plans.retain(workspaceId, titles));
+        } catch (error) {
+          logError(`Agent reset in ${workspaceId} did not finish: ${errorMessage(error)}`);
+          return failure(`Some Agent data may already have been deleted. Workspace files and plans were kept. ${errorMessage(error)}`);
+        }
+        for (const tab of tabs) {
+          registry.setAgentBusy(workspaceId, `agent:${tab.id}`, false);
+          registry.clearSurfaceAttention(workspaceId, `agent:${tab.id}`);
+        }
+        let savedView: string | undefined;
+        if (plans.retained(workspaceId).length && workViewAdapterByType.has("saved-agent-plans")) {
+          try { savedView = (await openAvailableWorkView(workspaceId, { type: "saved-agent-plans" })).key; }
+          catch (error) { logError(`Could not open saved plans: ${errorMessage(error)}`); }
+        }
+        if (requestAcceptsJson(request) && !wantsStream(request)) return jsonResponse({ reset: true });
+        if (wantsStream(request)) return turboStreamResponse(update(workspaceModuleModalFrameId, "") + (savedView ? presentWorkViewTurboStream(workspaceId, savedView) : ""));
+        return new Response(null, { status: 303, headers: { Location: `/workspaces/${encodeURIComponent(workspaceId)}${savedView ? `?${new URLSearchParams({ workView: savedView })}` : ""}` } });
+      });
+    } finally { reset.finish(); }
+  }
+
   async function renderModelPickerUpdates(request: Request): Promise<string> {
     const launchUpdates = (await Promise.all(agentTypes.map(agentType => agentType.launch.refreshConfiguration?.(launchComposerSettingsFrameId)))).join("");
     return requestAcceptsJson(request) && !wantsStream(request) ? "" : launchUpdates;
@@ -1327,6 +1392,11 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     const onboardingResponse = await handleOnboardingRequest(request, url);
     if (onboardingResponse) return onboardingResponse;
 
+    const resetWorkspace = matchRoute(url, /^\/workspaces\/([^/]+)\/reset-agents$/);
+    if (resetWorkspace) return request.method === "POST"
+      ? await resetWorkspaceAgentsEndpoint(resetWorkspace[0]!, request)
+      : textResponse("Method not allowed", { status: 405, headers: { allow: "POST" } });
+
     for (const moduleRoute of workspaceModuleRoutes()) {
       const moduleResponse = await moduleRoute.handle(request, url, {
         events: deps.events,
@@ -1348,13 +1418,13 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       changingDevices.add(entry.id);
       try {
         return await serializePresentationMutation(entry.id, () => url.pathname.endsWith("/properties/devices")
-          ? handleWorkspaceProperties(request, url, entry.id, workspaceTitle(entry), html => surfacePage({kind: "module-modal", dialogHtml: html}), deps.workspaceResourceBackend, { gpu: gpuProfiles, usb: usbProfiles })
+          ? handleWorkspaceProperties(request, url, entry.id, workspaceTitle(entry), html => surfacePage({kind: "module-modal", dialogHtml: html}), deps.workspaceResourceBackend, { gpu: gpuProfiles, usb: usbProfiles }, workspaceResetToken(entry))
           : handleWorkspaceDeviceChange(request, entry.id, deps.workspaceResourceBackend));
       } finally { changingDevices.delete(entry.id); }
     }
     if ((params = matchRoute(url, /^\/workspaces\/([^/]+)\/properties(?:\/(?:resources|disk|network|dns))?$/))) {
       const entry = requireWorkspace(params[0]!);
-      return handleWorkspaceProperties(request, url, entry.id, workspaceTitle(entry), html => surfacePage({kind: "module-modal", dialogHtml: html}), deps.workspaceResourceBackend, { gpu: gpuProfiles, usb: usbProfiles });
+      return handleWorkspaceProperties(request, url, entry.id, workspaceTitle(entry), html => surfacePage({kind: "module-modal", dialogHtml: html}), deps.workspaceResourceBackend, { gpu: gpuProfiles, usb: usbProfiles }, workspaceResetToken(entry));
     }
 
     if ((params = matchRoute(url, /^\/workspaces\/([^/]+)\/network$/))) {
@@ -1436,11 +1506,17 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     presentWorkViewFromAgent,
     globalSidebarContributions,
     async fetch(request) {
+      let finishMutation: (() => void) | null | undefined;
       try {
-        const result = await route(request);
-        if (request.method !== "GET" && request.method !== "HEAD") {
-          invalidateWorkspace(new URL(request.url).pathname.match(/^\/workspaces\/([^/]+)/)?.[1]);
+        const url = new URL(request.url);
+        const mutating = !["GET", "HEAD", "OPTIONS"].includes(request.method);
+        const workspaceId = matchRoute(url, /^\/workspaces\/([^/]+)(?:\/|$)/)?.[0];
+        if (mutating && workspaceId && !/^\/workspaces\/[^/]+\/reset-agents$/.test(url.pathname)) {
+          finishMutation = agentReset.beginMutation(workspaceId);
+          if (!finishMutation) return textResponse("Agent reset is in progress. Try again when it finishes.", { status: 409 });
         }
+        const result = await route(request);
+        if (mutating) invalidateWorkspace(workspaceId);
         return result;
       } catch (thrown) {
         const error = thrown instanceof Error ? thrown : new Error(String(thrown));
@@ -1450,7 +1526,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
           return new Response(setup.body, { status: 422, headers: setup.headers });
         }
         return requestAcceptsJson(request) ? problemJsonResponse(error) : errorPage(error);
-      }
+      } finally { finishMutation?.(); }
     },
   };
 }

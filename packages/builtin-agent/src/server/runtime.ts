@@ -1,10 +1,13 @@
 import { retireDurableHistorySnapshots } from "./durable-history-snapshot.ts";
+import { fenceDurableHistoryReaders } from "./durable-history-reader.ts";
+import { closeAgentDatabase } from "./agent-database.ts";
+import { beginBuiltinWorkspaceAgentReset, deleteBuiltinWorkspaceAgentFiles, finishBuiltinWorkspaceAgentReset, purgeBuiltinWorkspaceContainerState, recoverPendingBuiltinWorkspaceAgentReset } from "./builtin-agent-reset-storage.ts";
 import { KintsugiCoreError } from "@kintsugi/core";
 import { resolveNewWorkspaceAgentModel } from "@kintsugi/agent/server/model-state";
 import { AgentPresentation } from "./agent-presentation.ts";
 import { openDurableAgentRuntime, type DurableAgentRuntime, type DurableAgentController } from "./durable-runtime.ts";
 import { workspaceDurableJournalDirectory, durableJournalExists } from "./durable-storage.ts";
-import { listWorkspaceAgents } from "./agent-store.ts";
+import { listWorkspaceAgents, withRetiredWorkspaceAgents } from "./agent-store.ts";
 import type { WorkspaceAgentOptions } from "./runtime-types.ts";
 import type { WorkspaceAgentInfo } from "./agent-store.ts";
 
@@ -19,6 +22,8 @@ const removedWorkspaceIds = new Set<string>();
 const closedAgentKeys = new Set<string>();
 const nativeClosedAgentKeys = new Set<string>();
 const suspendedWorkspaceIds = new Set<string>();
+const resettingWorkspaceIds = new Set<string>();
+const ownerRecoveries = new Map<string, Promise<void>>();
 let stopping = false;
 const lifecycle = new Map<string, Promise<void>>();
 
@@ -56,6 +61,46 @@ export function restoreWorkspaceAgentRuntime(workspaceId: string, agentId: strin
 export function removeWorkspaceAgentRuntimes(workspaceId: string): Promise<void> {
   removedWorkspaceIds.add(workspaceId);
   return lifecycleCommand(workspaceId, () => removeRuntimes(workspaceId));
+}
+
+/** Permanently remove one workspace's Builtin Agent and Subagent context. */
+export function resetWorkspaceAgentRuntimes(workspaceId: string, purgeMissingOwner = purgeBuiltinWorkspaceContainerState): Promise<void> {
+  resettingWorkspaceIds.add(workspaceId);
+  // Earlier lifecycle work may itself need the roster lock (for example Close).
+  return lifecycleCommand(workspaceId, () => withRetiredWorkspaceAgents(workspaceId, (agentIds, retireRecords) =>
+    resetRuntimes(workspaceId, agentIds, retireRecords, purgeMissingOwner),
+  )).finally(() => { resettingWorkspaceIds.delete(workspaceId); });
+}
+async function resetRuntimes(workspaceId: string, rootAgentIds: readonly string[], retireRecords: () => Promise<void>, purgeMissingOwner: typeof purgeBuiltinWorkspaceContainerState): Promise<void> {
+  await ownerRecoveries.get(workspaceId);
+  const directory = await workspaceDurableJournalDirectory(workspaceId);
+  const releaseHistoryReaders = await fenceDurableHistoryReaders(directory);
+  try {
+    const activeOwner = [...owners.values()].find(owner => owner.workspaceId === workspaceId);
+    let owner: DurableAgentRuntime | undefined;
+    if (activeOwner) owner = await activeOwner.runtime;
+    else {
+      if (await recoverPendingBuiltinWorkspaceAgentReset(workspaceId, purgeMissingOwner)) return;
+      if (durableJournalExists(directory)) owner = await retainedDurableWorkspaceOwner(directory, workspaceId);
+    }
+    const catalog = owner ? await owner.catalog() : [];
+    const agentIds = [...new Set([...rootAgentIds, ...catalog.map(record => record.agentId)])];
+    await beginBuiltinWorkspaceAgentReset(workspaceId, agentIds);
+    await owner?.discard();
+    const matching = [...presentations.entries()].filter(([key]) => key.startsWith(`${workspaceId}\u0000`));
+    for (const [key] of matching) presentations.delete(key);
+    const settled = await Promise.allSettled(matching.map(([, runtime]) => runtime));
+    await Promise.all(settled.flatMap((result) => result.status === "fulfilled" ? [result.value.dispose()] : []));
+    await suspendDurableWorkspaceOwner(workspaceId);
+    retireDurableHistorySnapshots(directory);
+    await closeAgentDatabase(workspaceId);
+    // Wait for the writer to close before deleting its attachments and receipts.
+    if (owner) await owner.purgeWorkspaceData();
+    else await purgeMissingOwner(workspaceId);
+    await deleteBuiltinWorkspaceAgentFiles(workspaceId, agentIds);
+    await retireRecords();
+    await finishBuiltinWorkspaceAgentReset(workspaceId);
+  } finally { releaseHistoryReaders(); }
 }
 async function removeRuntimes(workspaceId: string): Promise<void> {
   await drainControllerAcquisitions(workspaceId);
@@ -154,6 +199,7 @@ export async function stopWorkspaceAgentRuntimes(): Promise<void> {
 }
 
 function assertWorkspaceAgentAvailable(agent: WorkspaceAgentInfo): void {
+  if (resettingWorkspaceIds.has(agent.workspaceId)) throw new KintsugiCoreError("agent_reset_pending", "Agent context is being reset. Reload this page before continuing.");
   if (stopping || suspendedWorkspaceIds.has(agent.workspaceId)) throw new Error("Workspace agent execution is suspended");
   if (removedWorkspaceIds.has(agent.workspaceId)) throw new KintsugiCoreError("workspace_not_found", `workspace not found: ${agent.workspaceId}`);
   if (closedAgentKeys.has(runtimeKey(agent.workspaceId, agent.agentId))) throw new KintsugiCoreError("agent_not_found", `Agent not found: ${agent.agentId}`);
@@ -187,8 +233,32 @@ export function configureDurableOwnerEvents(events: NonNullable<WorkspaceAgentOp
 
 const owners = new Map<string, { workspaceId: string; runtime: Promise<DurableAgentRuntime> }>();
 const suspensions = new Map<string, Promise<void>>();
+export function recoverBuiltinWorkspaceAgentState(workspaceId: string): Promise<void> {
+  let recovery = ownerRecoveries.get(workspaceId);
+  if (!recovery) {
+    recovery = recoverPendingBuiltinWorkspaceAgentReset(workspaceId, undefined, () => {
+      if ([...owners.values()].some(owner => owner.workspaceId === workspaceId)) {
+        throw new KintsugiCoreError("agent_reset_pending", "Agent reset did not finish. Retry it from Workspace Properties.");
+      }
+    }).then(() => {}).finally(() => {
+      if (ownerRecoveries.get(workspaceId) === recovery) ownerRecoveries.delete(workspaceId);
+    });
+    ownerRecoveries.set(workspaceId, recovery);
+  }
+  return recovery;
+}
 export async function durableWorkspaceOwner(workspaceId: string, options: WorkspaceAgentOptions = {}): Promise<DurableAgentRuntime> {
-  return retainedDurableWorkspaceOwner(await workspaceDurableJournalDirectory(workspaceId), workspaceId, options);
+  const assertNotResetting = () => {
+    if (resettingWorkspaceIds.has(workspaceId)) throw new KintsugiCoreError("agent_reset_pending", "Agent context is being reset. Reload this page before continuing.");
+  };
+  assertNotResetting();
+  const directory = await workspaceDurableJournalDirectory(workspaceId);
+  assertNotResetting();
+  await recoverBuiltinWorkspaceAgentState(workspaceId);
+  // retainedDurableWorkspaceOwner publishes synchronously before its first await.
+  // Recheck after every recovery/path await so a reset always owns that publication.
+  assertNotResetting();
+  return retainedDurableWorkspaceOwner(directory, workspaceId, options);
 }
 /** The directory is resolved by the scoped history service, never accepted from HTTP. */
 export function retainedDurableWorkspaceOwner(directory: string, workspaceId: string, options: WorkspaceAgentOptions = {}, load?: Parameters<typeof openDurableAgentRuntime>[3]): Promise<DurableAgentRuntime> {

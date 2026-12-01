@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { getKintsugiRuntimeContext } from "@kintsugi/core";
 import { recordsFromSessionEntries } from "./session-records.ts";
 import { type TranscriptRecord } from "@kintsugi/agent/server/transcript";
-import { latestNativeSessionFile, loadNativeTranscriptFiles, loadNativeTranscriptImage, nativeImageTypes, nativeJsonlRows, nativeSessionFiles } from "@kintsugi/cli-agent/server";
+import { latestNativeSessionFile, loadNativeTranscriptFiles, loadNativeTranscriptImage, nativeImageTypes, nativeJsonlRows, nativeSessionFiles, type CliAgentResetPath, type CliAgentSession } from "@kintsugi/cli-agent/server";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 
@@ -29,6 +29,9 @@ export function piTranscriptRecords(jsonl: string): TranscriptRecord[] {
 
 function sessionDirectory(workspaceId: string, sessionId: string): string {
   return join(getKintsugiRuntimeContext().kintsugiDataDir, "workspaces", workspaceId, "home-local", ".local", "share", "pi", "sessions", sessionId);
+}
+export async function piResetPaths(workspaceId: string, session: CliAgentSession): Promise<CliAgentResetPath[]> {
+  return [{ base: getKintsugiRuntimeContext().kintsugiDataDir, path: sessionDirectory(workspaceId, session.id), kind: "directory" }];
 }
 export async function piHistoryFiles(workspaceId: string, sessionId: string): Promise<string[]> {
   return nativeSessionFiles(sessionDirectory(workspaceId, sessionId));

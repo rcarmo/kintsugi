@@ -22,6 +22,26 @@ export function createNativeAgentModule<Runtime extends NativeAgentRuntime>(opti
   let events: KintsugiEventBus;
   const agents = options.createAgents(() => events);
   const { requireSetup, settings } = options;
+  const tabs = {
+    async list({ workspaceId }: { workspaceId: string }) { return agents.list(workspaceId).map(record => ({ id: record.id, title: record.title })); },
+    async settings({ workspaceId, agentIds }: { workspaceId: string; agentIds: readonly string[] }) {
+      const records = agents.list(workspaceId);
+      const projected = new Map<string, WorkspaceAgentSettings>();
+      for (const agentId of agentIds) {
+        const record = records.find(item => item.id === agentId);
+        if (!record) continue;
+        const model = record.model ? parseModelRef(record.model) : undefined;
+        const agentSettings: WorkspaceAgentSettings = {};
+        if (model) agentSettings.model = `${model.provider}/${model.id}`;
+        if (record.thinkingLevel) agentSettings.thinkingLevel = record.thinkingLevel;
+        projected.set(agentId, agentSettings);
+      }
+      return projected;
+    },
+    async render({ workspaceId, agentId }: { workspaceId: string; agentId: string }) { return options.rendering.paneHtml(await agents.ready(workspaceId, agentId)); },
+    close: ({ workspaceId, agentId }: { workspaceId: string; agentId: string }) => agents.close(workspaceId, agentId),
+    reset: ({ workspaceId }: { workspaceId: string }) => agents.reset(workspaceId, options.agentTypeId),
+  };
   return {
     id: options.id,
     initialize(context) {
@@ -44,25 +64,7 @@ export function createNativeAgentModule<Runtime extends NativeAgentRuntime>(opti
     agentType: {
       id: options.agentTypeId, label: options.label, iconHtml: options.iconHtml,
       async create({ workspaceId }) { await requireSetup(); return agents.create(workspaceId); },
-      tabs: {
-        async list({ workspaceId }) { return agents.list(workspaceId).map(record => ({ id: record.id, title: record.title })); },
-        async settings({ workspaceId, agentIds }) {
-          const records = agents.list(workspaceId);
-          const projected = new Map<string, WorkspaceAgentSettings>();
-          for (const agentId of agentIds) {
-            const record = records.find(item => item.id === agentId);
-            if (!record) continue;
-            const model = record.model ? parseModelRef(record.model) : undefined;
-            const settings: WorkspaceAgentSettings = {};
-            if (model) settings.model = `${model.provider}/${model.id}`;
-            if (record.thinkingLevel) settings.thinkingLevel = record.thinkingLevel;
-            projected.set(agentId, settings);
-          }
-          return projected;
-        },
-        async render({ workspaceId, agentId }) { return options.rendering.paneHtml(await agents.ready(workspaceId, agentId)); },
-        close: ({ workspaceId, agentId }) => agents.close(workspaceId, agentId),
-      },
+      tabs,
       launch: {
         renderFooter: settings.renderFooter,
         async prepare(parameters) { await requireSetup(); return { agent: await settings.prepare(parameters) }; },

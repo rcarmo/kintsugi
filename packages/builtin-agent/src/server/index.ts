@@ -22,3 +22,5 @@ export { durableViewState, projectDurableTranscript } from "./durable-transcript
 export { WorkspaceAdmission, WorkspaceStops, DurableTaskAdmissions, assertDurableToolAdmission, commitDurableStop, markGatedDurableWork, settleStoppedDurableWork } from "./durable-lifecycle.ts";
 export { durableWorkspaceOwner } from "./runtime.ts";
 export { hasAvailableBuiltinAgentModel } from "./model-state.ts";
+export { resetBuiltinWorkspaceAgents } from "./reset.ts";
+export { assertBuiltinWorkspaceAgentGeneration, builtinWorkspaceAgentGeneration } from "./builtin-agent-reset-storage.ts";

@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
-import { basename, isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join, normalize } from "node:path";
 import { getKintsugiRuntimeContext } from "@kintsugi/core";
-import { loadNativeTranscriptFiles, loadNativeTranscriptImage, nativeImageTypes, nativeJsonlRows, nativeSessionFiles, nativeTimestamp } from "@kintsugi/cli-agent/server";
+import { loadNativeTranscriptFiles, loadNativeTranscriptImage, nativeImageTypes, nativeJsonlRows, nativeSessionFiles, nativeTimestamp, readCliResetFile, type CliAgentResetPath, type CliAgentSession } from "@kintsugi/cli-agent/server";
 import type { TranscriptRecord } from "@kintsugi/agent/server/transcript";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
@@ -101,6 +101,26 @@ export function codexTranscriptRecords(jsonl: string, fallbackPrefix = "codex"):
 
 function sessionDirectory(workspaceId: string, sessionId: string): string {
   return join(getKintsugiRuntimeContext().kintsugiDataDir, "workspaces", workspaceId, "home-local", ".local", "share", "kintsugi-agents", sessionId, "codex", "sessions");
+}
+const codexResetMetadataSchema = Type.Object({ id: Type.String(), transcript: Type.String(), private: Type.Optional(Type.Boolean()) });
+const codexNativeId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export async function codexResetPaths(workspaceId: string, session: CliAgentSession): Promise<CliAgentResetPath[]> {
+  const dataDir = getKintsugiRuntimeContext().kintsugiDataDir;
+  const metadataPath = join(session.directory, "codex", "native-session.json");
+  const metadataText = await readCliResetFile({ base: dataDir, path: metadataPath, kind: "file" });
+  if (metadataText === undefined) return [];
+  let metadata: unknown;
+  try { metadata = JSON.parse(metadataText); } catch { throw new Error(`Cannot safely reset malformed Codex session metadata: ${metadataPath}`); }
+  if (!Value.Check(codexResetMetadataSchema, metadata) || !codexNativeId.test(metadata.id)) throw new Error(`Cannot safely reset malformed Codex session metadata: ${metadataPath}`);
+  if (!metadata.transcript || isAbsolute(metadata.transcript) || metadata.transcript.includes("\\") || metadata.transcript.split("/").includes("..") || normalize(metadata.transcript) !== metadata.transcript) {
+    throw new Error(`Cannot safely reset invalid Codex transcript path: ${metadata.transcript}`);
+  }
+  const rollout = basename(metadata.transcript);
+  if (!rollout.startsWith("rollout-") || !rollout.endsWith(`-${metadata.id}.jsonl`)) {
+    throw new Error(`Cannot safely reset Codex transcript that does not belong to native session ${metadata.id}`);
+  }
+  const root = metadata.private ? sessionDirectory(workspaceId, session.id) : join(dataDir, "home", ".codex", "sessions");
+  return [{ base: dataDir, path: join(root, metadata.transcript), kind: "file" }];
 }
 export async function codexHistoryFiles(workspaceId: string, sessionId: string): Promise<string[]> {
   const directory = sessionDirectory(workspaceId, sessionId);

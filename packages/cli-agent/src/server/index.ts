@@ -129,6 +129,7 @@ export function createCliAgentModule(adapter: CliAgentAdapter): WorkspaceModule 
         },
         async render({ workspaceId, agentId }) { return { html: await renderTab(workspaceId, agentId) }; },
         close: ({ workspaceId, agentId }) => agents.close(workspaceId, agentId),
+        reset: ({ workspaceId }) => agents.reset(workspaceId),
       },
       launch: {
         renderFooter: adapter.settings.renderFooter,
@@ -146,6 +147,7 @@ export function createCliAgentModule(adapter: CliAgentAdapter): WorkspaceModule 
 
 export { createCliModelSettings, type CliModelSettings } from "./model-settings.ts";
 export { checkedWorkspaceShell, writeCliSessionFiles } from "./agents.ts";
+export { readCliResetFile, type CliAgentResetPath } from "./reset-paths.ts";
 export { managedCliLaunchScript, cliLaunchScript, cliPromptText, emptyAgentInput, writeFileScript } from "./launch-script.ts";
 export { turnSignalArgv, turnSignalShell, type TurnBoundary } from "./turn-signal.ts";
 export { syntaxSlot, transcriptSlot } from "./transcript-palette.ts";

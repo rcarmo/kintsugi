@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { createKeyedOperationQueue, getKintsugiRuntimeContext, isJsonObject, readTextIfExists, writeJsonAtomic } from "@kintsugi/core";
 import { Type } from "typebox";
@@ -27,6 +28,8 @@ function agentMetadataPath(workspaceId: string): string {
   return join(getKintsugiRuntimeContext().kintsugiDataDir, "workspaces", workspaceId, "metadata", "agents.json");
 }
 async function agentRecords(workspaceId: string): Promise<AgentRecord[]> {
+  const { recoverBuiltinWorkspaceAgentState } = await import("./runtime.ts");
+  await recoverBuiltinWorkspaceAgentState(workspaceId);
   const content = await readTextIfExists(agentMetadataPath(workspaceId));
   if (content !== undefined) {
     const value: unknown = JSON.parse(content);
@@ -99,6 +102,26 @@ async function listWorkspaceAgentsUnlocked(workspaceId: string): Promise<Workspa
 
 export async function listWorkspaceAgents(workspaceId: string): Promise<WorkspaceAgentInfo[]> {
   return await serializeAgentOperation(workspaceId, async () => await listWorkspaceAgentsUnlocked(workspaceId));
+}
+
+/** Serialize retirement of the root roster with the destructive runtime reset. Plans live in a separate store. */
+export async function withRetiredWorkspaceAgents(
+  workspaceId: string,
+  reset: (agentIds: readonly string[], retireRecords: () => Promise<void>) => Promise<void>,
+): Promise<void> {
+  await serializeAgentOperation(workspaceId, async () => {
+    const current = await readTextIfExists(agentMetadataPath(workspaceId));
+    const previousPath = join(getKintsugiRuntimeContext().kintsugiDataDir, "workspaces", workspaceId, "metadata", "agent-conversations.json");
+    const previous = await readTextIfExists(previousPath);
+    const agentIds = [...new Set([
+      ...(current === undefined ? [] : Value.Parse(agentsSchema, JSON.parse(current)).agents.map(agent => agent.agentId)),
+      ...(previous === undefined ? [] : Value.Parse(previousAgentsSchema, JSON.parse(previous)).conversations.map(agent => agent.conversationId)),
+    ])];
+    await reset(agentIds, async () => {
+      await rm(agentMetadataPath(workspaceId), { force: true });
+      await rm(previousPath, { force: true });
+    });
+  });
 }
 
 export async function createNextWorkspaceAgent(workspaceId: string): Promise<WorkspaceAgentInfo> {

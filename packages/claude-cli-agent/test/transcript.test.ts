@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { claudeToolCall, claudeTranscriptRecords, claudeTurnSettled, loadClaudeTranscriptImage } from "../src/server/transcript.ts";
+import { claudeResetPaths, claudeToolCall, claudeTranscriptRecords, claudeTurnSettled, loadClaudeTranscriptImage } from "../src/server/transcript.ts";
 
 type Image = { type: "image"; source: { type: "base64"; media_type: string; data: string } };
 type Content = string | Array<{ type: string; thinking?: string; text?: string; id?: string; name?: string; input?: { command: string } | { file_path: string; old_string: string; new_string: string; replace_all?: boolean }; tool_use_id?: string; content?: string | Array<Image>; is_error?: boolean; source?: Image["source"] }>;
@@ -59,6 +59,12 @@ test("serves a nested tool-result image through the transcript image route's sou
     else process.env.KINTSUGI_DATA_DIR = previous;
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("plans only Claude's exact shared transcript and sidecar for reset", async () => {
+  const paths = await claudeResetPaths("workspace", { id: "11111111-2222-4333-8444-555555555555", directory: "/private/tab", turnSignalCommand: "/private/tab/signal" });
+  expect(paths[0]?.path.endsWith("home/.claude/projects/-work/11111111-2222-4333-8444-555555555555.jsonl")).toBe(true);
+  expect(paths[1]?.path.endsWith("home/.claude/projects/-work/11111111-2222-4333-8444-555555555555")).toBe(true);
 });
 
 test("adapts Claude Edit replacements for the existing diff visualization without claiming replace-all is one edit", () => {

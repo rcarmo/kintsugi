@@ -102,6 +102,8 @@ export interface WorkspaceAgentTabProvider {
   settings?(context: { workspaceId: string; agentIds: readonly string[] }): Promise<ReadonlyMap<string, WorkspaceAgentSettings>>;
   render(context: { workspaceId: string; agentId: string }): Promise<WorkspaceAgentPane>;
   close(context: { workspaceId: string; agentId: string }): Promise<void>;
+  /** Permanently remove this type's local Agent state, including closed Agents. Do not remove workspace files or plans. */
+  reset?(context: { workspaceId: string }): Promise<void>;
 }
 
 export interface WorkspaceWorkViewPresentation {

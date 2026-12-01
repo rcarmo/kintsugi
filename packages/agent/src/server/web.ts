@@ -1,6 +1,6 @@
 import { createAgentTermSocketSession } from "./bash-tool.ts";
 import { createCodeSearchTool, createCodeRewriteTool } from "./structural-code.ts";
-import { planWorkViews, planCommands, planPresentation, planLauncher, planChannel, planOpenApiPaths, handlePlanRequest } from "./plan-web.ts";
+import { planWorkViews, planCommands, planPresentation, planLauncher, savedPlansPresentation, savedPlansLauncher, planChannel, planOpenApiPaths, handlePlanRequest } from "./plan-web.ts";
 import { agentPlanStore, createAgentPlanTool } from "./plan.ts";
 import { dockerHostKintsugiDataPath, getKintsugiRuntimeContext, type KintsugiEventBus } from "@kintsugi/core";
 import { markdownMathStaticFiles } from "@kintsugi/markdown/assets";
@@ -45,7 +45,7 @@ export const agentWorkspaceModule: WorkspaceModule = {
   workViews: planWorkViews,
   commands: planCommands,
   cableChannels: [planChannel],
-  attachToWorkspace: () => ({ workViews: [planPresentation], commands: [planLauncher] }),
+  attachToWorkspace: () => ({ workViews: [planPresentation, savedPlansPresentation], commands: [planLauncher, savedPlansLauncher] }),
   renderWorkspacePaneActions: renderUsagePaneAction,
   openApiPaths: { ...usageOpenApiPaths, ...planOpenApiPaths },
   routes: [{ handle: handleUsageRequest }, { handle: handlePlanRequest }, { handle: handleWorkspaceResourceRequest }],

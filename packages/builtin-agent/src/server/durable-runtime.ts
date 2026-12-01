@@ -28,6 +28,7 @@ import { openDurableWorkspace, WorkspaceAgents, type DurableAgentRecord } from "
 import { expandWorkspaceSkillCommand } from "@kintsugi/agent/server/skills";
 import type { WorkspaceAgentToolOptions } from "@kintsugi/agent/server/tools";
 import { onValues } from "./durable-watch.ts";
+import { purgeBuiltinWorkspaceContainerState } from "./builtin-agent-reset-storage.ts";
 
 const context = BACKGROUND_CONTEXT;
 const DurableHistoryLabels = defineDoc<{ labels: Record<string, string[]> }>({
@@ -38,6 +39,7 @@ type SettingsChange = Pick<AgentChange, "model"> & { thinkingLevel?: string };
 
 const dependencies = {
   harness: createDurableHarnessOptions,
+  purge: purgeBuiltinWorkspaceContainerState,
   prepare: prepareDurableAgent,
   expand: expandWorkspaceSkillCommand,
   ready: prepareWorkspaceRuntime,
@@ -47,6 +49,7 @@ const dependencies = {
     if (!model?.available) throw new KintsugiCoreError("invalid_arguments", model?.unavailableReason ?? "Choose a connected model in Models");
   },
 };
+type DurableRuntimeDependencies = Omit<typeof dependencies, "purge"> & { purge?: typeof dependencies.purge };
 
 /**
  * Native execution owner, not an AgentSession adapter. One instance per workspace.
@@ -58,7 +61,7 @@ export async function openDurableAgentRuntime(
   directory: string,
   workspaceId: string,
   options: WorkspaceAgentToolOptions = {},
-  load: typeof dependencies = dependencies,
+  load: DurableRuntimeDependencies = dependencies,
 ) {
   const harnessOptions: DurableHarnessOptions = await load.harness(workspaceId, options, async (id, entry, context) => {
     await workspace.harness.commit(async tx => { await tx.appendEntry(durableTimingEntry, id, entry); }, context);
@@ -645,23 +648,27 @@ export async function openDurableAgentRuntime(
       }
       return pending;
     },
-    /** Permanent admission fence; journal remains available for history and recovery. */
-    delete() {
+    /** Remove workspace-container receipts and delivered attachments after execution has been fenced. */
+    async purgeWorkspaceData() { await load.purge?.(workspaceId); },
+    /** Persist the permanent admission fence and abort all owned work without requiring workspace readiness. */
+    async discard() {
       assertOpen();
       deleted = true;
-      return deleting ??= (async () => {
-        // New attachment/admission is fenced before waiting for in-flight preparation.
-        // Failed attachment still rejects to its caller, but cannot prevent deletion.
-        await Promise.allSettled([...agents.values()]);
-        await Promise.all([...commandDrains].map((drain) => drain()));
-        await persistGates();
-        await settleTasks();
-        // The journal is retained; bounded copies of tool and MCP results are not.
-        await forgetAgentCopies(workspaceAgentDatabase(workspaceId));
-      })().catch((error) => {
+      return deleting ??= persistGates().catch((error) => {
         deleting = undefined;
         throw error;
       });
+    },
+    /** Permanent admission fence; journal remains available for history and recovery. */
+    async delete() {
+      deleted = true;
+      // New attachment/admission is fenced before waiting for in-flight preparation.
+      await Promise.allSettled([...agents.values()]);
+      await Promise.all([...commandDrains].map((drain) => drain()));
+      await this.discard();
+      await settleTasks();
+      // The journal is retained; bounded copies of tool and MCP results are not.
+      await forgetAgentCopies(workspaceAgentDatabase(workspaceId));
     },
     /** Host restart resumes durable tasks, never submits a synthetic user prompt. */
     async resume() {

@@ -2,7 +2,12 @@ import { agentKey } from "@kintsugi/agent/server/render-context";
 import { publishWorkspaceAgentBusy, prepareCliAgentConnection, revokeAgentMcp, type AgentTurnFinishReason } from "@kintsugi/agent/server";
 import { suggestAgentSlug } from "@kintsugi/agent/server/slug-suggestion";
 import { parseModelRef } from "@kintsugi/llm/server";
-import { exportCliHistory } from "./history.ts";
+import { cliHistoryAgentIds, cliHistoryResetPaths, exportCliHistory } from "./history.ts";
+import { getKintsugiRuntimeContext } from "@kintsugi/core";
+import { agentAttachmentDraftId } from "@kintsugi/prompt/server";
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
+import { removeCliResetPaths, resetPathExists, validateCliResetPaths, type CliAgentResetPath } from "./reset-paths.ts";
 import { emptyAgentInput } from "./launch-script.ts";
 import { KintsugiCoreError, createKeyedOperationQueue, shellQuote } from "@kintsugi/core";
 import type { TerminalProcessState } from "@kintsugi/observable-terminal/server";
@@ -29,6 +34,24 @@ type CliAgentRecord = Static<typeof agentSchema>;
 /** An Agent's terminal: its process, or still being started. */
 export type CliAgentTerminal = { state: "starting" } | TerminalProcessState;
 const turnSettleTimeoutMs = 10_000;
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const workspaceSegment = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+
+function assertResetWorkspace(workspaceId: string): void {
+  if (!workspaceSegment.test(workspaceId)) throw new Error(`Cannot safely reset invalid workspace id: ${workspaceId}`);
+}
+
+function assertResetAgent(agentId: string): void {
+  if (!uuid.test(agentId)) throw new Error(`Cannot safely reset ${agentId}: exact provider ownership cannot be established`);
+}
+
+function cliAgentPrivateRoot(workspaceId: string): string {
+  return join(getKintsugiRuntimeContext().kintsugiDataDir, "workspaces", workspaceId, "home-local", ".local", "share", "kintsugi-agents");
+}
+
+function cliSession(workspaceId: string, id: string): CliAgentSession {
+  return { id, directory: cliAgentPrivateRoot(workspaceId) + "/" + id, turnSignalCommand: cliAgentPrivateRoot(workspaceId) + "/" + id + "/turn-signal.sh" };
+}
 
 export async function checkedWorkspaceShell(workspaceId: string, command: string, stdin?: string): Promise<void> {
   const result = await execWorkspaceShell(workspaceId, command, { stdin });
@@ -60,6 +83,7 @@ export function createCliAgents(adapter: CliAgentAdapter, onTitleChanged: (works
   // Runtime readiness is separate from the durable claim. After a host restart,
   // inspect tmux; never replay a claimed initial prompt.
   const starting = new Map<string, Promise<void>>();
+  const resetting = new Set<string>();
 
   function list(workspaceId: string): CliAgentRecord[] { return store().read(workspaceId).agents; }
   function get(workspaceId: string, id: string): CliAgentRecord {
@@ -215,8 +239,10 @@ exec curl --noproxy '*' --fail --silent --show-error --max-time 10 -X POST -H ${
     });
   }
   async function ready(workspaceId: string, id: string): Promise<CliAgentRecord> {
+    if (resetting.has(workspaceId)) throw new Error("Workspace Agent context is being reset");
     get(workspaceId, id);
     await starting.get(id);
+    if (resetting.has(workspaceId)) throw new Error("Workspace Agent context is being reset");
     return get(workspaceId, id);
   }
   async function terminalState(workspaceId: string, agent: CliAgentRecord): Promise<CliAgentTerminal> {
@@ -261,10 +287,87 @@ exec curl --noproxy '*' --fail --silent --show-error --max-time 10 -X POST -H ${
       store().write(workspaceId, { agents: list(workspaceId).filter((agent) => agent.id !== id) });
     });
   }
+
+  async function ownedClosedAgentIds(workspaceId: string): Promise<string[]> {
+    const root = cliAgentPrivateRoot(workspaceId);
+    const dataDir = getKintsugiRuntimeContext().kintsugiDataDir;
+    if (!await resetPathExists({ base: dataDir, path: root, kind: "directory" })) return [];
+    if (!adapter.resetMarker) return [];
+    const entries = await readdir(root, { withFileTypes: true });
+    const ids: string[] = [];
+    for (const entry of entries) {
+      if (!uuid.test(entry.name)) continue;
+      if (entry.isSymbolicLink()) throw new Error(`Cannot safely reset symlinked CLI Agent directory: ${join(root, entry.name)}`);
+      if (!entry.isDirectory()) throw new Error(`Cannot safely reset unexpected CLI Agent entry: ${join(root, entry.name)}`);
+      const marker = { base: dataDir, path: join(root, entry.name, adapter.resetMarker), kind: "file" as const };
+      if (await resetPathExists(marker)) ids.push(entry.name);
+    }
+    return ids;
+  }
+
+  function workspaceAttachmentCommand(id: string, remove: boolean): string {
+    const basename = `${adapter.id}-${id}`;
+    return `set -eu
+base=/tmp/kintsugi-attachments
+if [ -L "$base" ]; then echo "Unsafe symlink in Agent attachment path: $base" >&2; exit 1; fi
+if [ ! -e "$base" ]; then exit 0; fi
+[ -d "$base" ] || { echo "Unexpected Agent attachment path: $base" >&2; exit 1; }
+exec 9<"$base"
+cd -P /proc/self/fd/9
+[ "$(pwd -P)" = "$base" ] || { echo "Agent attachment root changed during reset" >&2; exit 1; }
+[ ! -L ${shellQuote(basename)} ] || { echo "Unsafe Agent attachment symlink: ${basename}" >&2; exit 1; }
+${remove ? `rm -rf -- ${shellQuote(basename)}` : `[ ! -e ${shellQuote(basename)} ] || [ -d ${shellQuote(basename)} ] || { echo "Unexpected Agent attachment path: ${basename}" >&2; exit 1; }`}`;
+  }
+
+  async function validateWorkspaceAttachmentPaths(workspaceId: string, ids: readonly string[]): Promise<void> {
+    for (const id of ids) await checkedWorkspaceShell(workspaceId, workspaceAttachmentCommand(id, false));
+  }
+
+  async function removeWorkspaceAttachmentPaths(workspaceId: string, ids: readonly string[]): Promise<void> {
+    for (const id of ids) await checkedWorkspaceShell(workspaceId, workspaceAttachmentCommand(id, true));
+  }
+
+  async function reset(workspaceId: string): Promise<void> {
+    assertResetWorkspace(workspaceId);
+    return serialize(workspaceId, async () => {
+      resetting.add(workspaceId);
+      try {
+        const records = list(workspaceId);
+        for (const record of records) assertResetAgent(record.id);
+        const ids = new Set(records.map(record => record.id));
+        for (const id of await ownedClosedAgentIds(workspaceId)) ids.add(id);
+        for (const id of await cliHistoryAgentIds(workspaceId, adapter.id)) ids.add(id);
+        const dataDir = getKintsugiRuntimeContext().kintsugiDataDir;
+        const paths: CliAgentResetPath[] = [];
+        for (const id of ids) {
+          const session = cliSession(workspaceId, id);
+          paths.push({ base: dataDir, path: join(dataDir, "agent-attachment-drafts", agentAttachmentDraftId(workspaceId, `${adapter.id}:${id}`)), kind: "directory" });
+          paths.push(...await cliHistoryResetPaths(workspaceId, adapter.id, id));
+          paths.push(...(await adapter.resetPaths?.(workspaceId, session) ?? []));
+          paths.push({ base: dataDir, path: session.directory, kind: "directory" });
+        }
+        // Complete every host and workspace path preflight before stopping work or deleting anything.
+        await validateCliResetPaths(paths);
+        await validateWorkspaceAttachmentPaths(workspaceId, [...ids]);
+        for (const record of records) if (record.tmuxSession) await retireTmuxSession(workspaceId, record);
+        for (const id of ids) await workspaceTerminalProcesses(workspaceId).release(id);
+        for (const id of ids) {
+          await revokeAgentMcp(workspaceId, id);
+          publishWorkspaceAgentBusy({ workspaceId, agentKey: agentKey(id), busy: false });
+        }
+        await removeWorkspaceAttachmentPaths(workspaceId, [...ids]);
+        await removeCliResetPaths(paths);
+        store().delete(workspaceId);
+      } finally {
+        resetting.delete(workspaceId);
+      }
+    });
+  }
+
   async function exportWorkspaceHistory(workspaceId: string): Promise<void> {
     for (const agent of list(workspaceId)) await exportHistory(workspaceId, agent.id);
   }
-  return { list, get, ready, settleTurn, create, prepareWorkspace, restoreWorkspace, terminalState, recordNamingPrompt, suggestTitle, setTitle, close, exportHistory, exportWorkspaceHistory };
+  return { list, get, ready, settleTurn, create, prepareWorkspace, restoreWorkspace, terminalState, recordNamingPrompt, suggestTitle, setTitle, close, reset, exportHistory, exportWorkspaceHistory };
 }
 
 export type CliAgents = ReturnType<typeof createCliAgents>;

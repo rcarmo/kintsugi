@@ -2,6 +2,7 @@ import type { JsonObject } from "@kintsugi/core";
 import type { CliAgentConnection } from "@kintsugi/agent/server";
 import type { TranscriptRecord } from "@kintsugi/agent/server/transcript";
 import type { AgentLaunchFooterContext, AgentWorkspaceParameters, WorkspaceAgentInput } from "@kintsugi/shared";
+import type { CliAgentResetPath } from "./reset-paths.ts";
 
 /** Identity of the session being launched, so adapters can address their session-local files. */
 export interface CliAgentSession {
@@ -39,5 +40,9 @@ export interface CliAgentAdapter {
   turnSettled?(workspaceId: string, sessionId: string): Promise<boolean>;
   /** Native conversation files to publish to the session share; never config or credentials. */
   historyFiles?(workspaceId: string, sessionId: string): Promise<string[]>;
+  /** Session-private marker used to find closed tabs without sweeping provider state. */
+  resetMarker?: string;
+  /** Exact provider-owned paths to remove; metadata must be validated while planning. */
+  resetPaths?(workspaceId: string, session: CliAgentSession): Promise<readonly CliAgentResetPath[]>;
   loadTranscriptImage?(workspaceId: string, sessionId: string, entryId: string, contentIndex: number): Promise<Response>;
 }

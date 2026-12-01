@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { codexResumeId, codexTranscriptRecords, loadCodexTranscript, loadCodexTranscriptImage } from "../src/server/transcript.ts";
+import { basename, join } from "node:path";
+import { codexResetPaths, codexResumeId, codexTranscriptRecords, loadCodexTranscript, loadCodexTranscriptImage } from "../src/server/transcript.ts";
 
 function row(type: string, payload: Record<string, string | number | Array<Record<string, string>>>) { return JSON.stringify({ type, timestamp: "2026-01-01T00:00:00Z", payload }); }
 
@@ -69,6 +69,36 @@ test("loads only the tab-local Codex rollout and serves embedded user images", a
     expect(response.status).toBe(200);
     expect(await response.text()).toBe("hello");
     expect(await loadCodexTranscript("workspace", "other-tab")).toBeUndefined();
+  } finally {
+    if (previous === undefined) delete process.env.KINTSUGI_DATA_DIR;
+    else process.env.KINTSUGI_DATA_DIR = previous;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("reset validates Codex ownership metadata and selects only its exact rollout", async () => {
+  const root = await mkdtemp(join(tmpdir(), "codex-reset-"));
+  const previous = process.env.KINTSUGI_DATA_DIR;
+  process.env.KINTSUGI_DATA_DIR = root;
+  try {
+    const privateDirectory = join(root, "workspaces/workspace/home-local/.local/share/kintsugi-agents/tab/codex");
+    const session = { id: "tab", directory: join(privateDirectory, ".."), turnSignalCommand: join(privateDirectory, "signal") };
+    const id = "11111111-2222-4333-8444-555555555555";
+    const shared = join(root, `home/.codex/sessions/2026/01/01/rollout-2026-01-01T00-00-00-${id}.jsonl`);
+    await mkdir(join(shared, ".."), { recursive: true });
+    await mkdir(privateDirectory, { recursive: true });
+    await writeFile(join(privateDirectory, "native-session.json"), JSON.stringify({ id, transcript: "2026/01/01/" + basename(shared) }));
+    expect((await codexResetPaths("workspace", session))[0]?.path).toBe(shared);
+    await writeFile(join(privateDirectory, "native-session.json"), JSON.stringify({ id, transcript: "2026/01/01/rollout-2026-01-01T00-00-00-aaaaaaaa-2222-4333-8444-555555555555.jsonl" }));
+    await expect(codexResetPaths("workspace", session)).rejects.toThrow("does not belong to native session");
+    await writeFile(join(privateDirectory, "native-session.json"), JSON.stringify({ id, transcript: "../../secret.jsonl" }));
+    await expect(codexResetPaths("workspace", session)).rejects.toThrow("invalid Codex transcript path");
+    await writeFile(join(privateDirectory, "native-session.json"), "not-json");
+    await expect(codexResetPaths("workspace", session)).rejects.toThrow("malformed Codex session metadata");
+    const legacy = join(privateDirectory, "sessions", `rollout-${id}.jsonl`);
+    await mkdir(join(legacy, ".."), { recursive: true });
+    await writeFile(join(privateDirectory, "native-session.json"), JSON.stringify({ id, transcript: `rollout-${id}.jsonl`, private: true }));
+    expect((await codexResetPaths("workspace", session))[0]?.path).toBe(legacy);
   } finally {
     if (previous === undefined) delete process.env.KINTSUGI_DATA_DIR;
     else process.env.KINTSUGI_DATA_DIR = previous;

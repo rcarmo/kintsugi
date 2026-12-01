@@ -3,7 +3,7 @@ import { createCliAgentModule, emptyAgentInput, createCliModelSettings } from "@
 import { createPiModelRuntime, installSubscriptionCli, requireProviderSubscription } from "@kintsugi/llm/server";
 import { providerBrandIconHtml } from "@kintsugi/shared";
 import { codexLaunchScript } from "./launch-command.ts";
-import { loadCodexTranscript, loadCodexTranscriptImage, codexResumeId, codexHistoryFiles } from "./transcript.ts";
+import { loadCodexTranscript, loadCodexTranscriptImage, codexResumeId, codexHistoryFiles, codexResetPaths } from "./transcript.ts";
 
 export const codexCliModelSettings = createCliModelSettings({
   agentTypeId: "codex-cli", provider: "openai-codex", label: "Codex CLI",
@@ -21,4 +21,6 @@ export const kintsugiServerModule = createCliAgentModule({
   loadTranscript: loadCodexTranscript,
   loadTranscriptImage: loadCodexTranscriptImage,
   historyFiles: codexHistoryFiles,
+  resetMarker: "codex/session-start.cjs",
+  resetPaths: codexResetPaths,
 });

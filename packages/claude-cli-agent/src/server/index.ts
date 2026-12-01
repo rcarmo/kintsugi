@@ -3,7 +3,7 @@ import { createPiModelRuntime, installSubscriptionCli, requireProviderSubscripti
 import { providerBrandIconHtml } from "@kintsugi/shared";
 import { claudeLaunchScript } from "./launch-command.ts";
 import { prepareClaudeSession } from "./session.ts";
-import { loadClaudeTranscript, loadClaudeTranscriptImage, hasClaudeSession, hasClaudeTurnSettled, claudeHistoryFiles } from "./transcript.ts";
+import { loadClaudeTranscript, loadClaudeTranscriptImage, hasClaudeSession, hasClaudeTurnSettled, claudeHistoryFiles, claudeResetPaths } from "./transcript.ts";
 
 const claudeModelSettings = createCliModelSettings({
   agentTypeId: "claude-cli", provider: "anthropic", label: "Claude Code CLI",
@@ -22,4 +22,6 @@ export const kintsugiServerModule = createCliAgentModule({
   loadTranscriptImage: loadClaudeTranscriptImage,
   turnSettled: hasClaudeTurnSettled,
   historyFiles: claudeHistoryFiles,
+  resetMarker: "claude-mcp.json",
+  resetPaths: claudeResetPaths,
 });

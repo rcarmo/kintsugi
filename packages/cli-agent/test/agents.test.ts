@@ -230,6 +230,95 @@ test("a failed release propagates and preserves the tab", () => scenario(`
   expect(await list("broken")).toHaveLength(1);
 `));
 
+test("workspace reset stops exact CLI work and removes its owned state, preserving plans and other workspaces", () => scenario(`
+  const { mkdir, writeFile, rm } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  const { agentAttachmentDraftId } = await import("@kintsugi/prompt/server");
+  adapter.resetMarker = "own.txt";
+  adapter.resetPaths = async (_workspaceId, session) => [{ base: process.env.KINTSUGI_DATA_DIR, path: join(session.directory, "provider.jsonl"), kind: "file" }];
+  const first = await agentType.create({ workspaceId: "reset-one" });
+  const second = await agentType.create({ workspaceId: "other" });
+  const privateRoot = (workspaceId, id) => join(process.env.KINTSUGI_DATA_DIR, "workspaces", workspaceId, "home-local", ".local", "share", "kintsugi-agents", id);
+  for (const [workspaceId, id] of [["reset-one", first], ["other", second]]) {
+    await mkdir(privateRoot(workspaceId, id), { recursive: true });
+    await writeFile(join(privateRoot(workspaceId, id), "own.txt"), "owned");
+    await writeFile(join(privateRoot(workspaceId, id), "provider.jsonl"), "transcript");
+  }
+  const draft = join(process.env.KINTSUGI_DATA_DIR, "agent-attachment-drafts", agentAttachmentDraftId("reset-one", "example:" + first));
+  await mkdir(draft, { recursive: true });
+  await writeFile(join(draft, "pending"), "attachment");
+  const snapshot = join(process.env.KINTSUGI_DATA_DIR, "session-shares", "projectless", "example--task--reset-one--" + first + "--native.jsonl");
+  await mkdir(join(snapshot, ".."), { recursive: true });
+  await writeFile(snapshot, "snapshot");
+  const plan = join(process.env.KINTSUGI_DATA_DIR, "workspaces", "reset-one", "metadata", "agent-plans.json");
+  const workspaceFile = join(process.env.KINTSUGI_DATA_DIR, "workspaces", "reset-one", "workspace-data.txt");
+  await mkdir(join(plan, ".."), { recursive: true });
+  await mkdir(join(workspaceFile, ".."), { recursive: true });
+  await writeFile(plan, JSON.stringify({ markdown: "Keep me" }));
+  await writeFile(workspaceFile, "Keep me too");
+  const token = calls.find(call => call[2]?.stdin?.includes("Authorization: Bearer"))[2].stdin.match(/Authorization: Bearer ([\\w.-]+)/)[1];
+  const { handleAgentMcpRequest } = await import("@kintsugi/agent/server");
+  const authorized = () => handleAgentMcpRequest(new Request("http://localhost/agent-turn-started", { method: "POST", headers: { authorization: "Bearer " + token } }), "reset-one");
+  expect((await authorized()).status).toBe(204);
+  await agentType.tabs.reset({ workspaceId: "reset-one" });
+  expect(await list("reset-one")).toEqual([]);
+  expect(released).toContain(first);
+  expect((await authorized()).status).toBe(401);
+  expect(await Bun.file(privateRoot("reset-one", first)).exists()).toBe(false);
+  expect(await Bun.file(draft).exists()).toBe(false);
+  expect(await Bun.file(snapshot).exists()).toBe(false);
+  expect(await Bun.file(plan).text()).toContain("Keep me");
+  expect(await Bun.file(workspaceFile).text()).toBe("Keep me too");
+  expect(await Bun.file(join(privateRoot("other", second), "own.txt")).exists()).toBe(true);
+  expect(await list("other")).toEqual([{ id: second, title: "Example CLI" }]);
+  const shellPreflights = calls.filter(call => call[1].includes("Unsafe symlink in Agent attachment path"));
+  expect(shellPreflights).toHaveLength(2); // validation and directory-fd-anchored removal
+  await agentType.tabs.reset({ workspaceId: "reset-one" });
+  expect(await Bun.file(plan).exists()).toBe(true);
+  expect(released.filter(id => id === first)).toHaveLength(1);
+`));
+
+test("workspace reset discovers closed CLI tabs by exact private markers or published history", () => scenario(`
+  const { mkdir, writeFile } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  adapter.resetMarker = "own.txt";
+  const markerId = "11111111-2222-4333-8444-555555555555";
+  const exportId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+  const privateDirectory = join(process.env.KINTSUGI_DATA_DIR, "workspaces", "closed", "home-local", ".local", "share", "kintsugi-agents", markerId);
+  await mkdir(privateDirectory, { recursive: true });
+  await writeFile(join(privateDirectory, "own.txt"), "owned");
+  const snapshot = join(process.env.KINTSUGI_DATA_DIR, "session-shares", "projectless", "example--closed-title--closed--" + exportId + "--native.jsonl");
+  await mkdir(join(snapshot, ".."), { recursive: true });
+  await writeFile(snapshot, "published");
+  await agentType.tabs.reset({ workspaceId: "closed" });
+  expect(new Set(released)).toEqual(new Set([markerId, exportId]));
+  expect(await Bun.file(privateDirectory).exists()).toBe(false);
+  expect(await Bun.file(snapshot).exists()).toBe(false);
+`));
+
+test("workspace reset fails closed before effects for malformed records or symlinked owned paths", () => scenario(`
+  const { mkdir, symlink, writeFile } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  adapter.resetMarker = "own.txt";
+  const malformedPath = process.env.KINTSUGI_DATA_DIR + "/workspaces/malformed/metadata/example-agents.json";
+  await Bun.write(malformedPath, JSON.stringify({ agents: [{ id: "legacy-opaque", title: "Legacy", input: { text: "", images: [], attachmentNotes: [] } }] }));
+  await expect(agentType.tabs.reset({ workspaceId: "malformed" })).rejects.toThrow("exact provider ownership cannot be established");
+  expect(released).toEqual([]);
+  expect(await Bun.file(malformedPath).exists()).toBe(true);
+  const id = "11111111-2222-4333-8444-555555555555";
+  const root = join(process.env.KINTSUGI_DATA_DIR, "workspaces", "symlinked", "home-local", ".local", "share", "kintsugi-agents");
+  const outside = join(process.env.KINTSUGI_DATA_DIR, "outside");
+  await mkdir(root, { recursive: true });
+  await mkdir(outside, { recursive: true });
+  await writeFile(join(outside, "secret"), "keep");
+  await mkdir(join(root, id), { recursive: true });
+  await symlink(join(outside, "secret"), join(root, id, "own.txt"));
+  await expect(agentType.tabs.reset({ workspaceId: "symlinked" })).rejects.toThrow("symlink");
+  expect(released).toEqual([]);
+  expect(await Bun.file(join(outside, "secret")).text()).toBe("keep");
+  expect(await Bun.file(join(root, id, "own.txt")).exists()).toBe(true);
+`));
+
 test("concurrent provisioning claims launch once, and recovery never resubmits", () => scenario(`
   const context = { agent: { input: { text: "Only once", images: [], attachmentNotes: [] } } };
   await Promise.all([agentType.launch.prepareWorkspace("recovery", context), agentType.launch.prepareWorkspace("recovery", context)]);
