@@ -28,7 +28,7 @@ main { margin-left: 230px; padding: 32px 40px 24px; max-width: 1250px; }
 .catalogue-size > h4 { margin: 0 0 8px; font: inherit; color: var(--text-muted); }
 .catalogue-size-note { color: var(--text-muted); }
 .catalogue-example > h3, .catalogue-reference-content > h3 { font: inherit; margin: 0 0 12px; }
-.catalogue-stage { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; width: min(100%, var(--example-width, 100%)); min-width: 0; overflow: auto; padding: 4px 0; }
+.catalogue-stage { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; width: min(100%, var(--example-width, 100%)); min-width: 0; overflow: auto; padding: 4px; }
 .catalogue-stage > :is(.action-list, .form-stack, .managed-list, .panel) { width: 100%; min-width: 0; }
 .catalogue-reference-content { padding: 16px 0 0 22px; }
 .catalogue-reference-content > p, .catalogue-intro .disclosure-content > p { max-width: 80ch; line-height: var(--leading-copy); margin: 0 0 24px; }

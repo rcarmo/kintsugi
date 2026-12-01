@@ -5,7 +5,7 @@
   width: 100%;
   min-width: 0;
   box-sizing: border-box;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--control-boundary);
   border-radius: var(--radius-control);
   outline: none;
   background: var(--panel);
@@ -28,11 +28,13 @@
 .text-field::placeholder,
 .textarea::placeholder { color: var(--text-muted); opacity: 1; }
 .text-field:not(:disabled):hover,
-.textarea:not(:disabled):hover,
+.textarea:not(:disabled):hover { border-color: var(--text-entry-hover-border); }
 .text-field:not(:disabled):focus-visible,
-.textarea:not(:disabled):focus-visible { border-color: var(--text-entry-hover-border); }
+.textarea:not(:disabled):focus-visible { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 2px; }
+.text-field::placeholder,
+.textarea::placeholder { color: var(--text); opacity: 1; }
 .text-field:disabled,
-.textarea:disabled { opacity: .45; cursor: default; }
+.textarea:disabled { opacity: .72; cursor: default; }
 
 
 .text-field[aria-invalid="true"], .textarea[aria-invalid="true"] { border-color: var(--danger); }

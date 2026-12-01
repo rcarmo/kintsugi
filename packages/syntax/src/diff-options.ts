@@ -1,7 +1,7 @@
 import { kintsugiThemeName } from "./theme.ts";
 
-const changedLineCSS = `[data-line-type="change-addition"], [data-line-type="change-deletion"] { --mix-light: 80%; --mix-dark: 80%; }`;
-export const wordDiffCSS = `[data-line-type="change-addition"] [data-diff-span] { background-color: color-mix(in srgb, var(--diffs-addition-base) 20%, transparent); } [data-line-type="change-deletion"] [data-diff-span] { background-color: color-mix(in srgb, var(--diffs-deletion-base) 20%, transparent); }`;
+const changedLineCSS = `[data-line-type="change-addition"], [data-line-type="change-deletion"] { --mix-light: var(--diff-line-mix, 80%); --mix-dark: 80%; }`;
+export const wordDiffCSS = `[data-line-type="change-addition"] [data-diff-span] { background-color: color-mix(in srgb, var(--diffs-addition-base) var(--diff-word-mix, 20%), transparent); } [data-line-type="change-deletion"] [data-diff-span] { background-color: color-mix(in srgb, var(--diffs-deletion-base) var(--diff-word-mix, 20%), transparent); }`;
 const changesLayoutCSS = `[data-code] { padding-block: 0; overflow-x: auto; }`;
 
 /** How every Pierre surface highlights code: with Highlights, in the design system's syntax palette. */

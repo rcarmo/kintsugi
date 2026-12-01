@@ -25,9 +25,19 @@ Licenses and vendor provenance are included in packages/drawio/vendor/.
 Selected UI/syntax/ANSI palettes are adapted from PiClaw by Rui Carmo:
 https://github.com/rcarmo/piclaw/tree/34516cabd8e56f61bd1b7150e0c87c244694533e
 (runtime/src/core/ui-theme-catalogue.ts and runtime/web/src/ui/theme-palette.ts).
-Includes Catppuccin Mocha, Monokai Pro, Dracula, Gruvbox, Noctis, Lumon, AS/400,
-SynthWave ’84 and Petrol & Copper (named Fallout in Kintsugi).
-UI/ANSI contrast adjustments are baked into CSS; no PiClaw runtime is loaded.
+Includes Catppuccin Mocha and Latte, Monokai Pro, Dracula, Gruvbox and Gruvbox Light,
+Noctis and Noctis Lux, Lumon, AS/400, SynthWave ’84, Tokyo Night and Tokyo Night Light,
+GitHub Light, the VS Code Modern pair, Graphite and Paper, OLED Night, the
+Accessible pair, Petrol & Copper (named Fallout) and Ivory & Petrol, the Solarized,
+One Dark Pro, Rosé Pine, and Ayu pairs, plus Porcelain. Crema is a Kintsugi original.
+Midnight retains its Kintsugi ID and existing palette but is presented as GitHub Dark.
+The GitHub Dark/Light colours are adaptations of Primer's Default palettes, not the
+Classic themes Primer publishes under the same VS Code labels. Additional palette role references
+used for fidelity comparisons (not vendored distributions) include Microsoft
+VS Code theme-defaults, Tokyo Night, Gruvbox, Solarized, One Dark Pro, Rosé Pine,
+and Ayu. Atom One Light and One Dark Pro are separate upstream projects with
+separate owners. UI/ANSI contrast adjustments are baked into CSS; no PiClaw or
+third-party runtime is loaded.
 
 MIT License
 
@@ -51,6 +61,79 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+
+=== Dracula and Alucard ===
+
+Source: https://github.com/dracula/dracula-theme
+License: MIT
+Copyright (c) 2023 Dracula Theme
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+=== akamud/vscode-theme-onelight ===
+
+Source: https://github.com/akamud/vscode-theme-onelight
+License: MIT
+Copyright (c) 2015 Mahmoud Ali
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+=== Nord and derived Nord Light ===
+
+Source: https://www.nordtheme.com and https://github.com/nordtheme/nord
+License: MIT. Kintsugi's Nord Light is derived from Nord's Snow Storm,
+Polar Night, Frost and Aurora palettes.
+Copyright (c) 2016-present Sven Greb <development@svengreb.de> (https://www.svengreb.de)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 === catppuccin/palette ===
 

@@ -6,6 +6,7 @@ import type { CliAgentSession, CliModelSettings } from "@kintsugi/cli-agent/serv
 import type { WorkspaceAgentInput } from "@kintsugi/shared";
 import { shellQuote } from "@kintsugi/core";
 import { claudeLaunchScript } from "../src/server/launch-command.ts";
+import { claudeKintsugiTheme } from "../src/server/theme.ts";
 import { claudeInstructionsPath, claudeMcpConfigPath } from "../src/server/session.ts";
 
 let home: string;
@@ -115,6 +116,16 @@ test("invalid CLI preferences fail visibly rather than being overwritten", async
   expect(error).toContain("SyntaxError");
   expect(output).not.toContain("SHOULD_NOT_START");
   expect(await readFile(`${home}/.claude.json`, "utf8")).toBe("invalid json");
+});
+
+test("Claude message surfaces do not use dark ANSI black on light themes", () => {
+  expect(claudeKintsugiTheme("daylight").overrides.userMessageBackground).toBe("rgb(237,240,244)");
+  expect(claudeKintsugiTheme("daylight").overrides.memoryBackgroundColor).toBe("rgb(237,240,244)");
+  expect(claudeKintsugiTheme("daylight").overrides.composerSidebarBackground).toBe("rgb(237,240,244)");
+  expect(claudeKintsugiTheme("tokyo-night-light").overrides.inactiveShimmer).toBe("rgb(42,49,58)");
+  expect(claudeKintsugiTheme("noctis-lux").overrides.promptBorderShimmer).toBe("rgb(42,49,58)");
+  expect(claudeKintsugiTheme("nord").overrides.userMessageBackground).toBe("ansi256(0)");
+  expect(claudeKintsugiTheme("nord").overrides.inactiveShimmer).toBe("ansi256(7)");
 });
 
 test("installs the Kintsugi Claude theme so inline code follows the terminal palette", async () => {

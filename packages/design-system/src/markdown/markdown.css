@@ -27,15 +27,15 @@
 .agent-code-block pre { width: auto; }
 .markdown pre { background: var(--code-surface); border: 1px solid var(--line); color: var(--text-bright); border-radius: var(--radius-control); padding: 12px; overflow-x: auto; margin: 0 0 var(--markdown-block-spacing, 12px); }
 .markdown pre code { display: block; background: transparent; border: 0; border-radius: 0; padding: 0; color: inherit; font-size: var(--text-code); line-height: var(--leading-standard); }
-.markdown blockquote { border-left: 1px solid var(--line-strong); padding-left: 8px; color: var(--text-muted); }
-.markdown a { color: var(--accent); text-decoration: none; }
+.markdown blockquote { border-left: 1px solid var(--line-strong); padding-left: 8px; color: var(--text); }
+.markdown a { color: var(--link); text-decoration: none; }
 .markdown a:hover { text-decoration: underline; }
 /* Commit links show the commit itself: its hash, then its subject or range size once loaded. */
 .markdown-commit-link-label:not(:empty) { margin-inline-start: .35em; }
 .markdown-commit-link[data-missing] { color: var(--text-muted); cursor: default; text-decoration: none; }
 .markdown :not(pre) > code {
   padding: .04em .2em;
-  color: var(--accent);
+  color: var(--text-bright);
   background: color-mix(in srgb, var(--accent) 8%, transparent);
   border-radius: var(--radius-indicator);
   font-size: .88em;

@@ -11,12 +11,16 @@ export function themeRegionHtml(theme: KintsugiTheme = readThemeSetting()): stri
 
 export async function renderThemeSettings(): Promise<string> {
   const current = readThemeSetting();
-  const options = kintsugiThemes.map(({ id, label, appearance }) => `<label class="theme-choice">
+  const option = ({ id, label }: typeof kintsugiThemes[number]) => `<label class="theme-choice">
     <input type="radio" name="theme" value="${id}"${id === current ? " checked" : ""}>
-    <span class="theme-choice-label">${escapeHtml(label)}<small>${appearance === "light" ? "Light" : "Dark"}</small></span>
+    <span class="theme-choice-label">${escapeHtml(label)}</span>
     <span class="theme-palette" data-theme="${id}" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
-  </label>`).join("");
-  return `<section class="settings-sec settings-sec-theme"><form method="post" action="/settings/theme" data-turbo="true" data-controller="settings-autosave" data-action="change->settings-autosave#save submit->settings-autosave#submit"><fieldset class="theme-options" aria-label="Theme">${options}</fieldset></form></section>`;
+  </label>`;
+  const options = (["Light", "Dark"] as const).map((section) => {
+    const appearance = section.toLowerCase();
+    return `<section class="theme-group" aria-labelledby="theme-${appearance}"><h3 id="theme-${appearance}">${section}</h3><div class="theme-options">${kintsugiThemes.filter(theme => theme.appearance === appearance).map(option).join("")}</div></section>`;
+  }).join("");
+  return `<section class="settings-sec settings-sec-theme"><form method="post" action="/settings/theme" data-turbo="true" data-controller="settings-autosave" data-action="change->settings-autosave#save submit->settings-autosave#submit"><fieldset class="theme-groups" aria-label="Theme">${options}</fieldset></form></section>`;
 }
 
 export async function handleThemeSettingsRequest(request: Request, url: URL, themeChanged: () => void): Promise<Response | undefined> {

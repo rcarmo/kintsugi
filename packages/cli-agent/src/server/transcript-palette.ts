@@ -5,7 +5,7 @@
  * uses the same design tokens directly.
  */
 export const transcriptSlot = {
-  /** --panel: subtle surfaces behind messages and tool output. */
+  /** --panel on dark themes. Consumers must not use ANSI black as a background on light themes. */
   surface: 0,
   /** --danger */
   danger: 1,

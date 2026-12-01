@@ -2,8 +2,10 @@ import { escapeHtml } from "@kintsugi/shared";
 
 // Finished output keeps the theme palette of the live terminal it came from.
 const ansi16 = [
-  "var(--panel)", "var(--danger)", "var(--success)", "var(--warning)", "var(--accent)", "var(--decorative)", "var(--accent)", "var(--text-bright)",
-  "var(--line-strong)", "var(--danger)", "var(--success)", "var(--warning)", "var(--accent)", "var(--decorative)", "var(--accent)", "var(--text-bright)",
+  "var(--terminal-black)", "var(--terminal-red)", "var(--terminal-green)", "var(--terminal-yellow)",
+  "var(--terminal-blue)", "var(--terminal-magenta)", "var(--terminal-cyan)", "var(--terminal-white)",
+  "var(--terminal-bright-black)", "var(--terminal-bright-red)", "var(--terminal-bright-green)", "var(--terminal-bright-yellow)",
+  "var(--terminal-bright-blue)", "var(--terminal-bright-magenta)", "var(--terminal-bright-cyan)", "var(--terminal-bright-white)",
 ];
 
 function ansi256(index: number): string | undefined {

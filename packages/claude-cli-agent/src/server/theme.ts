@@ -34,20 +34,25 @@ const slot = (index: number) => `ansi256(${index})`;
  */
 export function claudeKintsugiTheme(theme: KintsugiTheme) {
   const { muted, surface, text } = transcriptSlot;
+  const appearance = themeAppearance(theme);
+  // ANSI black becomes a readable dark foreground on light themes. It is not a
+  // usable transcript surface behind Claude's own dark text.
+  const messageSurface = appearance === "light" ? "rgb(237,240,244)" : slot(surface);
+  const shimmerText = appearance === "light" ? "rgb(42,49,58)" : slot(text);
   return {
     name: "Kintsugi",
     base: "dark-ansi",
     overrides: {
       subtle: slot(muted),
       inactive: slot(muted),
-      inactiveShimmer: slot(text),
+      inactiveShimmer: shimmerText,
       promptBorder: slot(muted),
-      promptBorderShimmer: slot(text),
+      promptBorderShimmer: shimmerText,
       rate_limit_empty: slot(muted),
-      userMessageBackground: slot(surface),
-      memoryBackgroundColor: slot(surface),
-      composerSidebarBackground: slot(surface),
-      ...pinnedBackgrounds[themeAppearance(theme)],
+      userMessageBackground: messageSurface,
+      memoryBackgroundColor: messageSurface,
+      composerSidebarBackground: messageSurface,
+      ...pinnedBackgrounds[appearance],
     },
   };
 }

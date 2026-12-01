@@ -1,15 +1,24 @@
 import { expect, test } from "bun:test";
 import { isKintsugiTheme, kintsugiThemes, parseThemeSettings, themeAppearance } from "../src/theme.ts";
 
-const additions = ["catppuccin-mocha", "monokai-pro", "dracula", "gruvbox", "noctis", "lumon", "as400", "synthwave-84", "fallout"] as const;
+const additions = [
+  "crema", "porcelain", "github-light", "vscode-dark-modern", "vscode-light-modern", "graphite", "paper",
+  "oled", "accessible-dark", "accessible-light", "nord-light", "tokyo-night-light", "catppuccin-latte",
+  "alucard", "gruvbox-light", "noctis-lux", "ivory-petrol", "solarized-dark", "solarized-light",
+  "one-dark-pro", "atom-one-light", "rose-pine", "rose-pine-dawn", "ayu-dark", "ayu-light",
+] as const;
 
 for (const theme of additions) {
   test(`persisted theme ${theme} is recognised without falling back`, () => {
     expect(isKintsugiTheme(theme)).toBe(true);
     expect(parseThemeSettings(JSON.stringify({ theme }), "nord")).toBe(theme);
-    expect(themeAppearance(theme)).toBe("dark");
   });
 }
+
+test("theme catalogue reports 18 light and 21 dark themes", () => {
+  expect(kintsugiThemes.filter(theme => theme.appearance === "light")).toHaveLength(18);
+  expect(kintsugiThemes.filter(theme => theme.appearance === "dark")).toHaveLength(21);
+});
 
 test("existing theme settings retain their identities and defaults", () => {
   for (const theme of ["daylight", "cappuccino", "tokyo-night", "midnight", "nord"] as const) {
@@ -20,6 +29,8 @@ test("existing theme settings retain their identities and defaults", () => {
   expect(parseThemeSettings('{"theme":"removed-theme"}', "nord")).toBe("nord");
   expect(isKintsugiTheme("petrol")).toBe(false);
   expect(new Set(kintsugiThemes.map(theme => theme.id)).size).toBe(kintsugiThemes.length);
+  expect(themeAppearance("midnight")).toBe("dark");
+  expect(themeAppearance("github-light")).toBe("light");
 });
 
 test("malformed theme settings remain explicit errors", () => {
