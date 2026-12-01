@@ -901,6 +901,20 @@ test("saved shared swap accepts compatible updates and refuses incompatible repl
   }
 });
 
+test("saved workspace resource defaults require System 10 and app reader 6", () => {
+  for (const action of ["update", "rollback"]) {
+    const args = ["--non-interactive", "--confirm-replace", "--action", action];
+    const saved = { installed: true, resourceDataVersion: 6, finalResourceDataVersion: 6 };
+    for (const target of [{ systemCompatibility: "9", appResourceCompatibility: "6" }, { systemCompatibility: "10", appResourceCompatibility: "5" }]) {
+      const incompatible = run({ ...saved, ...target }, args);
+      expect(incompatible.status).not.toBe(0);
+      expect(incompatible.output).toContain("resource-aware");
+      expect(incompatible.output).not.toContain("DOCKER stop --time 120");
+      expect(incompatible.output).not.toContain("DOCKER rm kintsugi-system");
+    }
+    expect(run({ ...saved, systemCompatibility: "10", appResourceCompatibility: "6" }, args).status).toBe(0);
+  }
+});
 
 test("installer rechecks resource compatibility after shutdown and retains the original System when settings changed", () => {
   const result = run({ installed: true, resourceDataVersion: 4, finalResourceDataVersion: 5, systemCompatibility: "8", appResourceCompatibility: "4" }, ["--non-interactive", "--confirm-replace", "--action", "rollback"]);
