@@ -22,6 +22,11 @@ Do not write UI tests. Follow the [UI testing policy](docs/ui-testing-policy.md)
 - When controlling or staging an Kintsugi instance programmatically, follow [docs/automation.md](docs/automation.md).
 - Whenever modifying the user interface, use elements from the [Kintsugi design system catalogue](packages/design-system/README.md) whenever possible.
 
+### GitHub workflow changes
+
+- A GitHub CLI token needs `workflow` to push changes to `.github/workflows/`. If GitHub rejects the push for this reason, ask the user to add the scope on their own computer and use **Settings → Git hosting → GitHub → Replace token**. Link to [GitHub workflow access](docs/deploy-in-workspace/kintsugi.md#github-workflow-access).
+- Do not print or ask the user to paste a token in chat or logs. Keep the workflow changes intact and report a blocked push rather than omitting the files or bypassing GitHub’s check.
+
 ### App and installation compatibility
 
 - `packages/shared/src/system-version.ts` owns Kintsugi's compatibility counters and OCI label names. These are independent of image tags and upstream's counters.

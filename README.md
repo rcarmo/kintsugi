@@ -68,7 +68,9 @@ Per-server recall settings control retained tool results: **Off** blocks capture
 
 ## Git hosting
 
-Kintsugi adds Gitea alongside GitHub, GitLab.com and Bitbucket Cloud. In **Settings → Git hosting**, enter one server's HTTPS URL (custom ports and subpaths work) and a personal access token. The server certificate must be trusted by the host.
+Connect GitHub, GitLab.com, Bitbucket Cloud or Gitea under **Settings → Git hosting**. A GitHub CLI token needs the `workflow` scope to push changes to `.github/workflows/`. For an existing GitHub connection, use **Replace token** after adding the scope; there’s no need to disconnect. See [GitHub workflow access](docs/deploy-in-workspace/kintsugi.md#github-workflow-access) for the commands.
+
+For Gitea, enter one server’s HTTPS URL and a personal access token. Custom ports and subpaths work. The server certificate must be trusted by the host.
 
 Tokens never enter Agent sandboxes: the egress proxy substitutes them only for the configured origin. Connecting a private server does not grant LAN access or SSH trust; configure [network permissions](docs/automation.md#exact-private-tcp-destinations) separately.
 

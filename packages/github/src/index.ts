@@ -17,7 +17,7 @@ export const gitHubProvider: GitHostingProvider = {
     <pre class="settings-command">gh auth login --hostname github.com --scopes workflow</pre>
     <p>Already signed in? Add the scope instead:</p>
     <pre class="settings-command">gh auth refresh --hostname github.com --scopes workflow</pre>
-    <p>Run <code>gh auth token --hostname github.com</code> and paste the token below. You can use a narrower token if you don’t edit workflows.</p>`,
+    <p>Run <code>gh auth token --hostname github.com</code> and paste the token into the field below, not into Agent chat. You can use a narrower token if you don’t edit workflows.</p>`,
     tokenPlaceholder: "Paste output from gh auth token",
   },
   credential() {

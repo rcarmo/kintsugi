@@ -6,6 +6,10 @@ The app’s **Update channel** follows either the published `latest` image or th
 
 `ci.yml` runs for code-changing pull requests and explicit manual checks; ordinary
 branch pushes do not start CI. Version tags invoke it through `release.yml`.
+
+If the source push edits `.github/workflows/`, the GitHub CLI token needs the
+`workflow` scope. See [GitHub workflow access](deploy-in-workspace/kintsugi.md#github-workflow-access)
+to update the token without disconnecting.
 It selects checks from the changed files. Documentation-only changes skip
 runtime checks; unknown bases require them. Workflow validation, lint and types
 run before browser setup and the full suite. Gateway changes also run cached Go

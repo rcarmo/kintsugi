@@ -14,6 +14,7 @@ Use the version-tagged GitHub Actions workflow in `docs/releases.md`. Do not cop
 - Publication does not authorise restarting or updating an installation. Do not run the host installer against an existing installation as part of a release.
 - Choose the requested semver increment from the latest published Kintsugi version. Do not move or delete an existing version tag to reuse it.
 - Preserve unrelated concurrent changes. Release only committed, reviewed source; do not include another task's unfinished files.
+- If the source push edits `.github/workflows/`, it needs a token authorised to write workflow files. Follow [GitHub workflow access](../../../docs/deploy-in-workspace/kintsugi.md#github-workflow-access) if the user needs to add the `workflow` scope and replace their token.
 
 ## Prepare
 
