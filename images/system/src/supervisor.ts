@@ -23,7 +23,7 @@ import { createReleaseRequests, prepareRelease } from "./releases.ts";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { createWorkspaceDisks } from "./workspace-disks.ts";
-import { workspaceDiskRoot } from "../../../packages/shared/src/workspace-disk.ts";
+import { defaultWorkspaceDiskGiB, workspaceDiskRoot } from "../../../packages/shared/src/workspace-disk.ts";
 import { createWorkspaceNetworkControl } from "./workspace-network.ts";
 import { readStorageDriver, storageContainerdConfig, assertStorageSupport } from "../../../packages/core/src/storage-driver.ts";
 import { filesystemFailure } from "./filesystems.ts";
@@ -785,6 +785,7 @@ async function initialize() {
   if (!existsSync("/dev/loop-control")) await command(["mknod", "-m", "0660", "/dev/loop-control", "c", "10", "237"]);
   const disks = createWorkspaceDisks({ command: args => command(args, undefined, 60_000),
     containerExists: async id => Boolean((await docker("ps", "-aq", "--filter", `name=^/kintsugi-${id.replaceAll(".", "\\.")}$`)).trim()),
+    defaultDiskGiB: async () => (await workspaceResources!.policy()).defaultDiskGiB ?? defaultWorkspaceDiskGiB,
   });
   await disks.initialize((id, error) => log(`Could not restore disk for workspace ${id}: ${String(error)}`));
   await startHostService({ diskControl: request => request.action === "grow" ? disks.grow(request.workspaceId, request.limitGiB) : disks[request.action](request.workspaceId), workspaceCounters: (ids, signal) => workspaceResources!.counters(ids, signal), resourceControl: request => {

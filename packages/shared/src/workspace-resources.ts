@@ -1,5 +1,6 @@
-import { Type, type Static } from "typebox";
-import { workspaceSwapResourceVersion } from "./system-version.ts";
+import { Type, type Static, type TSchema } from "typebox";
+import { workspaceResourceDefaultsResourceVersion, workspaceSwapResourceVersion } from "./system-version.ts";
+import { workspaceDiskSizeSchema } from "./workspace-disk.ts";
 
 export const workspaceResourceLimitsSchema = Type.Object({
   memory: Type.Integer({ minimum: 6 * 1024 ** 2, maximum: 1024 ** 4 }),
@@ -16,16 +17,29 @@ export const workspaceResourceChangeSchema = Type.Object({
   acknowledgeMemoryReduction: Type.Optional(Type.Boolean()),
 }, { additionalProperties: false });
 export type WorkspaceResourceChange = Static<typeof workspaceResourceChangeSchema>;
-export const workspaceMemoryPolicyChangeSchema = Type.Object({ maximumMemory: Type.Integer({ minimum: 6 * 1024 ** 2, maximum: 1024 ** 4 }), defaultPids: Type.Optional(Type.Integer({ minimum: 128, maximum: 1048576 })) }, { additionalProperties: false });
+const defaultMemory = Type.Integer({ minimum: 6 * 1024 ** 2, maximum: 1024 ** 4 });
+const defaultCpus = Type.Number({ minimum: 0.01, maximum: 1024 });
+const defaultAdditionalSwap = Type.Integer({ minimum: 0, maximum: 1024 ** 4 });
+const defaultPids = Type.Integer({ minimum: 128, maximum: 1048576 });
+const nullable = <T extends TSchema>(schema: T) => Type.Optional(Type.Union([schema, Type.Null()]));
+export const workspaceMemoryPolicyChangeSchema = Type.Object({
+  maximumMemory: Type.Optional(defaultMemory),
+  defaultMemory: nullable(defaultMemory),
+  defaultCpus: nullable(defaultCpus),
+  defaultAdditionalSwap: nullable(defaultAdditionalSwap),
+  defaultDiskGiB: nullable(workspaceDiskSizeSchema),
+  defaultPids: nullable(defaultPids),
+}, { additionalProperties: false });
 export const maximumSharedSwap = 1024 ** 4;
 const sharedSwap = Type.Integer({ minimum: 0, maximum: maximumSharedSwap, multipleOf: 1024 ** 2 });
 export const workspaceSharedSwapChangeSchema = Type.Object({ sharedSwap: Type.Union([sharedSwap, Type.Null()]) }, { additionalProperties: false });
 export type WorkspaceSharedSwapChange = Static<typeof workspaceSharedSwapChangeSchema>;
 
 export const workspaceMemoryPolicySchema = Type.Union([
-  Type.Object({ version: Type.Literal(2), maximumMemory: workspaceMemoryPolicyChangeSchema.properties.maximumMemory }, { additionalProperties: false }),
-  Type.Object({ version: Type.Literal(3), maximumMemory: workspaceMemoryPolicyChangeSchema.properties.maximumMemory, defaultPids: Type.Integer({ minimum: 128, maximum: 1048576 }) }, { additionalProperties: false }),
-  Type.Object({ version: Type.Literal(workspaceSwapResourceVersion), maximumMemory: Type.Optional(workspaceMemoryPolicyChangeSchema.properties.maximumMemory), defaultPids: workspaceMemoryPolicyChangeSchema.properties.defaultPids, sharedSwap }, { additionalProperties: false }),
+  Type.Object({ version: Type.Literal(2), maximumMemory: defaultMemory }, { additionalProperties: false }),
+  Type.Object({ version: Type.Literal(3), maximumMemory: defaultMemory, defaultPids }, { additionalProperties: false }),
+  Type.Object({ version: Type.Literal(workspaceSwapResourceVersion), maximumMemory: Type.Optional(defaultMemory), defaultPids: Type.Optional(defaultPids), sharedSwap }, { additionalProperties: false }),
+  Type.Object({ version: Type.Literal(workspaceResourceDefaultsResourceVersion), maximumMemory: Type.Optional(defaultMemory), defaultPids: Type.Optional(defaultPids), sharedSwap: Type.Optional(sharedSwap), defaultMemory: Type.Optional(defaultMemory), defaultCpus: Type.Optional(defaultCpus), defaultAdditionalSwap: Type.Optional(defaultAdditionalSwap), defaultDiskGiB: Type.Optional(workspaceDiskSizeSchema) }, { additionalProperties: false }),
 ]);
 export type WorkspaceMemoryPolicyChange = Static<typeof workspaceMemoryPolicyChangeSchema>;
 export interface WorkspaceMemoryPolicySnapshot {
@@ -33,6 +47,14 @@ export interface WorkspaceMemoryPolicySnapshot {
   configuredMaximumMemory?: number;
   capacity: number;
   defaultMemory: number;
+  configuredDefaultMemory?: number;
+  defaultCpus?: number;
+  configuredDefaultCpus?: number;
+  cpuCapacity?: number;
+  defaultAdditionalSwap?: number;
+  configuredDefaultAdditionalSwap?: number;
+  defaultDiskGiB?: number;
+  configuredDefaultDiskGiB?: number;
   defaultPids?: number;
   configuredDefaultPids?: number;
   pidsCapacity?: number;

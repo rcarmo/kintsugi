@@ -26,7 +26,7 @@ const options = { mountRoot, imageRoot,
   },
   containerExists: async (id: string) => id === "fixture" && containerExists,
 };
-const disks = createWorkspaceDisks(options);
+const disks = createWorkspaceDisks({ ...options, defaultDiskGiB: async () => 9 });
 let reader: ReturnType<typeof Bun.spawn> | undefined;
 try {
   await chmod(fixture, 0o755);
@@ -45,8 +45,8 @@ try {
   assert.ok(await Bun.file(join(fixture, "ready")).exists());
   containerExists = false;
   const state = await disks.prepare("fixture");
-  assert.equal(state.limitGiB, 8);
-  assert.ok(state.availableBytes > 7 * GiB);
+  assert.equal(state.limitGiB, 9);
+  assert.ok(state.availableBytes > 8 * GiB);
   await writeFile(join(fixture, "view"), "");
   assert.equal(await reader.exited, 0);
   assert.equal((await new Response(reader.stdout).text()).trim(), String((await lstat(checkout)).dev));
@@ -59,14 +59,14 @@ try {
   failResize = true;
   await assert.rejects(disks.grow("fixture", 10), /Fixture interrupted resize/);
   const pending = await disks.inspect("fixture");
-  assert.equal(pending?.limitGiB, 8);
+  assert.equal(pending?.limitGiB, 9);
   assert.equal(pending?.requestedLimitGiB, 10);
   failResize = false;
   // Online resize can advance by a subset of block groups before a host I/O error.
   const device = (await command(["findmnt", "-nr", "-o", "SOURCE", "--mountpoint", disk])).trim();
-  await command(["resize2fs", device, "8704M"]);
+  await command(["resize2fs", device, "9728M"]);
   const partial = await disks.inspect("fixture");
-  assert.equal(partial?.limitGiB, 8.5);
+  assert.equal(partial?.limitGiB, 9.5);
   assert.equal(partial?.requestedLimitGiB, 10);
   const grown = await disks.grow("fixture", 10);
   assert.equal(grown.limitGiB, 10);
@@ -81,10 +81,10 @@ try {
   await command(["sync", "-f", checkout]);
   assert.ok((await lstat(image)).blocks < allocated - 16 * 1024 ** 2 / 512);
   await command(["fallocate", "-l", "3G", cache]);
-  console.log("8 GiB enforced across checkout and Docker paths; 10 GiB online growth; app mount propagation verified.");
+  console.log("Configured 9 GiB default enforced across checkout and Docker paths; 10 GiB online growth; app mount propagation verified.");
 
   await command(["umount", disk]);
-  const restored = createWorkspaceDisks(options);
+  const restored = createWorkspaceDisks({ ...options, defaultDiskGiB: () => 1 });
   await restored.initialize((_id, error) => { throw error; });
   const rootMounts = (await readFile("/proc/self/mountinfo", "utf8")).split("\n").filter(line => line.split(" ")[4] === mountRoot);
   assert.equal(rootMounts.length, 1);

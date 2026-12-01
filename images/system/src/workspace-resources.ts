@@ -1,5 +1,6 @@
 import type { WorkspaceSwapControl } from "./workspace-swap.ts";
-import { workspaceSwapResourceVersion } from "../../../packages/shared/src/system-version.ts";
+import { workspaceResourceDefaultsResourceVersion, workspaceSwapResourceVersion } from "../../../packages/shared/src/system-version.ts";
+import { defaultWorkspaceDiskGiB } from "../../../packages/shared/src/workspace-disk.ts";
 import { workspaceBaseImageLabel, workspaceDeviceAuthorizationLabel, type WorkspaceDeviceChange } from "../../../packages/shared/src/workspace-devices.ts";
 import { hasWorkspaceUsbGrant, workspaceUsbLabel } from "../../../packages/shared/src/workspace-usb.ts";
 import type { UsbAdmission } from "./workspace-usb.ts";
@@ -29,12 +30,25 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
   const file = options.file ?? "/data/supervisor/workspace-resources.json";
   const baseDefaults = workspaceResourceDefaults(options.memory, options.cpus);
   const pidsCapacity = options.pids ?? 1024;
-  const defaults = { ...baseDefaults, pids: Math.min(baseDefaults.pids, pidsCapacity) };
   const capacity = Math.floor(options.memory * 0.8); // Leave shared capacity for source readers and image builds.
   const policyFile = options.policyFile ?? join(options.appData ?? "/data/app", "workspace-resource-policy.json");
   let swapBudget = options.swap ?? 0;
   let configuredSharedSwap: number | undefined;
-  let budget = capacity, configuredMaximumMemory: number | undefined, configuredDefaultPids: number | undefined;
+  let budget = capacity;
+  let configuredMaximumMemory: number | undefined;
+  let configuredDefaultMemory: number | undefined;
+  let configuredDefaultCpus: number | undefined;
+  let configuredDefaultAdditionalSwap: number | undefined;
+  let configuredDefaultDiskGiB: number | undefined;
+  let configuredDefaultPids: number | undefined;
+  const defaults = { memory: baseDefaults.memory, cpus: baseDefaults.cpus, pids: Math.min(baseDefaults.pids, pidsCapacity), additionalSwap: 0, diskGiB: defaultWorkspaceDiskGiB };
+  function refreshDefaults() {
+    defaults.memory = Math.min(configuredDefaultMemory ?? baseDefaults.memory, budget);
+    defaults.cpus = Math.floor(Math.min(configuredDefaultCpus ?? baseDefaults.cpus, options.cpus) * 1e9) / 1e9;
+    defaults.additionalSwap = Math.min(configuredDefaultAdditionalSwap ?? 0, options.swapSupported === false ? 0 : swapBudget);
+    defaults.diskGiB = configuredDefaultDiskGiB ?? defaultWorkspaceDiskGiB;
+    defaults.pids = Math.min(configuredDefaultPids ?? baseDefaults.pids, pidsCapacity);
+  }
   const serialize = createKeyedOperationQueue();
   // Track admitted starts until Docker reports them running, not capacity reservations.
   const pending = new Map<string, number>();
@@ -47,24 +61,33 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
     const text = await readTextIfExists(policyFile);
     const policy = text === undefined ? undefined : Value.Parse(workspaceMemoryPolicySchema, JSON.parse(text));
     configuredMaximumMemory = policy?.maximumMemory;
-    configuredDefaultPids = policy?.version === 3 || policy?.version === workspaceSwapResourceVersion ? policy.defaultPids : undefined;
-    configuredSharedSwap = policy?.version === workspaceSwapResourceVersion ? policy.sharedSwap : undefined;
+    configuredDefaultPids = policy && "defaultPids" in policy ? policy.defaultPids : undefined;
+    configuredSharedSwap = policy && "sharedSwap" in policy ? policy.sharedSwap : undefined;
+    configuredDefaultMemory = policy?.version === workspaceResourceDefaultsResourceVersion ? policy.defaultMemory : undefined;
+    configuredDefaultCpus = policy?.version === workspaceResourceDefaultsResourceVersion ? policy.defaultCpus : undefined;
+    configuredDefaultAdditionalSwap = policy?.version === workspaceResourceDefaultsResourceVersion ? policy.defaultAdditionalSwap : undefined;
+    configuredDefaultDiskGiB = policy?.version === workspaceResourceDefaultsResourceVersion ? policy.defaultDiskGiB : undefined;
     if (configuredSharedSwap !== undefined) swapBudget = await options.swapControl?.apply(configuredSharedSwap) ?? 0;
-    defaults.pids = Math.min(configuredDefaultPids ?? baseDefaults.pids, pidsCapacity);
     budget = Math.min(capacity, configuredMaximumMemory ?? capacity);
-    defaults.memory = Math.min(baseDefaults.memory, budget);
+    refreshDefaults();
     state = records;
   }
   async function memoryPolicy(): Promise<WorkspaceMemoryPolicySnapshot> {
     const swap = await options.swapControl?.inspect();
     const sharedSwap = swap ? { ...swap, configured: configuredSharedSwap } : configuredSharedSwap === undefined ? undefined
       : { effective: 0, maximum: 0, automatic: 0, configured: configuredSharedSwap, unavailable: true as const };
-    return { maximumMemory: budget, configuredMaximumMemory, capacity, defaultMemory: defaults.memory, defaultPids: defaults.pids, configuredDefaultPids, pidsCapacity, sharedSwap };
+    return { maximumMemory: budget, configuredMaximumMemory, capacity, defaultMemory: defaults.memory, configuredDefaultMemory, defaultCpus: defaults.cpus, configuredDefaultCpus, cpuCapacity: options.cpus, defaultAdditionalSwap: defaults.additionalSwap, configuredDefaultAdditionalSwap, defaultDiskGiB: defaults.diskGiB, configuredDefaultDiskGiB, defaultPids: defaults.pids, configuredDefaultPids, pidsCapacity, sharedSwap };
   }
-  async function savePolicy(memory: number | undefined, tasks: number | undefined, swap: number | undefined) {
-    if (memory === undefined && swap === undefined) { await rm(policyFile, { force: true }); return; }
-    const data = swap !== undefined ? { version: workspaceSwapResourceVersion, maximumMemory: memory, defaultPids: tasks, sharedSwap: swap }
-      : tasks === undefined ? { version: 2, maximumMemory: memory } : { version: 3, maximumMemory: memory, defaultPids: tasks };
+  type StoredPolicy = { maximumMemory?: number; defaultPids?: number; sharedSwap?: number; defaultMemory?: number; defaultCpus?: number; defaultAdditionalSwap?: number; defaultDiskGiB?: number };
+  const storedPolicy = (): StoredPolicy => ({ maximumMemory: configuredMaximumMemory, defaultPids: configuredDefaultPids, sharedSwap: configuredSharedSwap, defaultMemory: configuredDefaultMemory, defaultCpus: configuredDefaultCpus, defaultAdditionalSwap: configuredDefaultAdditionalSwap, defaultDiskGiB: configuredDefaultDiskGiB });
+  async function savePolicy(policy: StoredPolicy) {
+    const hasDefaults = policy.defaultMemory !== undefined || policy.defaultCpus !== undefined || policy.defaultAdditionalSwap !== undefined || policy.defaultDiskGiB !== undefined;
+    if (policy.maximumMemory === undefined && policy.defaultPids === undefined && policy.sharedSwap === undefined && !hasDefaults) { await rm(policyFile, { force: true }); return; }
+    const data = hasDefaults || policy.defaultPids !== undefined && policy.maximumMemory === undefined
+      ? { version: workspaceResourceDefaultsResourceVersion, ...policy }
+      : policy.sharedSwap !== undefined
+        ? { version: workspaceSwapResourceVersion, maximumMemory: policy.maximumMemory, defaultPids: policy.defaultPids, sharedSwap: policy.sharedSwap }
+        : policy.defaultPids === undefined ? { version: 2, maximumMemory: policy.maximumMemory } : { version: 3, maximumMemory: policy.maximumMemory, defaultPids: policy.defaultPids };
     const temporary = `${policyFile}.${crypto.randomUUID()}`;
     try {
       await writeJsonAtomic(temporary, data, { mode: 0o600 });
@@ -92,7 +115,8 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
     if (!Object.hasOwn(state, id)) {
       const originalMemory = c.HostConfig.Memory || defaults.memory;
       const memory = configuredMaximumMemory === undefined ? originalMemory : Math.min(originalMemory, budget);
-      state[id] = { limits: { memory, memorySwap: memory + (c.HostConfig.MemorySwap > 0 ? Math.max(0, c.HostConfig.MemorySwap - originalMemory) : 0), cpus: c.HostConfig.NanoCpus > 0 ? c.HostConfig.NanoCpus / 1e9 : defaults.cpus, pids: c.HostConfig.PidsLimit && c.HostConfig.PidsLimit > 0 ? c.HostConfig.PidsLimit : defaults.pids }, oomKills: 0 };
+      const additionalSwap = c.HostConfig.MemorySwap > 0 ? Math.max(0, c.HostConfig.MemorySwap - originalMemory) : defaults.additionalSwap;
+      state[id] = { limits: { memory, memorySwap: memory + additionalSwap, cpus: c.HostConfig.NanoCpus > 0 ? c.HostConfig.NanoCpus / 1e9 : defaults.cpus, pids: c.HostConfig.PidsLimit && c.HostConfig.PidsLimit > 0 ? c.HostConfig.PidsLimit : defaults.pids }, oomKills: 0 };
     }
     const current = state[id]!;
     const authorization = c.Config.Labels?.[workspaceDeviceAuthorizationLabel];
@@ -244,21 +268,40 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
     configurePolicy(input: WorkspaceMemoryPolicyChange) { return serialize("resources", async () => {
       if (closing) throw Error("System resource control is stopping");
       const changes = Value.Parse(workspaceMemoryPolicyChangeSchema, input); await load();
-      if (changes.maximumMemory > capacity) throw Error(`RAM cap exceeds the installation capacity of ${capacity} bytes.`);
-      if (changes.defaultPids !== undefined && changes.defaultPids > pidsCapacity) throw Error("Default task limit exceeds the installation task budget.");
+      const selected = <T>(change: T | null | undefined, current: T | undefined) => change === undefined ? current : change === null ? undefined : change;
+      const nextPolicy = {
+        maximumMemory: changes.maximumMemory ?? configuredMaximumMemory,
+        defaultPids: selected(changes.defaultPids, configuredDefaultPids),
+        sharedSwap: configuredSharedSwap,
+        defaultMemory: selected(changes.defaultMemory, configuredDefaultMemory),
+        defaultCpus: selected(changes.defaultCpus, configuredDefaultCpus),
+        defaultAdditionalSwap: selected(changes.defaultAdditionalSwap, configuredDefaultAdditionalSwap),
+        defaultDiskGiB: selected(changes.defaultDiskGiB, configuredDefaultDiskGiB),
+      };
+      if (changes.maximumMemory !== undefined && changes.maximumMemory > capacity) throw Error(`RAM cap exceeds the installation capacity of ${capacity} bytes.`);
+      const nextBudget = Math.min(capacity, nextPolicy.maximumMemory ?? capacity);
+      if (nextPolicy.defaultMemory !== undefined && nextPolicy.defaultMemory > nextBudget) throw Error(`Default RAM limit exceeds the per-workspace maximum of ${nextBudget} bytes.`);
+      if (nextPolicy.defaultCpus !== undefined && nextPolicy.defaultCpus > options.cpus) throw Error("Default CPU limit exceeds the installation's effective CPU capacity.");
+      if (nextPolicy.defaultAdditionalSwap !== undefined && ((options.swapSupported === false && nextPolicy.defaultAdditionalSwap > 0) || nextPolicy.defaultAdditionalSwap > swapBudget)) throw Error("Default additional swap exceeds the installation's shared workload swap capacity.");
+      if (nextPolicy.defaultPids !== undefined && nextPolicy.defaultPids > pidsCapacity) throw Error("Default task limit exceeds the installation task budget.");
       const all = await containers();
-      const conflicts = await conflictingSavedLimits(all, limits => limits.memory > changes.maximumMemory);
+      const conflicts = nextBudget < budget ? await conflictingSavedLimits(all, limits => limits.memory > nextBudget) : new Set<string>();
       for (const c of all) {
+        // Materialise every pre-existing default before changing what new IDs receive.
         const saved = entry(c);
-        if ((saved.managed && saved.limits.memory > changes.maximumMemory) || (c.State.Running && (c.HostConfig.Memory === 0 || c.HostConfig.Memory > changes.maximumMemory))) conflicts.add(idOf(c)!);
+        if (nextBudget < budget && ((saved.managed && saved.limits.memory > nextBudget) || (c.State.Running && (c.HostConfig.Memory === 0 || c.HostConfig.Memory > nextBudget)))) conflicts.add(idOf(c)!);
       }
       if (conflicts.size) throw Error(`Lower workspace RAM limits before reducing the global cap: ${[...conflicts].sort().join(", ")}. No running limits were changed.`);
-      // Preserve existing workspace defaults before changing the default for new IDs.
       await save();
-      const nextPids = changes.defaultPids ?? configuredDefaultPids;
-      await savePolicy(changes.maximumMemory, nextPids, configuredSharedSwap);
-      configuredDefaultPids = nextPids; defaults.pids = Math.min(nextPids ?? baseDefaults.pids, pidsCapacity);
-      configuredMaximumMemory = changes.maximumMemory; budget = changes.maximumMemory; defaults.memory = Math.min(baseDefaults.memory, budget);
+      await savePolicy(nextPolicy);
+      configuredMaximumMemory = nextPolicy.maximumMemory;
+      configuredDefaultPids = nextPolicy.defaultPids;
+      configuredDefaultMemory = nextPolicy.defaultMemory;
+      configuredDefaultCpus = nextPolicy.defaultCpus;
+      configuredDefaultAdditionalSwap = nextPolicy.defaultAdditionalSwap;
+      configuredDefaultDiskGiB = nextPolicy.defaultDiskGiB;
+      budget = nextBudget;
+      refreshDefaults();
       return memoryPolicy();
     }); },
     configureSharedSwap(input: WorkspaceSharedSwapChange) { return serialize("resources", async () => {
@@ -270,7 +313,7 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
       if (!control) {
         if (next !== undefined) throw new Error("The Docker host does not provide Linux swap controls");
         if (configuredSharedSwap !== undefined) {
-          await savePolicy(configuredMaximumMemory, configuredDefaultPids, undefined);
+          await savePolicy({ ...storedPolicy(), sharedSwap: undefined });
           configuredSharedSwap = undefined;
         }
         return memoryPolicy();
@@ -278,6 +321,7 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
       swapBudget = await control.apply(next, {
         async check(effective) {
           if (effective >= swapBudget) return;
+          if (configuredDefaultAdditionalSwap !== undefined && configuredDefaultAdditionalSwap > effective) throw new Error("Lower the default additional swap before reducing the shared workload swap pool.");
           const extra = (limits: WorkspaceResourceLimits) => limits.memorySwap === -1 ? Infinity : limits.memorySwap - limits.memory;
           const all = await containers();
           const conflicts = await conflictingSavedLimits(all, limits => extra(limits) > effective);
@@ -287,9 +331,10 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
           }
           if (conflicts.size) throw new Error(`Lower the additional swap limits for these workspaces first: ${[...conflicts].sort().join(", ")}.`);
         },
-        save: () => savePolicy(configuredMaximumMemory, configuredDefaultPids, next),
+        save: () => savePolicy({ ...storedPolicy(), sharedSwap: next }),
       });
       configuredSharedSwap = next;
+      refreshDefaults();
       return memoryPolicy();
     }); },
     inspect(workspaceId: string) { return serialize("resources",async()=>{ await load(); const all=await containers(),c=all.find(c=>idOf(c)===workspaceId);if(!c)throw Error("Workspace resource target not found");return snapshot(c,all); }); },

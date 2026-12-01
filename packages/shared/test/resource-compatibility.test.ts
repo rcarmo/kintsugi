@@ -3,7 +3,7 @@ import { mkdir,mkdtemp,rm,writeFile } from "node:fs/promises";
 import {join} from "node:path";
 import {tmpdir} from "node:os";
 import { requiredAppResourceStateVersion,requiredResourceStateVersion,assertResourceStateCompatible } from "../src/resource-compatibility.ts";
-import {resourcePolicyVersionLabel,systemVersionLabel} from "../src/system-version.ts";
+import {resourcePolicyVersionLabel,systemVersionLabel,workspaceResourceDefaultsResourceVersion,workspaceResourceDefaultsSystemVersion} from "../src/system-version.ts";
 
 test("configured resource markers require a reader without changing network format or empty-install compatibility",async()=>{
   const root=await mkdtemp(join(tmpdir(),"resource-compatibility-"));const app=join(root,"app"),directory=join(app,"workspaces","fixture","metadata");
@@ -45,6 +45,20 @@ test("saved task defaults and overrides fence pre-task-policy app and System ima
   await writeFile(join(root,"workspaces/one/metadata/resource-policy.json"),JSON.stringify({version:3}));
   expect(await requiredAppResourceStateVersion(root)).toBe(3);
  }finally{await rm(root,{recursive:true,force:true});}
+});
+
+test("saved installation defaults prevent either image from downgrading without a compatible reader", async () => {
+  const root = await mkdtemp(join(tmpdir(), "workspace-defaults-compatibility-"));
+  try {
+    await writeFile(join(root, "workspace-resource-policy.json"), JSON.stringify({ version: workspaceResourceDefaultsResourceVersion, defaultCpus: 1.5, defaultDiskGiB: 16 }));
+    const required = await requiredAppResourceStateVersion(root);
+    expect(required).toBe(workspaceResourceDefaultsResourceVersion);
+    const app = { [resourcePolicyVersionLabel]: String(required) };
+    const system = { [systemVersionLabel]: String(workspaceResourceDefaultsSystemVersion) };
+    expect(() => assertResourceStateCompatible(required, app, system)).not.toThrow();
+    expect(() => assertResourceStateCompatible(required, { [resourcePolicyVersionLabel]: String(required - 1) }, system)).toThrow();
+    expect(() => assertResourceStateCompatible(required, app, { [systemVersionLabel]: String(workspaceResourceDefaultsSystemVersion - 1) })).toThrow();
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 test("published workspace disk images fence downgrades even without app metadata", async () => {

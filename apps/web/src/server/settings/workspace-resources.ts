@@ -36,6 +36,36 @@ function renderSharedSwap(swap: WorkspaceMemoryPolicySnapshot["sharedSwap"]): st
     ${configured === undefined ? "" : reset}`;
 }
 
+function defaultField(name: string, label: string, current: number | undefined, configured: number | undefined, min: number, max: number, step = "1"): string {
+  const value = configured === undefined ? "" : ` value="${configured}"`;
+  const placeholder = current === undefined ? "Automatic" : `Automatic (${current})`;
+  const effective = configured !== undefined && current !== undefined && configured !== current
+    ? `<small>Effective for new workspaces: ${current}</small>` : "";
+  return `<label class="settings-field"><span class="settings-field-label">${label}</span><input class="text-field" name="${name}" type="number" min="${min}" max="${max}" step="${step}"${value} placeholder="${placeholder}">${effective}</label>`;
+}
+
+function renderDefaults(policy: WorkspaceMemoryPolicySnapshot): string {
+  if (policy.defaultCpus === undefined || policy.defaultDiskGiB === undefined || policy.defaultAdditionalSwap === undefined) {
+    const notice = `<h3>Defaults for new workspaces</h3><p>Default RAM: ${Math.floor(policy.defaultMemory / MiB)} MiB. Update System to edit RAM, CPU, per-workspace swap and storage defaults.</p>`;
+    if (policy.defaultPids === undefined || policy.pidsCapacity === undefined) return notice;
+    return `${notice}<form method="post" action="/settings/workspace-resources" data-turbo="true">
+      <input type="hidden" name="maximumMemoryMiB" value="${policy.maximumMemory / MiB}">
+      <label class="settings-field"><span class="settings-field-label">Default task limit per workspace</span><input class="text-field" name="defaultPids" type="number" min="128" max="${policy.pidsCapacity}" step="1" value="${policy.defaultPids}" required></label>
+      ${buttonHtml({ type: "submit", variant: "primary", content: { kind: "caption", caption: "Save task default" } })}</form>`;
+  }
+  const inMiB = (bytes: number | undefined) => bytes === undefined ? undefined : bytes / MiB;
+  return `<h3>Defaults for new workspaces</h3>
+    <p>Leave a field blank to use its automatic setting. These defaults do not change existing workspaces or reserve capacity. Use Workspace Properties to change an existing workspace.</p>
+    <form method="post" action="/settings/workspace-resources" data-turbo="true">
+      ${defaultField("defaultMemoryMiB", "RAM (MiB)", inMiB(policy.defaultMemory), inMiB(policy.configuredDefaultMemory), 6, 1024 ** 2, "any")}
+      ${defaultField("defaultCpus", "CPU limit (cores)", policy.defaultCpus, policy.configuredDefaultCpus, 0.01, 1024, "any")}
+      ${defaultField("defaultPids", "Task limit (processes and threads)", policy.defaultPids, policy.configuredDefaultPids, 128, 1048576)}
+      ${defaultField("defaultAdditionalSwapMiB", "Additional swap (MiB)", inMiB(policy.defaultAdditionalSwap), inMiB(policy.configuredDefaultAdditionalSwap), 0, 1024 ** 2, "any")}
+      ${defaultField("defaultDiskGiB", "Initial managed storage for files (GiB)", policy.defaultDiskGiB, policy.configuredDefaultDiskGiB, 1, 1024)}
+      <p>Additional swap draws from the shared workload swap below. The storage setting sizes new managed disks; it does not resize existing disks or limit the number of files.</p>
+      ${buttonHtml({ type: "submit", variant: "primary", content: { kind: "caption", caption: "Save workspace defaults" } })}</form>`;
+}
+
 export async function renderWorkspaceResourceSettings(error = "", saved = false, control = backend): Promise<string> {
   let policy: WorkspaceMemoryPolicySnapshot | undefined;
   let unavailable = "";
@@ -43,13 +73,12 @@ export async function renderWorkspaceResourceSettings(error = "", saved = false,
     if (await control.available()) policy = await control.inspect();
     else unavailable = "Update the installation to enable global workspace RAM limits (System compatibility version 4).";
   } catch (failure) { unavailable = errorMessage(failure); }
-  const content = policy ? `<form method="post" action="/settings/workspace-resources" data-turbo="true">
-    <p>This hard cap applies to every workspace, including new workspaces and individual RAM limit changes. It leaves the installation’s shared management and build budget intact.</p>
+  const content = policy ? `${renderDefaults(policy)}<h3>Installation RAM ceiling</h3>
+    <form method="post" action="/settings/workspace-resources" data-turbo="true">
+    <p>This cap limits the RAM that can be configured for any workspace. To lower it, first lower any conflicting workspace limits in Workspace Properties. Saving will not restart workspaces or reduce their limits.</p>
     <label class="settings-field"><span class="settings-field-label">Maximum RAM per workspace (MiB)</span><input class="text-field" name="maximumMemoryMiB" type="number" min="6" max="${policy.capacity / MiB}" step="any" value="${policy.maximumMemory / MiB}" required></label>
-    ${policy.defaultPids !== undefined && policy.pidsCapacity !== undefined ? `<label class="settings-field"><span class="settings-field-label">Default task limit per workspace</span><input class="text-field" name="defaultPids" type="number" min="128" max="${policy.pidsCapacity}" step="1" value="${policy.defaultPids}" required></label><p>Tasks include processes and threads. Starts at 1,024 tasks; new workspaces inherit this setting. Existing limits stay unchanged and can be edited in Workspace Properties. Shared installation task ceiling: ${policy.pidsCapacity}. Limits do not reserve capacity.</p>` : "<p>Update System to compatibility version 5 to edit task defaults.</p>"}
-    <p>Current default: ${Math.floor(policy.defaultMemory / MiB)} MiB. Installation ceiling: ${Math.floor(policy.capacity / MiB)} MiB.</p>
-    <p>To lower this cap, first lower any conflicting workspace limits in Workspace Properties. Saving will not restart workspaces or silently reduce running limits.</p>
-    ${buttonHtml({ type: "submit", variant: "primary", content: { kind: "caption", caption: "Save resource settings" } })}</form>${renderSharedSwap(policy.sharedSwap)}` : `<p>${escapeHtml(unavailable)}</p>`;
+    <p>The installation currently allows up to ${Math.floor(policy.capacity / MiB)} MiB per workspace.</p>
+    ${buttonHtml({ type: "submit", variant: "primary", content: { kind: "caption", caption: "Save RAM ceiling" } })}</form>${renderSharedSwap(policy.sharedSwap)}` : `<p>${escapeHtml(unavailable)}</p>`;
   return `<section class="settings-sec" id="workspace_resource_settings">${error ? `<p class="settings-error" role="alert">${escapeHtml(error)}</p>` : saved ? '<p role="status">Workspace resource settings saved.</p>' : ""}${content}</section>`;
 }
 export async function handleWorkspaceResourceSettings(request: Request, url: URL, control = backend): Promise<Response | undefined> {
@@ -69,10 +98,22 @@ export async function handleWorkspaceResourceSettings(request: Request, url: URL
     if (request.headers.get("content-type")?.includes("application/json")) input = await readJsonObject(request);
     else {
       const data = await request.formData();
-      input = { maximumMemory: Number(data.get("maximumMemoryMiB")) * MiB };
-      if (data.has("defaultPids")) input.defaultPids = Number(data.get("defaultPids"));
+      input = {};
+      for (const [name, property, unit] of [
+        ["maximumMemoryMiB", "maximumMemory", MiB],
+        ["defaultMemoryMiB", "defaultMemory", MiB],
+        ["defaultCpus", "defaultCpus", 1],
+        ["defaultPids", "defaultPids", 1],
+        ["defaultAdditionalSwapMiB", "defaultAdditionalSwap", MiB],
+        ["defaultDiskGiB", "defaultDiskGiB", 1],
+      ] as const) {
+        const value = data.get(name);
+        if (value === null) continue;
+        if (value instanceof File) throw new Error("Resource limits must be numbers.");
+        input[property] = value.trim() ? Number(value) * unit : null;
+      }
     }
-    if (!Value.Check(workspaceMemoryPolicyChangeSchema, input)) throw new Error("Enter a finite RAM cap of at least 6 MiB and a task default of at least 128. Unknown settings are not accepted.");
+    if (!Object.keys(input).length || !Value.Check(workspaceMemoryPolicyChangeSchema, input)) throw new Error("Enter valid resource limits or leave defaults blank for Automatic. The RAM ceiling must be at least 6 MiB.");
     changes = input;
   } catch (error) {
     const message = errorMessage(error);

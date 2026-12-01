@@ -1,7 +1,7 @@
 import { workspaceSwapSystemVersion } from "@kintsugi/shared/system-version";
 import { workspaceSharedSwapChangeSchema, type WorkspaceSharedSwapChange } from "@kintsugi/shared/workspace-resources";
 import { workspaceResourceControlAvailable } from "@kintsugi/core";
-import { workspaceMemoryPolicySystemVersion, workspaceTaskLimitsSystemVersion } from "@kintsugi/shared/system-version";
+import { workspaceMemoryPolicySystemVersion, workspaceResourceDefaultsSystemVersion, workspaceTaskLimitsSystemVersion } from "@kintsugi/shared/system-version";
 import { hostAvailable, readSystemVersion, hostRequest } from "@kintsugi/host/control";
 import { workspaceResourceChangeSchema, workspaceMemoryPolicyChangeSchema, type WorkspaceMemoryPolicyChange, type WorkspaceMemoryPolicySnapshot, type WorkspaceResourceChange, type WorkspaceResourceSnapshot } from "@kintsugi/shared/workspace-resources";
 import { Value } from "typebox/value";
@@ -14,8 +14,12 @@ export async function inspectWorkspaceMemoryPolicy(): Promise<WorkspaceMemoryPol
   return hostRequest({ operation: "resource-policy", action: "inspect" });
 }
 export async function configureWorkspaceMemoryPolicy(changes: WorkspaceMemoryPolicyChange): Promise<WorkspaceMemoryPolicySnapshot> {
-  if (!await workspaceMemoryPolicyAvailable()) throw new Error("Global workspace RAM limits need System compatibility version 4. Update the installation first.");
-  if (changes.defaultPids !== undefined && await readSystemVersion() < workspaceTaskLimitsSystemVersion) throw new Error("Editable task defaults need System compatibility version 5. Update the installation first.");
+  const version = hostAvailable() ? await readSystemVersion() : 0;
+  if (version < workspaceMemoryPolicySystemVersion) throw new Error("Global workspace RAM limits need System compatibility version 4. Update the installation first.");
+  const extended = changes.maximumMemory === undefined || changes.defaultPids === null || changes.defaultMemory !== undefined
+    || changes.defaultCpus !== undefined || changes.defaultAdditionalSwap !== undefined || changes.defaultDiskGiB !== undefined;
+  if (extended && version < workspaceResourceDefaultsSystemVersion) throw new Error(`Workspace defaults need System compatibility version ${workspaceResourceDefaultsSystemVersion}. Update the installation first.`);
+  if (changes.defaultPids !== undefined && version < workspaceTaskLimitsSystemVersion) throw new Error("Editable task defaults need System compatibility version 5. Update the installation first.");
   return hostRequest({ operation: "resource-policy", action: "configure", changes: Value.Parse(workspaceMemoryPolicyChangeSchema, changes) });
 }
 

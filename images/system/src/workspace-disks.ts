@@ -9,6 +9,7 @@ export function createWorkspaceDisks(options: {
   imageRoot?: string;
   command(args: string[]): Promise<string>;
   containerExists(id: string): Promise<boolean>;
+  defaultDiskGiB?: () => number | Promise<number>;
 }) {
   const mounts = options.mountRoot ?? workspaceDiskRoot;
   const images = options.imageRoot ?? join("/data/supervisor", workspaceDiskImageDirectory);
@@ -54,10 +55,12 @@ export function createWorkspaceDisks(options: {
   }
   async function createImage(id: string) {
     const temporary = temporaryImage(id);
+    const limitGiB = await options.defaultDiskGiB?.() ?? defaultWorkspaceDiskGiB;
+    if (!Number.isInteger(limitGiB) || limitGiB < 1 || limitGiB > 1024) throw new Error("Enter a default disk size between 1 and 1024 GiB");
     // Only unpublished images may be discarded after an interrupted format.
     await rm(temporary, { force: true });
     const fd = await open(temporary, "wx", 0o600);
-    try { await fd.truncate(defaultWorkspaceDiskGiB * GiB); }
+    try { await fd.truncate(limitGiB * GiB); }
     finally { await fd.close(); }
     try {
       await run(["mkfs.ext4", "-q", "-F", "-m", "0", temporary]);

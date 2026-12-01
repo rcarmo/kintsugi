@@ -236,6 +236,50 @@ test("global RAM cap includes managed allocations whose containers are temporari
   await expect(control.configurePolicy({ maximumMemory: GiB })).resolves.toMatchObject({ maximumMemory: GiB });
 }));
 
+test("global resource defaults apply only to new workspaces and preserve an automatic RAM cap", () => fixture(async f => {
+  const MiB = 1024 ** 2;
+  const control = f.create(512 * MiB);
+  await control.reconcile();
+  const before = await control.inspect("a");
+  const policy = await control.configurePolicy({ defaultMemory: 2 * GiB, defaultCpus: 2, defaultAdditionalSwap: 256 * MiB, defaultDiskGiB: 12, defaultPids: 2048 });
+  expect(policy).toMatchObject({ maximumMemory: Math.floor(8 * GiB * .8), configuredMaximumMemory: undefined, defaultMemory: 2 * GiB, configuredDefaultMemory: 2 * GiB, defaultCpus: 2, configuredDefaultCpus: 2, cpuCapacity: 6, defaultAdditionalSwap: 256 * MiB, configuredDefaultAdditionalSwap: 256 * MiB, defaultDiskGiB: 12, configuredDefaultDiskGiB: 12, defaultPids: 2048, configuredDefaultPids: 2048 });
+  expect((await control.inspect("a")).desired).toEqual(before.desired);
+  f.containers.push(container("new"));
+  await control.admit("new");
+  expect(f.containers.at(-1)!.HostConfig).toMatchObject({ Memory: 2 * GiB, MemorySwap: 2 * GiB + 256 * MiB, NanoCpus: 2e9, PidsLimit: 2048 });
+  const saved = JSON.parse(await readFile(join(f.directory, "global-policy.json"), "utf8"));
+  expect(saved).toEqual({ version: 6, defaultMemory: 2 * GiB, defaultCpus: 2, defaultAdditionalSwap: 256 * MiB, defaultDiskGiB: 12, defaultPids: 2048 });
+  expect(await f.create(512 * MiB).policy()).toMatchObject({ configuredMaximumMemory: undefined, defaultMemory: 2 * GiB, defaultCpus: 2, defaultAdditionalSwap: 256 * MiB, defaultDiskGiB: 12, defaultPids: 2048 });
+  const precise = await control.configurePolicy({ defaultCpus: 1.1234567899 });
+  expect(precise).toMatchObject({ defaultCpus: 1.123456789, configuredDefaultCpus: 1.1234567899 });
+  f.containers.push(container("precise"));
+  await control.admit("precise");
+  expect(f.containers.at(-1)!.HostConfig.NanoCpus).toBe(1123456789);
+}));
+
+test("null restores Automatic resource defaults without pinning a RAM cap or changing existing allocations", () => fixture(async f => {
+  const MiB = 1024 ** 2;
+  const control = f.create(512 * MiB);
+  await control.configurePolicy({ defaultMemory: 2 * GiB, defaultCpus: 2, defaultAdditionalSwap: 256 * MiB, defaultDiskGiB: 16, defaultPids: 2048 });
+  f.containers.push(container("new"));
+  await control.admit("new");
+  const before = await control.inspect("new");
+  const automatic = await control.configurePolicy({ defaultMemory: null, defaultCpus: null, defaultAdditionalSwap: null, defaultDiskGiB: null, defaultPids: null });
+  expect(automatic).toMatchObject({ configuredMaximumMemory: undefined, defaultMemory: 4 * GiB, configuredDefaultMemory: undefined, defaultCpus: 4, configuredDefaultCpus: undefined, defaultAdditionalSwap: 0, configuredDefaultAdditionalSwap: undefined, defaultDiskGiB: 8, configuredDefaultDiskGiB: undefined, defaultPids: 1024, configuredDefaultPids: undefined });
+  expect((await control.inspect("new")).desired).toEqual(before.desired);
+  expect(await Bun.file(join(f.directory, "global-policy.json")).exists()).toBe(false);
+}));
+
+test("global defaults reject RAM, CPU and shared-swap values that new workspaces cannot use", () => fixture(async f => {
+  const control = f.create(512 * 1024 ** 2);
+  await expect(control.configurePolicy({ defaultMemory: 7 * GiB })).rejects.toThrow("per-workspace maximum");
+  await expect(control.configurePolicy({ defaultCpus: 7 })).rejects.toThrow("effective CPU capacity");
+  await expect(control.configurePolicy({ defaultAdditionalSwap: 513 * 1024 ** 2 })).rejects.toThrow("shared workload swap capacity");
+  expect((await control.policy()).defaultAdditionalSwap).toBe(0);
+  await control.configurePolicy({ maximumMemory: 3 * GiB, defaultMemory: 2 * GiB });
+  await expect(control.configurePolicy({ maximumMemory: GiB })).rejects.toThrow("Default RAM limit");
+}));
+
 test("task defaults persist for new workspaces without resizing existing containers", () => fixture(async f => {
   const control=f.create();await control.reconcile();const before=f.calls.length;
   const policy=await control.configurePolicy({maximumMemory:4*GiB,defaultPids:2048});
@@ -417,6 +461,28 @@ test("shared swap changes preserve RAM, task defaults and individual swap limits
   expect(JSON.parse(await readFile(path, "utf8"))).toEqual({ version: 3, maximumMemory: 2 * GiB, defaultPids: 512 });
 }));
 
+
+test("reducing shared swap also protects the configured default for new workspaces", () => fixture(async f => {
+  const MiB = 1024 ** 2;
+  let effective = 0;
+  const swapControl: WorkspaceSwapControl = {
+    systemLimit: () => effective,
+    async inspect() { return { maximum: 1024 * MiB, automatic: 0, effective }; },
+    async apply(next, change) {
+      const limit = next ?? 0;
+      await change?.check(limit);
+      await change?.save();
+      effective = limit;
+      return limit;
+    },
+  };
+  const control = f.create(0, true, undefined, undefined, undefined, swapControl);
+  await control.configureSharedSwap({ sharedSwap: 512 * MiB });
+  await control.configurePolicy({ defaultAdditionalSwap: 256 * MiB });
+  await expect(control.configureSharedSwap({ sharedSwap: 128 * MiB })).rejects.toThrow("default additional swap");
+  await control.configurePolicy({ defaultAdditionalSwap: null });
+  expect((await control.configureSharedSwap({ sharedSwap: 128 * MiB })).defaultAdditionalSwap).toBe(0);
+}));
 
 test("reset clears a persisted swap policy on a host without swap controls", () => fixture(async f => {
   // Use the fixture's policy path when the platform provides no swap controller.

@@ -177,7 +177,7 @@ async function renderProperties(id:string,title:string,backend:WorkspaceResource
       ${error?`<p class="settings-error" role="alert">${e(error)}</p>`:""}
       ${notice?`<p role="status">${e(notice)}</p>`:""}
       <section><div class="workspace-properties-toolbar"><h3>Overview</h3>${refresh}</div>${usage}${diagnostics}</section>
-      ${s?`<section><h3>Resource limits</h3>${limitStatus}${resourceForm}${more("Applied limits and shared capacity",appliedLimits+capacity)}</section>`:""}
+      ${s?`<section><h3>Resource limits</h3><p>Changes here apply only to this workspace. Set defaults for new workspaces in <a href="/settings?section=workspace-resources" data-turbo-frame="_top">Workspace resources</a>.</p>${limitStatus}${resourceForm}${more("Applied limits and shared capacity",appliedLimits+capacity)}</section>`:""}
       <section><h3>Storage</h3>${diskForm}</section>
       ${devices}
       <section><h3>Workspace network</h3>${networkStatus}${networkForm}${appliedNetwork}</section>
