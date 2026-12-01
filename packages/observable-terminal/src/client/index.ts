@@ -598,9 +598,10 @@ async function initializeTerminalViewer(options: ObservableTerminalViewerOptions
         });
         if (pasteGeneration === "timeout") return "uncertain";
         if (pasteGeneration === undefined) return "failed";
-        // Fence before the Enter write: a reconnect after paste must never put
-        // Enter on a different terminal attachment.
-        if (connection.state !== "connected" || connection.generation !== pasteGeneration) return "uncertain";
+        // Keep Gespenst/TUI paste processing ahead of submission. Recheck the
+        // generation before Enter so reconnect can never move it to another PTY.
+        await new Promise(resolve => setTimeout(resolve, 100));
+        if (!term.element.isConnected || connection.state !== "connected" || connection.generation !== pasteGeneration) return "uncertain";
         const enterGeneration = connection.send("\r");
         return enterGeneration === pasteGeneration ? "sent" : "uncertain";
       },
