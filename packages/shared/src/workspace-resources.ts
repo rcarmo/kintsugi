@@ -36,7 +36,7 @@ export interface WorkspaceMemoryPolicySnapshot {
   defaultPids?: number;
   configuredDefaultPids?: number;
   pidsCapacity?: number;
-  sharedSwap?: { effective: number; maximum: number; automatic: number; configured?: number };
+  sharedSwap?: { effective: number; maximum: number; automatic: number; configured?: number; unavailable?: true };
 }
 export interface WorkspaceResourceUsage {
   tasks?: number;

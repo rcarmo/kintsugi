@@ -6,7 +6,7 @@ import { Value } from "typebox/value";
 import type { JsonObject } from "../../../packages/core/src/json.ts";
 import { isJsonObject } from "../../../packages/core/src/json-request.ts";
 import { readTextIfExists, writeJsonAtomic } from "../../../packages/core/src/fs.ts";
-import { workspaceBaseImageLabel, workspaceDeviceAuthorizationLabel, workspaceDeviceBackupPrefix, workspaceDeviceCandidatePrefix, workspaceDeviceChangeMarkers, workspaceDeviceSnapshotLabel, workspaceDeviceSnapshotPattern, workspaceDeviceVolumeNames, workspaceDeviceVolumesLabel, workspaceGpuLabel, type WorkspaceDeviceChange } from "../../../packages/shared/src/workspace-devices.ts";
+import { workspaceBaseImageLabel, workspaceDeviceAuthorizationLabel, workspaceDeviceBackupPrefix, workspaceDeviceCandidatePrefix, workspaceDeviceChangeMarkers, workspaceDeviceSnapshotLabel, workspaceDeviceSnapshotPattern, workspaceDeviceVolumeNames, workspaceDeviceVolumesLabel, workspaceGpuCdiLabel, workspaceGpuLabel, type WorkspaceDeviceChange } from "../../../packages/shared/src/workspace-devices.ts";
 import { workspaceMaliGpu as mali } from "../../../packages/shared/src/workspace-gpu.ts";
 import { usbApprovalReceipt, usbCdiDevice, workspaceUsbGrantLabel, workspaceUsbLabel } from "../../../packages/shared/src/workspace-usb.ts";
 import { requireWorkspaceGpuProfile, workspaceGpuGroupsScript, workspaceGpuProfiles } from "../../../packages/workspace/src/gpu.ts";
@@ -53,20 +53,41 @@ export function replacementConfiguration(container: Container, id: string, chang
   const anonymousVolumes = new Set(workspaceDeviceVolumeNames(labels[workspaceDeviceVolumesLabel]));
   const usbDevice = usbCdiDevice(id);
   let groups: number[] | undefined;
+  const hadGpu = labels[workspaceGpuLabel] !== undefined;
+  const isDirectGpu = (device: JsonObject) => /^\/dev\/(dri\/renderD\d+|accel\/accel\d+|mali\d+|kfd)$/.test(String(device.PathInContainer));
+  const removeCdi = (id: string) => {
+    requests = requests.flatMap(request => {
+      if (request.Driver !== "cdi" || !Array.isArray(request.DeviceIDs) || !request.DeviceIDs.includes(id)) return [request];
+      const remaining = request.DeviceIDs.filter(value => value !== id);
+      return remaining.length ? [{ ...request, DeviceIDs: remaining }] : [];
+    });
+  };
   if (change.gpu !== undefined) {
-    if (labels[workspaceGpuLabel]) {
-      // Prior releases used direct mappings or one CDI request only for the GPU grant.
-      devices = devices.filter(device => !String(device.PathInContainer).match(/^\/dev\/(dri\/renderD\d+|accel\/accel\d+|mali\d+|kfd)$/));
-      requests = requests.filter(request => request.Driver !== "cdi" || (Array.isArray(request.DeviceIDs) && request.DeviceIDs.includes(usbDevice)));
+    if (hadGpu) {
+      const knownGpu = labels[workspaceGpuCdiLabel];
+      if (knownGpu !== undefined) removeCdi(knownGpu);
+      else if (devices.some(isDirectGpu)) devices = devices.filter(device => !isDirectGpu(device));
+      else {
+        // Older Kintsugi stored one GPU CDI ID without an identifying label.
+        const candidates = new Set(requests.flatMap(request => request.Driver === "cdi" && Array.isArray(request.DeviceIDs) ? request.DeviceIDs.filter(id => id !== usbDevice) : []));
+        if (candidates.size > 1) throw new Error("Cannot distinguish the previous GPU grant from other CDI devices");
+        else if (candidates.size === 1) {
+          const parsed = Value.Parse(Type.String(), candidates.values().next().value);
+          removeCdi(parsed);
+        }
+      }
       mounts = mounts.filter(mount => mount.Target !== mali.libraryTarget && mount.Target !== mali.icdTarget);
     }
     delete labels[workspaceGpuLabel];
+    delete labels[workspaceGpuCdiLabel];
     groups = [];
     if (change.gpu !== null) {
       const profile = requireWorkspaceGpuProfile(profiles.gpu, change.gpu, false);
       labels[workspaceGpuLabel] = profile.id;
-      if ("cdi" in profile) requests.push({ Driver: "cdi", DeviceIDs: [profile.cdi] });
-      else {
+      if ("cdi" in profile) {
+        requests.push({ Driver: "cdi", DeviceIDs: [profile.cdi] });
+        labels[workspaceGpuCdiLabel] = profile.cdi;
+      } else {
         for (const path of profile.devices) devices.push({ PathOnHost: path, PathInContainer: path, CgroupPermissions: "rw" });
         groups = profile.groups;
         if (profile.runtime === "mali-r53p0") mounts.push(
@@ -77,7 +98,7 @@ export function replacementConfiguration(container: Container, id: string, chang
     }
   }
   if (change.usb !== undefined) {
-    requests = requests.filter(request => request.Driver !== "cdi" || !Array.isArray(request.DeviceIDs) || !request.DeviceIDs.includes(usbDevice));
+    removeCdi(usbDevice);
     delete labels[workspaceUsbLabel];
     delete labels[workspaceUsbGrantLabel];
     // A new approval must not inherit a detached decision from a previous grant.
@@ -108,7 +129,7 @@ export function replacementConfiguration(container: Container, id: string, chang
     }
   }
   if (groups !== undefined && container.Mounts.some(({ Destination: mounted }) =>
-    ["/etc/kintsugi/device-groups.sh", "/etc/systemd/system/kintsugi-tmux.service.d/90-workspace-devices.conf"].some(path =>
+    ["/etc/kintsugi/device-groups.sh", "/etc/kintsugi/gpu-memberships", "/etc/systemd/system/kintsugi-tmux.service.d/90-workspace-devices.conf"].some(path =>
       mounted === "/" || path === mounted || path.startsWith(`${mounted}/`)))) throw new Error("A workspace mount overlaps the GPU group configuration");
   if (anonymousVolumes.size) labels[workspaceDeviceVolumesLabel] = [...anonymousVolumes].join(",");
   const endpoints: JsonObject = {};
@@ -147,16 +168,17 @@ export function createWorkspaceDeviceReplacer(options: { directory?: string; mar
   async function request(method: string, path: string, body?: JsonObject) {
     return fetch(`http://docker${path}`, { unix: socket, method, headers: body === undefined ? undefined : { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(60_000) });
   }
-  async function snapshotWorkspace(source: Container, snapshot: string) {
+  async function snapshotWorkspace(source: Container, snapshot: string, dropsLabels: boolean) {
     const info = await request("GET", "/info");
     if (!info.ok) throw new Error(`Could not identify Docker storage (HTTP ${info.status})`);
     const { Driver } = Value.Parse(driverSchema, await info.json());
-    if (Driver !== "erofs") {
+    if (Driver !== "erofs" && !dropsLabels) {
       await command(["docker", "--host", `unix://${socket}`, "commit", "--no-pause", "--change", `LABEL ${snapshotKindLabel}`, source.Id, snapshot], undefined, snapshotTimeout);
       return;
     }
-    // EROFS's containerd differ cannot commit the active workspace layer. Its
-    // export path can read the merged filesystem, without exporting volumes.
+    // EROFS cannot commit this layer. Also, Docker merges committed image labels
+    // back into the new container, reviving a removed grant. Export only the
+    // filesystem in either case; the create request restores the desired config.
     const signal = AbortSignal.timeout(snapshotTimeout);
     const exported = await fetch(`http://docker/containers/${source.Id}/export`, { unix: socket, signal });
     if (!exported.ok || !exported.body) throw new Error(`Could not export the parked workspace (HTTP ${exported.status})`);
@@ -257,10 +279,14 @@ export function createWorkspaceDeviceReplacer(options: { directory?: string; mar
         await saveJournal(id, journal);
         // The snapshot is private and never published. Mounted data is reused
         // by the replacement rather than copied into the snapshot.
-        await snapshotWorkspace(source, snapshot);
+        const dropsLabels = Object.keys(source.Config.Labels).some(label => !Object.hasOwn(body.Labels, label));
+        await snapshotWorkspace(source, snapshot, dropsLabels);
         await operation("POST", `/containers/create?name=${encodeURIComponent(candidate)}`, "create the replacement workspace", body);
         const target = await inspect(candidate);
         if (!target) throw new Error("Docker did not retain the replacement workspace");
+        for (const label of [workspaceGpuLabel, workspaceGpuCdiLabel, workspaceUsbLabel, workspaceUsbGrantLabel]) {
+          if (target.Config.Labels[label] !== body.Labels[label]) throw new Error("Docker did not apply the replacement device grants");
+        }
         if (groups !== undefined) {
           const staging = await mkdtemp(join(tmpdir(), "kintsugi-device-groups-"));
           try {
@@ -268,7 +294,7 @@ export function createWorkspaceDeviceReplacer(options: { directory?: string; mar
             const dropIn = join(staging, "systemd", "system", "kintsugi-tmux.service.d");
             await mkdir(config, { recursive: true });
             await mkdir(dropIn, { recursive: true });
-            await writeFile(join(config, "device-groups.sh"), `#!/bin/sh\nset -eu\n${workspaceGpuGroupsScript(groups)}\n`);
+            await writeFile(join(config, "device-groups.sh"), `#!/bin/sh\nset -eu\n${workspaceGpuGroupsScript(groups, true, source.Config.Labels[workspaceGpuLabel] !== undefined)}\n`);
             await writeFile(join(dropIn, "90-workspace-devices.conf"), "[Service]\nExecStartPre=+/bin/sh /etc/kintsugi/device-groups.sh\n");
             await command(["docker", "--host", `unix://${socket}`, "cp", `${staging}/.`, `${target.Id}:/etc/`]);
           } finally { await rm(staging, { force: true, recursive: true }); }

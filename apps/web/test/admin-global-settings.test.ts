@@ -150,4 +150,14 @@ test("shared swap is available only to the security scope on the admin API", () 
   const path = "/settings/workspace-resources/swap";
   expect((await call(path, "POST", {}, configuration.secret)).status).toBe(403);
   expect((await call(path, "POST", {}, security.secret)).status).toBe(400);
+  // Valid data reaches the application handler, where this fixture has no System.
+  for (const [route, values] of [[path, { sharedSwap: null }], ["/settings/workspace-resources", { maximumMemory: 1024 ** 3, defaultPids: 512 }]] as const) {
+    const result = await call(route, "POST", values, security.secret);
+    expect(result.status).toBe(409);
+    expect((await result.json()).error.code).toBe("workspace_resource_policy_refused");
+  }
+}));
+
+test("shared swap permissions do not extend to workspace hardware grants", () => fixture(async ({ call }) => {
+  expect((await call("/workspaces/existing/devices", "POST", { gpu: null })).status).toBe(404);
 }));

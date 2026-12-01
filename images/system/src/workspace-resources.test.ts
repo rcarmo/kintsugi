@@ -232,6 +232,8 @@ test("global RAM cap includes managed allocations whose containers are temporari
   const control = f.create(); await control.configure("a", { memory: 3 * GiB, additionalSwap: 0, cpus: 1 });
   f.containers.shift();
   await expect(control.configurePolicy({ maximumMemory: GiB })).rejects.toThrow("a");
+  await Bun.write(join(f.directory, "app", "workspaces", "identity-tombstones.json"), JSON.stringify(["host\0a"]));
+  await expect(control.configurePolicy({ maximumMemory: GiB })).resolves.toMatchObject({ maximumMemory: GiB });
 }));
 
 test("task defaults persist for new workspaces without resizing existing containers", () => fixture(async f => {
@@ -400,10 +402,30 @@ test("shared swap changes preserve RAM, task defaults and individual swap limits
   expect(() => assertResourceStateCompatible(workspaceSwapResourceVersion, { [resourcePolicyVersionLabel]: String(workspaceSwapResourceVersion) }, { [systemVersionLabel]: "8" })).toThrow("resource-aware");
   const restarted = f.create(0, true, undefined, undefined, undefined, swapControl);
   expect((await restarted.policy()).sharedSwap?.configured).toBe(1024 * MiB);
-  await restarted.configure("a", { memory: 512 * MiB, additionalSwap: 0, cpus: 1, pids: 512 });
+  f.containers.shift();
+  await expect(restarted.configureSharedSwap({ sharedSwap: null })).rejects.toThrow("these workspaces first: a");
+  await Bun.write(join(f.directory, "app", "workspaces", "identity-tombstones.json"), JSON.stringify(["host\0a"]));
+  const legacy = f.containers[0]!;
+  legacy.HostConfig.Memory = 512 * MiB;
+  legacy.HostConfig.MemorySwap = 640 * MiB;
+  await expect(restarted.configureSharedSwap({ sharedSwap: null })).rejects.toThrow("these workspaces first: b");
+  await restarted.configure("b", { memory: 512 * MiB, additionalSwap: 0, cpus: 1, pids: 512 });
   await restarted.configureSharedSwap({ sharedSwap: null });
   const saved = await restarted.policy();
   expect(saved).toMatchObject({ maximumMemory: 2 * GiB, defaultPids: 512, sharedSwap: { effective: 0 } });
   expect(saved.sharedSwap?.configured).toBeUndefined();
   expect(JSON.parse(await readFile(path, "utf8"))).toEqual({ version: 3, maximumMemory: 2 * GiB, defaultPids: 512 });
+}));
+
+
+test("reset clears a persisted swap policy on a host without swap controls", () => fixture(async f => {
+  // Use the fixture's policy path when the platform provides no swap controller.
+  await Bun.write(join(f.directory, "global-policy.json"), JSON.stringify({ version: workspaceSwapResourceVersion, maximumMemory: GiB, sharedSwap: GiB }));
+  const control = f.create(0, false);
+  expect((await control.policy()).sharedSwap).toMatchObject({ configured: GiB, effective: 0, unavailable: true });
+  await expect(control.configureSharedSwap({ sharedSwap: 0 })).rejects.toThrow("does not provide Linux swap controls");
+  const saved = await control.configureSharedSwap({ sharedSwap: null });
+  expect(saved.sharedSwap).toBeUndefined();
+  expect(saved.configuredMaximumMemory).toBe(GiB);
+  expect(JSON.parse(await readFile(join(f.directory, "global-policy.json"), "utf8"))).toEqual({ version: 2, maximumMemory: GiB });
 }));

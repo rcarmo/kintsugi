@@ -21,6 +21,8 @@ function renderSharedSwap(swap: WorkspaceMemoryPolicySnapshot["sharedSwap"]): st
   const active = Math.floor(swap.effective / MiB);
   const input = configured === undefined ? active : configured / MiB;
   const action = "/settings/workspace-resources/swap";
+  const reset = `<form method="post" action="${action}" data-turbo="true"><input type="hidden" name="automatic" value="1">${buttonHtml({ type: "submit", variant: "secondary", content: { kind: "caption", caption: `Use Docker default (${swap.automatic / MiB} MiB)` } })}</form>`;
+  if (swap.unavailable) return `<h3>Shared workload swap</h3><p>The saved limit is ${input} MiB, but this host does not provide swap controls. You can clear the setting before moving to an older System.</p>${reset}`;
   const status = configured === undefined ? `Using the System container’s default allowance: ${active} MiB.`
     : `Saved: ${input} MiB. Effective: ${active} MiB.`;
   return `<h3>Shared workload swap</h3>
@@ -31,7 +33,7 @@ function renderSharedSwap(swap: WorkspaceMemoryPolicySnapshot["sharedSwap"]): st
       <p>Zero turns off workload swap. Saving applies without restarting workspaces. Per-workspace swap limits are unchanged.</p>
       ${buttonHtml({ type: "submit", variant: "primary", content: { kind: "caption", caption: "Save shared swap" } })}
     </form>
-    ${configured === undefined ? '' : `<form method="post" action="${action}" data-turbo="true"><input type="hidden" name="automatic" value="1">${buttonHtml({ type: "submit", variant: "secondary", content: { kind: "caption", caption: `Use Docker default (${swap.automatic / MiB} MiB)` } })}</form>`}`;
+    ${configured === undefined ? "" : reset}`;
 }
 
 export async function renderWorkspaceResourceSettings(error = "", saved = false, control = backend): Promise<string> {
@@ -73,7 +75,9 @@ export async function handleWorkspaceResourceSettings(request: Request, url: URL
     if (!Value.Check(workspaceMemoryPolicyChangeSchema, input)) throw new Error("Enter a finite RAM cap of at least 6 MiB and a task default of at least 128. Unknown settings are not accepted.");
     changes = input;
   } catch (error) {
-    return jsonResponse({ error: { code: "invalid_workspace_resource_policy", message: errorMessage(error) } }, { status: 400 });
+    const message = errorMessage(error);
+    if (requestAcceptsJson(request)) return jsonResponse({ error: { code: "invalid_workspace_resource_policy", message } }, { status: 400 });
+    return workspacePolicyRefused(request, message, control);
   }
   try {
     const policy = await control.configure(changes);

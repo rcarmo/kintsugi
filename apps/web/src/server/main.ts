@@ -79,8 +79,6 @@ const registry = createWorkspaceRegistry({
   deletionStore: createFileWorkspaceDeletionStore(join(runtimeContext.kintsugiDataDir, "view-state", "workspace-deletions.json")),
 });
 let app: WebApp;
-const usbWorkspaces = new Set<string>();
-workspaceRemovedHandlers.push(id => { usbWorkspaces.delete(id); });
 const workspaceStartupOperations = {
   ensureStarted: ensureWorkspaceStarted,
   stop: stopWorkspaceContainer,
@@ -96,13 +94,8 @@ app = createWebApp({
   events: kintsugiEvents,
   devReload: devReloadFile !== undefined,
   workspaceRemovedHandlers,
-  onWorkspaceDevicesChanged(id, change) {
-    if (change.usb === null) usbWorkspaces.delete(id);
-    else if (change.usb !== undefined) usbWorkspaces.add(id);
-  },
   async provisionWorkspace(id, options) {
     await createWorkspace({ id, events: kintsugiEvents, init: options.init, context: options.context, gpu: options.gpu, usb: options.usb, run: options.run });
-    if (options.usb) usbWorkspaces.add(id);
     for (const hook of provisioningHooks) {
       const work = () => hook.run({ workspaceId: id, creationContext: options.context, events: kintsugiEvents });
       await options.run.step(hook.id, hook.label, work, hook.failurePolicy);
@@ -137,16 +130,21 @@ kintsugiEvents.on("workspace_title_changed", ({ workspaceId, title }) => registr
 // Discover identity and template metadata before serving. Runtime health is checked in the background.
 const persistedWorkspaces = (await listWorkspaces({ inspectImages: false })).workspaces;
 await registry.seed(persistedWorkspaces.map((workspace) => ({ ...workspace, provisioning: !workspace.parked })));
-for (const workspace of persistedWorkspaces) if (workspace.usbProfile) usbWorkspaces.add(workspace.id);
-let syncingUsbParking = false;
-const usbParkingTimer = setInterval(() => {
-  if (syncingUsbParking || !usbWorkspaces.size) return;
-  syncingUsbParking = true;
-  void Promise.all([...usbWorkspaces].map(id => app.syncSystemParking(id))).catch(error => {
-    console.error("Could not refresh USB workspace parking", error);
-  }).finally(() => { syncingUsbParking = false; });
+let syncingSystemParking = false;
+const parkingTimer = setInterval(() => {
+  if (syncingSystemParking) return;
+  const candidates = registry.list().filter(entry => !entry.parked && entry.phase.kind === "runningPhase" && !entry.phase.deletion);
+  syncingSystemParking = true;
+  // Read authoritative markers rather than relying on a device edit's reply:
+  // a committed change can outlive a disconnected browser or app request.
+  void (async () => {
+    for (let offset = 0; offset < candidates.length; offset += 16) {
+      const results = await Promise.allSettled(candidates.slice(offset, offset + 16).map(entry => app.syncSystemParking(entry.id)));
+      for (const result of results) if (result.status === "rejected") console.error("Could not refresh System workspace parking", result.reason);
+    }
+  })().finally(() => { syncingSystemParking = false; });
 }, 2000);
-usbParkingTimer.unref();
+parkingTimer.unref();
 
 for (const module of workspaceModules) {
   await module.initialize?.({
@@ -438,7 +436,7 @@ let hostStopping = false;
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => {
   if (hostStopping) return;
   hostStopping = true;
-  clearInterval(usbParkingTimer);
+  clearInterval(parkingTimer);
   app.stopResourceCollection();
   server.stop();
   for (const listener of adminServers) listener.stop();

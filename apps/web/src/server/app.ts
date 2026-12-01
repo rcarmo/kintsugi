@@ -1,4 +1,3 @@
-import type { WorkspaceDeviceChange } from "@kintsugi/shared/workspace-devices";
 import { workspaceUsbIdSchema } from "@kintsugi/shared/workspace-usb";
 import { workspaceGpuIdSchema } from "@kintsugi/shared/workspace-gpu";
 import { handleWorkspaceDeviceChange, handleWorkspaceProperties, handleWorkspaceResources, type WorkspaceResourceBackend } from "./workspace-properties.ts";
@@ -86,7 +85,6 @@ const jsonStringSchema = Type.String();
 const connectionSettingsLink = actionLinkHtml({ href: "/settings?section=browser-transport", variant: "secondary", content: { kind: "caption", caption: "Connection settings", iconHtml: Icons.Settings }, attributesHtml: 'data-turbo="false"' });
 export interface WebAppDeps {
   workspaceResourceBackend?: WorkspaceResourceBackend;
-  onWorkspaceDevicesChanged?(id: string, change: WorkspaceDeviceChange): void;
   resourceCounters?: typeof import("@kintsugi/workspace").inspectResourceCounters;
   registry: WorkspaceRegistry;
   workspaceModules?: WorkspaceModule[];
@@ -1348,11 +1346,10 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       const entry = requireWorkspace(params[0]!);
       if (entry.phase.deletion || deletingAllWorkspaces || changingDevices.has(entry.id)) throw new KintsugiCoreError("workspace_device_change_refused", "This workspace is already being changed");
       changingDevices.add(entry.id);
-      const changed = (change: WorkspaceDeviceChange) => deps.onWorkspaceDevicesChanged?.(entry.id, change);
       try {
         return await serializePresentationMutation(entry.id, () => url.pathname.endsWith("/properties/devices")
-          ? handleWorkspaceProperties(request, url, entry.id, workspaceTitle(entry), html => surfacePage({kind: "module-modal", dialogHtml: html}), deps.workspaceResourceBackend, { gpu: gpuProfiles, usb: usbProfiles }, changed)
-          : handleWorkspaceDeviceChange(request, entry.id, deps.workspaceResourceBackend, changed));
+          ? handleWorkspaceProperties(request, url, entry.id, workspaceTitle(entry), html => surfacePage({kind: "module-modal", dialogHtml: html}), deps.workspaceResourceBackend, { gpu: gpuProfiles, usb: usbProfiles })
+          : handleWorkspaceDeviceChange(request, entry.id, deps.workspaceResourceBackend));
       } finally { changingDevices.delete(entry.id); }
     }
     if ((params = matchRoute(url, /^\/workspaces\/([^/]+)\/properties(?:\/(?:resources|disk|network|dns))?$/))) {

@@ -943,7 +943,7 @@ case "$action" in
       network_data_version="$(release_plan "$old_system_image" network-data-version 2>>"$log_file")" || fail "Cannot verify network policy compatibility; nothing was replaced"
       case "$network_data_version" in 0|2) ;; *) fail "Invalid network policy compatibility state; nothing was replaced" ;; esac
       resource_data_version="$(release_plan "$old_system_image" resource-data-version 2>>"$log_file")" || fail "Cannot verify resource policy compatibility; nothing was replaced"
-      case "$resource_data_version" in 0|1|2|3|4) ;; *) fail "Resource settings require a newer installer; nothing was replaced" ;; esac
+      case "$resource_data_version" in 0|1|2|3|4|5) ;; *) fail "Resource settings require a newer installer; nothing was replaced" ;; esac
       plan_operation=plan; if [ "$action" = rollback ]; then plan_operation=rollback-plan; fi
       plan="$(release_plan "$old_system_image" "$plan_operation" 2>>"$log_file")" || fail "Cannot read the saved release source; nothing was replaced"
       plan_fields=(); while IFS= read -r field; do plan_fields+=("$field"); done <<<"$plan"
@@ -1147,7 +1147,13 @@ UPDATER_TMPFILES
       docker exec -i "$system_name" docker run --rm -i --network none --mount type=bind,source=/data/app,target=/data/app,readonly --entrypoint bun "$pinned_app" /app/apps/web/scripts/admin-bindings.ts bootstrap --file /dev/stdin --check < "$admin_bootstrap" >>"$log_file" 2>&1 || fail "Invalid admin bootstrap; existing services were retained"
     fi
     if [ "$installed" -eq 1 ]; then
+      was_running="$(docker inspect --format '{{.State.Running}}' "$system_name")"
       run_quiet "Stopping Kintsugi services" docker stop --time 120 "$system_name"
+      # Confirm the preflight against quiesced data, before removing the old container.
+      if ! final_resource_version="$(release_plan "$old_system_image" resource-data-version 2>>"$log_file")" || [ "$final_resource_version" != "$resource_data_version" ]; then
+        if [ "$was_running" = true ]; then run_quiet "Restarting the unchanged Kintsugi services" docker start "$system_name"; fi
+        fail "Workspace resource settings changed or could not be verified during the update. No images were replaced; retry the operation."
+      fi
       run_quiet "Replacing Kintsugi services" docker rm "$system_name"
     fi
     apply_operation=apply; if [ "$action" = rollback ]; then apply_operation=rollback-apply; fi

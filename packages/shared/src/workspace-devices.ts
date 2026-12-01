@@ -12,6 +12,7 @@ export const workspaceDeviceBackupPrefix = "kintsugi-device-backup-";
 export const workspaceDeviceVolumesLabel = "com.kintsugi.device-anonymous-volumes";
 export const workspaceDeviceSnapshotLabel = "com.kintsugi.device-snapshot";
 export const workspaceBaseImageLabel = "com.kintsugi.workspace-base-image";
+export const workspaceGpuCdiLabel = "com.kintsugi.gpu-cdi";
 export const workspaceGpuLabel = "com.kintsugi.gpu";
 export const workspaceDeviceAuthorizationLabel = "com.kintsugi.usb-authorization";
 export const workspaceDeviceSnapshotPattern = /^kintsugi-device-snapshot:[a-f0-9]{32}$/;

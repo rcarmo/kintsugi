@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { workspaceBaseImageLabel, workspaceDeviceAuthorizationLabel, workspaceDeviceBackupPrefix, workspaceDeviceCandidatePrefix, workspaceDeviceVolumesLabel, workspaceGpuLabel } from "../../../packages/shared/src/workspace-devices.ts";
+import { workspaceBaseImageLabel, workspaceDeviceAuthorizationLabel, workspaceDeviceBackupPrefix, workspaceDeviceCandidatePrefix, workspaceDeviceVolumesLabel, workspaceGpuCdiLabel, workspaceGpuLabel } from "../../../packages/shared/src/workspace-devices.ts";
 import { workspaceMaliGpu as mali } from "../../../packages/shared/src/workspace-gpu.ts";
 import { usbCdiDevice, workspaceUsbGrantLabel, workspaceUsbLabel } from "../../../packages/shared/src/workspace-usb.ts";
 import { createWorkspaceDeviceReplacer, replacementConfiguration } from "./workspace-device-replacement.ts";
@@ -92,15 +92,16 @@ for (const prepared of [false, true]) {
   });
 }
 
-test("an EROFS import error under HTTP 200 leaves the original workspace untouched", async () => {
+for (const driver of ["erofs", "overlayfs"]) test(`a ${driver} filesystem import error leaves the original workspace untouched`, async () => {
   const directory = await mkdtemp(join(tmpdir(), "kintsugi-erofs-import-"));
   const socket = join(directory, "docker.sock");
-  const source = { ...fixture(), Name: `/kintsugi-${id}` };
+  const original = fixture();
+  const source = { ...original, Name: `/kintsugi-${id}`, Config: { ...original.Config, Labels: { ...original.Config.Labels, [workspaceUsbLabel]: "cable", [workspaceUsbGrantLabel]: "prior" } } };
   const calls: string[] = [];
   const engine = Bun.serve({ unix: socket, async fetch(request) {
     const url = new URL(request.url);
     calls.push(`${request.method} ${url.pathname}`);
-    if (url.pathname === "/info") return Response.json({ Driver: "erofs" });
+    if (url.pathname === "/info") return Response.json({ Driver: driver });
     if (url.pathname === `/containers/${source.Id}/json`) return Response.json(source);
     if (url.pathname === `/containers/${source.Id}/export`) return new Response("root filesystem stream");
     if (url.pathname === "/images/create") {
@@ -117,4 +118,17 @@ test("an EROFS import error under HTTP 200 leaves the original workspace untouch
     expect(calls).not.toContain("POST /containers/create");
     expect(calls.some(call => call.startsWith(`DELETE /containers/${source.Id}`))).toBe(false);
   } finally { await engine.stop(true); await rm(directory, { recursive: true, force: true }); }
+});
+
+
+test("device edits preserve unrelated IDs even when Docker groups them into the same CDI request", () => {
+  const original = fixture();
+  const gpu = "fixture.dev/gpu=render";
+  const other = "fixture.dev/other=device";
+  const usb = usbCdiDevice(id);
+  const existing = { ...original, Config: { ...original.Config, Labels: { ...original.Config.Labels, [workspaceGpuLabel]: "render", [workspaceGpuCdiLabel]: gpu } }, HostConfig: { ...original.HostConfig, DeviceRequests: [{ Driver: "cdi", DeviceIDs: [gpu, usb, other] }] } };
+  expect(replacementConfiguration(existing, id, { gpu: null }, { gpu: [], usb: [] }, nonce, "snapshot").body.HostConfig.DeviceRequests).toEqual([{ Driver: "cdi", DeviceIDs: [usb, other] }]);
+  expect(replacementConfiguration(existing, id, { usb: null }, { gpu: [], usb: [] }, nonce, "snapshot").body.HostConfig.DeviceRequests).toEqual([{ Driver: "cdi", DeviceIDs: [gpu, other] }]);
+  const legacy = { ...existing, Config: { ...existing.Config, Labels: { ...original.Config.Labels, [workspaceGpuLabel]: "render" } } };
+  expect(() => replacementConfiguration(legacy, id, { gpu: null }, { gpu: [], usb: [] }, nonce, "snapshot")).toThrow("Cannot distinguish");
 });

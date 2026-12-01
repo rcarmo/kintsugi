@@ -43,3 +43,14 @@ test("properties network controls stage supported policy and require confirmatio
     const confirmed=form("/workspaces/fixture/properties/dns",{cidrs:"192.168.22.0/24",dns:"8.8.8.8",search:"example.test",confirmGlobalNetworkChange:"on"});expect((await handleWorkspaceProperties(confirmed,new URL(confirmed.url),"fixture","Fixture",async()=>new Response("page"),backend)).status).toBe(200);expect(await getNetworkConfiguration()).toEqual({cidrs:["192.168.22.0/24"],dns:["8.8.8.8"],search:["example.test"]});
   }finally{if(previous===undefined)delete process.env.KINTSUGI_DATA_DIR;else process.env.KINTSUGI_DATA_DIR=previous;await rm(directory,{recursive:true,force:true});}
 });
+
+test("resource forms retain fractional limits and never treat a missing swap field as zero", async () => {
+  const changes: JsonObject[] = [];
+  const backend: WorkspaceResourceBackend = { async inspect() { return snapshot(); }, async configure(_id, input) { changes.push(input); return snapshot(); } };
+  const form = (data: Record<string, string>) => new Request("http://test.local/workspaces/fixture/resources", { method: "POST", body: new URLSearchParams(data) });
+  const fields = { memoryMiB: "1024.5", cpus: "1.125" };
+  expect((await handleWorkspaceResources(form(fields), "fixture", backend)).status).toBe(400);
+  expect((await handleWorkspaceResources(form({ ...fields, additionalSwapMiB: "" }), "fixture", backend)).status).toBe(400);
+  expect((await handleWorkspaceResources(form({ ...fields, additionalSwapMiB: "128.25" }), "fixture", backend)).status).toBe(200);
+  expect(changes).toEqual([{ memory: 1024.5 * 1024 ** 2, additionalSwap: 128.25 * 1024 ** 2, cpus: 1.125, acknowledgeMemoryReduction: false }]);
+});

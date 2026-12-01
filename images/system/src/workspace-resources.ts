@@ -57,7 +57,9 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
   }
   async function memoryPolicy(): Promise<WorkspaceMemoryPolicySnapshot> {
     const swap = await options.swapControl?.inspect();
-    return { maximumMemory: budget, configuredMaximumMemory, capacity, defaultMemory: defaults.memory, defaultPids: defaults.pids, configuredDefaultPids, pidsCapacity, sharedSwap: swap && { ...swap, configured: configuredSharedSwap } };
+    const sharedSwap = swap ? { ...swap, configured: configuredSharedSwap } : configuredSharedSwap === undefined ? undefined
+      : { effective: 0, maximum: 0, automatic: 0, configured: configuredSharedSwap, unavailable: true as const };
+    return { maximumMemory: budget, configuredMaximumMemory, capacity, defaultMemory: defaults.memory, defaultPids: defaults.pids, configuredDefaultPids, pidsCapacity, sharedSwap };
   }
   async function savePolicy(memory: number | undefined, tasks: number | undefined, swap: number | undefined) {
     if (memory === undefined && swap === undefined) { await rm(policyFile, { force: true }); return; }
@@ -72,6 +74,14 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
   }
   const save = () => writeJsonAtomic(file, state, { mode: 0o600 });
   const idOf = (c: Container) => { const id = c.Config.Labels?.["com.kintsugi.workspace-id"]; return id && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(id) && c.Config.Labels?.["com.kintsugi.type"] === "workspace" && c.Name === `/kintsugi-${id}` ? id : undefined; };
+  async function conflictingSavedLimits(all: Container[], exceeds: (limits: WorkspaceResourceLimits) => boolean) {
+    const present = new Set(all.map(c => idOf(c)!));
+    const retired = new Set(Value.Parse(Type.Array(Type.String()), JSON.parse(await readTextIfExists(join(options.appData ?? "/data/app", "workspaces", "identity-tombstones.json")) ?? "[]"))
+      .map(key => key.split("\0")[1]).filter(Boolean));
+    // A missing container is not necessarily deleted (for example during a
+    // device change). Only an explicit retirement can remove its allocation.
+    return new Set(Object.entries(state).filter(([id, saved]) => saved.managed && (present.has(id) || !retired.has(id)) && exceeds(saved.limits)).map(([id]) => id));
+  }
   async function containers(selected?: readonly string[], execute = options.docker) {
     const filter = selected ? ["--filter", `name=^/kintsugi-(${selected.map(id => id.replaceAll(".", "\\.")).join("|")})$`] : [];
     const ids = (await execute("ps", "-aq", "--filter", "label=com.kintsugi.type=workspace", ...filter)).split(/\s+/).filter(Boolean);
@@ -236,8 +246,9 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
       const changes = Value.Parse(workspaceMemoryPolicyChangeSchema, input); await load();
       if (changes.maximumMemory > capacity) throw Error(`RAM cap exceeds the installation capacity of ${capacity} bytes.`);
       if (changes.defaultPids !== undefined && changes.defaultPids > pidsCapacity) throw Error("Default task limit exceeds the installation task budget.");
-      const conflicts = new Set(Object.entries(state).filter(([, saved]) => saved.managed && saved.limits.memory > changes.maximumMemory).map(([id]) => id));
-      for (const c of await containers()) {
+      const all = await containers();
+      const conflicts = await conflictingSavedLimits(all, limits => limits.memory > changes.maximumMemory);
+      for (const c of all) {
         const saved = entry(c);
         if ((saved.managed && saved.limits.memory > changes.maximumMemory) || (c.State.Running && (c.HostConfig.Memory === 0 || c.HostConfig.Memory > changes.maximumMemory))) conflicts.add(idOf(c)!);
       }
@@ -253,16 +264,27 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
     configureSharedSwap(input: WorkspaceSharedSwapChange) { return serialize("resources", async () => {
       if (closing) throw new Error("System resource control is stopping");
       const control = options.swapControl;
-      if (!control) throw new Error("The Docker host does not provide Linux swap controls");
       const { sharedSwap } = Value.Parse(workspaceSharedSwapChangeSchema, input);
       const next = sharedSwap ?? undefined;
       await load();
+      if (!control) {
+        if (next !== undefined) throw new Error("The Docker host does not provide Linux swap controls");
+        if (configuredSharedSwap !== undefined) {
+          await savePolicy(configuredMaximumMemory, configuredDefaultPids, undefined);
+          configuredSharedSwap = undefined;
+        }
+        return memoryPolicy();
+      }
       swapBudget = await control.apply(next, {
         async check(effective) {
           if (effective >= swapBudget) return;
           const extra = (limits: WorkspaceResourceLimits) => limits.memorySwap === -1 ? Infinity : limits.memorySwap - limits.memory;
-          const conflicts = new Set(Object.entries(state).filter(([, saved]) => saved.managed && extra(saved.limits) > effective).map(([id]) => id));
-          for (const c of await containers()) if (c.State.Running && extra(actual(c)) > effective) conflicts.add(idOf(c)!);
+          const all = await containers();
+          const conflicts = await conflictingSavedLimits(all, limits => extra(limits) > effective);
+          for (const c of all) {
+            const saved = entry(c);
+            if (extra(saved.limits) > effective || ((c.State.Running || !saved.managed) && extra(actual(c)) > effective)) conflicts.add(idOf(c)!);
+          }
           if (conflicts.size) throw new Error(`Lower the additional swap limits for these workspaces first: ${[...conflicts].sort().join(", ")}.`);
         },
         save: () => savePolicy(configuredMaximumMemory, configuredDefaultPids, next),

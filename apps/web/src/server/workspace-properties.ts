@@ -38,8 +38,13 @@ export function parseResourceChange(value: JsonObject): WorkspaceResourceChange 
 async function resourceInput(request:Request):Promise<WorkspaceResourceChange> {
   if(request.headers.get("content-type")?.includes("application/json"))return parseResourceChange(await readJsonObject(request));
   const data=await request.formData();
-  const input: WorkspaceResourceChange = {memory:Number(data.get("memoryMiB"))*MiB,additionalSwap:Number(data.get("additionalSwapMiB"))*MiB,cpus:Number(data.get("cpus")),acknowledgeMemoryReduction:data.get("acknowledgeMemoryReduction")==="on"};
-  if(data.has("pids"))input.pids=Number(data.get("pids"));
+  function number(name: string) {
+    const value = data.get(name);
+    if (value === null || value instanceof File || value.trim() === "") throw new Error("Enter a value for each resource limit.");
+    return Number(value);
+  }
+  const input: WorkspaceResourceChange = { memory: number("memoryMiB") * MiB, additionalSwap: number("additionalSwapMiB") * MiB, cpus: number("cpus"), acknowledgeMemoryReduction: data.get("acknowledgeMemoryReduction") === "on" };
+  if (data.has("pids")) input.pids = number("pids");
   return parseResourceChange(input);
 }
 export async function handleWorkspaceResources(request:Request,id:string,backend=defaultWorkspaceResourceBackend):Promise<Response> {
@@ -53,11 +58,12 @@ export async function handleWorkspaceResources(request:Request,id:string,backend
   }catch(error){return jsonResponse({error:{code:changes?"workspace_resource_change_refused":"workspace_resources_unavailable",message:errorMessage(error)}},{status:changes?409:503});}
 }
 
-async function deviceInput(request: Request): Promise<WorkspaceDeviceChange> {
+export async function deviceInput(request: Request, allowKeepOnly = false): Promise<WorkspaceDeviceChange | undefined> {
   let choice: JsonObject;
   if (request.headers.get("content-type")?.includes("application/json")) choice = await readJsonObject(request);
   else {
     const form = await request.formData();
+    if (allowKeepOnly && form.get("gpu") === "__keep" && form.get("usb") === "__keep") return;
     choice = {};
     for (const kind of ["gpu", "usb"]) {
       const selection = form.get(kind);
@@ -70,15 +76,18 @@ async function deviceInput(request: Request): Promise<WorkspaceDeviceChange> {
   return choice;
 }
 
-export async function handleWorkspaceDeviceChange(request: Request, id: string, backend = defaultWorkspaceResourceBackend, changed?: (change: WorkspaceDeviceChange) => void): Promise<Response> {
+export async function handleWorkspaceDeviceChange(request: Request, id: string, backend = defaultWorkspaceResourceBackend): Promise<Response> {
   if (request.method !== "POST") return response("Method not allowed", { status: 405, headers: { allow: "POST" } });
   let choice: WorkspaceDeviceChange;
-  try { choice = await deviceInput(request); }
+  try {
+    const parsed = await deviceInput(request);
+    if (!parsed) throw new Error("Select an approved profile or Off for GPU or USB access");
+    choice = parsed;
+  }
   catch (error) { return jsonResponse({ error: { code: "invalid_workspace_devices", message: errorMessage(error) } }, { status: 400 }); }
   try {
     if (!backend.changeDevices) throw new Error("Device changes require a newer Kintsugi System");
     await backend.changeDevices(id, choice);
-    changed?.(choice);
     return jsonResponse({ updated: true, restartRequired: true });
   } catch (error) {
     return jsonResponse({ error: { code: "workspace_device_change_refused", message: errorMessage(error) } }, { status: 409 });
@@ -89,8 +98,9 @@ type DeviceCatalogues = { gpu: typeof workspaceGpuProfiles; usb: typeof workspac
 const deviceCatalogues: DeviceCatalogues = { gpu: workspaceGpuProfiles, usb: workspaceUsbProfiles };
 
 async function deviceSection(base: string, catalogues: DeviceCatalogues, snapshot?: WorkspaceResourceSnapshot): Promise<string> {
-  if (!snapshot?.deviceEditing) return "";
+  if (!snapshot) return "";
   const title = '<section><h3>GPU and USB access</h3>';
+  if (!snapshot.deviceEditing) return `${title}<p>Update Kintsugi System to change device grants for an existing workspace.</p></section>`;
   if (snapshot.deviceEditing === "privileged") return `${title}<p>Docker support gives this workspace broad host device access. Limited grants do not apply.</p></section>`;
   if (snapshot.state.running) return `${title}<p>Park this workspace before changing its devices. This closes running sessions.</p></section>`;
   const choice = (name: string, label: string, current: string | undefined, profiles: Array<{ id: string; label: string }>) => `<label class="settings-field"><span class="settings-field-label">${label}</span><select class="text-field" name="${name}"><option value="__keep">${current ? `Keep ${e(profiles.find(profile => profile.id === current)?.label ?? current)}` : 'Keep off'}</option><option value="">Off</option>${profiles.map(profile => `<option value="${e(profile.id)}">${e(profile.label)}</option>`).join("")}</select></label>`;
@@ -137,7 +147,7 @@ async function renderProperties(id:string,title:string,backend:WorkspaceResource
     row("Saved CPU / Docker CPU",`${s.desired.cpus} / ${s.applied.cpus||"Unlimited"} cores`),
     row("Saved / Docker task limit",`${s.desired.pids} / ${s.applied.pids||"Unlimited"}`),
   ) : "";
-  const resourceForm=s?`<form method="post" action="${base}/resources" data-turbo="true" class="form-stack"><label class="settings-field"><span class="settings-field-label">RAM limit (MiB)</span><input class="text-field" name="memoryMiB" type="number" min="6" step="1" value="${e((proposal?.memory??s.desired.memory)/MiB)}" required></label><label class="settings-field"><span class="settings-field-label">Additional swap (MiB)</span><input class="text-field" name="additionalSwapMiB" type="number" min="0" step="1" value="${e((proposal?.additionalSwap??s.desired.memorySwap-s.desired.memory)/MiB)}" required></label><p>Zero disables additional swap. Docker's memory-swap value is RAM plus this allowance; it is not extra RAM. Shared workload swap capacity: ${bytes(s.capacity.additionalSwapBudget)}.</p><label class="settings-field"><span class="settings-field-label">CPU limit (cores)</span><input class="text-field" name="cpus" type="number" min="0.01" step="0.01" max="${e(s.capacity.cpus)}" value="${e(proposal?.cpus??s.desired.cpus)}" required></label>${s.capacity.pidsBudget!==undefined?`<label class="settings-field"><span class="settings-field-label">Task limit (processes and threads)</span><input class="text-field" name="pids" type="number" min="128" max="${e(s.capacity.pidsBudget)}" step="1" value="${e(proposal?.pids??s.desired.pids)}" required></label><p>Task limits share the installation ceiling of ${e(s.capacity.pidsBudget)}. Stop processes before lowering the limit below current usage. Legacy workspace services pick up corrected task defaults on their next cold start.</p>`:""}<p>Live changes do not restart the workspace. Lowering RAM below current usage may kill processes.</p><label><input type="checkbox" name="acknowledgeMemoryReduction"> I understand a RAM reduction may kill workspace processes.</label>${submit("Apply resource limits")}</form>`:"";
+  const resourceForm=s?`<form method="post" action="${base}/resources" data-turbo="true" class="form-stack"><label class="settings-field"><span class="settings-field-label">RAM limit (MiB)</span><input class="text-field" name="memoryMiB" type="number" min="6" step="any" value="${e((proposal?.memory??s.desired.memory)/MiB)}" required></label><label class="settings-field"><span class="settings-field-label">Additional swap (MiB)</span><input class="text-field" name="additionalSwapMiB" type="number" min="0" step="any" value="${e((proposal?.additionalSwap??s.desired.memorySwap-s.desired.memory)/MiB)}" required></label><p>Zero disables additional swap. Docker's memory-swap value is RAM plus this allowance; it is not extra RAM. Shared workload swap capacity: ${bytes(s.capacity.additionalSwapBudget)}.</p><label class="settings-field"><span class="settings-field-label">CPU limit (cores)</span><input class="text-field" name="cpus" type="number" min="0.01" step="any" max="${e(s.capacity.cpus)}" value="${e(proposal?.cpus??s.desired.cpus)}" required></label>${s.capacity.pidsBudget!==undefined?`<label class="settings-field"><span class="settings-field-label">Task limit (processes and threads)</span><input class="text-field" name="pids" type="number" min="128" max="${e(s.capacity.pidsBudget)}" step="1" value="${e(proposal?.pids??s.desired.pids)}" required></label><p>Task limits share the installation ceiling of ${e(s.capacity.pidsBudget)}. Stop processes before lowering the limit below current usage. Legacy workspace services pick up corrected task defaults on their next cold start.</p>`:""}<p>Live changes do not restart the workspace. Lowering RAM below current usage may kill processes.</p><label><input type="checkbox" name="acknowledgeMemoryReduction"> I understand a RAM reduction may kill workspace processes.</label>${submit("Apply resource limits")}</form>`:"";
   const capacity=s?`<dl class="workspace-properties-readings">${row("Host RAM / currently available",`${bytes(s.capacity.hostMemory)} / ${bytes(s.capacity.hostAvailable)}`)}${row("System RAM budget",bytes(s.capacity.systemMemory))}${row("Maximum RAM limit per workspace",bytes(s.capacity.workspaceBudget))}${row("Other RAM limits (sum, not reserved)",bytes(s.capacity.otherMemory))}${row("Other additional swap limits (sum, not reserved)",bytes(s.capacity.otherAdditionalSwap))}${row("Other CPU limits (shared capacity)",`${s.capacity.otherCpus??0} cores`)}${row("System CPU capacity",`${s.capacity.cpus} cores`)}</dl><p>Management/build headroom is excluded from the per-workspace RAM maximum. RAM, swap and CPU limits may overlap; they do not reserve capacity. Actual usage shares the installation's workload caps.</p>`:"";
   const labels={off:"Off — public internet only",lan:"Local LAN — configured CIDRs",private:"Routed private networks",hosts:"Listed hosts only — exact TCP destinations"};
   const networkStatus = readings(
@@ -177,7 +187,7 @@ async function renderProperties(id:string,title:string,backend:WorkspaceResource
   });
 }
 
-export async function handleWorkspaceProperties(request:Request,url:URL,id:string,title:string,modalPage:(html:string)=>Promise<Response>,backend=defaultWorkspaceResourceBackend, catalogues=deviceCatalogues, changed?: (change: WorkspaceDeviceChange) => void):Promise<Response>{
+export async function handleWorkspaceProperties(request:Request,url:URL,id:string,title:string,modalPage:(html:string)=>Promise<Response>,backend=defaultWorkspaceResourceBackend, catalogues=deviceCatalogues):Promise<Response>{
   if(!["GET","POST"].includes(request.method))return response("Method not allowed",{status:405,headers:{allow:"GET, POST"}});
   let error="",notice="",proposal:WorkspaceResourceChange|undefined;
   if(request.method==="POST")try{
@@ -192,10 +202,11 @@ export async function handleWorkspaceProperties(request:Request,url:URL,id:strin
     }
     else if (url.pathname.endsWith("/devices")) {
       if (!backend.changeDevices) throw new Error("Device changes require a newer Kintsugi System");
-      const change = await deviceInput(request);
-      await backend.changeDevices(id, change);
-      changed?.(change);
-      notice = "Device grants saved. Unpark to apply them.";
+      const change = await deviceInput(request, true);
+      if (change) {
+        await backend.changeDevices(id, change);
+        notice = "Device grants saved. Unpark to apply them.";
+      } else notice = "No device grants changed.";
     }
     else if(url.pathname.endsWith("/network")){const data=await request.formData();const mode=data.get("mode");if(!Value.Check(networkModeSchema,mode))throw Error("Select off, lan, private or listed hosts.");await setWorkspaceNetworkMode(id,mode);notice="Network settings saved. Park/unpark this workspace to apply them.";}
     else if(url.pathname.endsWith("/dns")){const data=await request.formData();if(data.get("confirmGlobalNetworkChange")!=="on")throw Error("Confirm that the LAN and DNS settings apply installation-wide.");const list=(key:string)=>String(data.get(key)??"").split(/[\s,]+/).filter(Boolean);await setNetworkConfiguration(parseNetworkConfiguration({cidrs:list("cidrs"),dns:list("dns"),search:list("search")}));notice="Installation network settings saved. Park/unpark affected workspaces to apply them.";}

@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 const installer = (await Bun.file(new URL("./install.sh", import.meta.url)).text()).replace("no_updater=0", "no_updater=1");
 
-function run(options: { healthRecovery?: "transient" | "persistent"; resourceDataVersion?: number; appResourceCompatibility?: string; rememberedLimits?: string; hostMemoryAvailable?: number; currentMemoryPercent?: string; resourceLimits?: string; hostMemory?: number; hostCpus?: number; networkDataVersion?: number; systemCompatibility?: string; appNetworkCompatibility?: string; hostUpdater?: boolean; systemd?: boolean; tmpfilesFails?: boolean; savedStorageDriver?: string; storageCompatible?: boolean; erofsMissing?: boolean; savedRepository?: string; savedHostname?: string; appPrepareFails?: boolean; savedRegistry?: boolean; rollbackAvailable?: boolean; installerCompatible?: boolean; promptRepository?: string; promptHostname?: string; systemState?: "restarting" | "exited"; portMappings?: string; nonRoot?: boolean; denySudo?: boolean; mac?: boolean; wsl?: boolean; installed?: boolean; old?: boolean; legacyAtelier?: boolean; legacyVolumeOnly?: boolean; legacyPreSystem?: boolean; legacyDownloadFails?: boolean; legacyDelegateFails?: boolean; pullFails?: boolean; pullDenied?: boolean; appFails?: boolean; retryUpdateRequest?: boolean; rejectUpdateRequest?: boolean; pendingHealth?: boolean; missingFilesystem?: boolean; loadable?: boolean; uninstallAnswer?: string; uninstallFails?: boolean; uninstallRequestFails?: boolean; inventoryFails?: boolean; volumeOnly?: boolean; volumeRemovalFails?: boolean; initiallyStopped?: boolean } = {}, args: string[] = []) {
+function run(options: { healthRecovery?: "transient" | "persistent"; resourceDataVersion?: number; finalResourceDataVersion?: number; appResourceCompatibility?: string; rememberedLimits?: string; hostMemoryAvailable?: number; currentMemoryPercent?: string; resourceLimits?: string; hostMemory?: number; hostCpus?: number; networkDataVersion?: number; systemCompatibility?: string; appNetworkCompatibility?: string; hostUpdater?: boolean; systemd?: boolean; tmpfilesFails?: boolean; savedStorageDriver?: string; storageCompatible?: boolean; erofsMissing?: boolean; savedRepository?: string; savedHostname?: string; appPrepareFails?: boolean; savedRegistry?: boolean; rollbackAvailable?: boolean; installerCompatible?: boolean; promptRepository?: string; promptHostname?: string; systemState?: "restarting" | "exited"; portMappings?: string; nonRoot?: boolean; denySudo?: boolean; mac?: boolean; wsl?: boolean; installed?: boolean; old?: boolean; legacyAtelier?: boolean; legacyVolumeOnly?: boolean; legacyPreSystem?: boolean; legacyDownloadFails?: boolean; legacyDelegateFails?: boolean; pullFails?: boolean; pullDenied?: boolean; appFails?: boolean; retryUpdateRequest?: boolean; rejectUpdateRequest?: boolean; pendingHealth?: boolean; missingFilesystem?: boolean; loadable?: boolean; uninstallAnswer?: string; uninstallFails?: boolean; uninstallRequestFails?: boolean; inventoryFails?: boolean; volumeOnly?: boolean; volumeRemovalFails?: boolean; initiallyStopped?: boolean } = {}, args: string[] = []) {
   const pinned = `sha256:${"c".repeat(64)}`;
   const logPath = `/tmp/kintsugi-install-test-${crypto.randomUUID()}.log`;
   const mock = `
@@ -67,7 +67,11 @@ docker() {
       return 0 ;;
     'run --rm')
       if [[ "$*" == *' resource-limits '* ]]; then printf '%s\n' ${JSON.stringify(options.rememberedLimits ?? '')}; return 0; fi
-      if [[ "$*" == *' resource-data-version '* ]]; then echo ${options.resourceDataVersion ?? 0}; return 0; fi
+      if [[ "$*" == *' resource-data-version '* ]]; then
+        if command grep -q '^DOCKER stop --time$' "${logPath}.host"; then echo ${options.finalResourceDataVersion ?? options.resourceDataVersion ?? 0};
+        else echo ${options.resourceDataVersion ?? 0}; fi
+        return 0
+      fi
       if [[ "$*" == *' network-data-version '* ]]; then echo ${options.networkDataVersion ?? 0}; return 0; fi
       if [[ "$*" == *' rollback-plan '* ]]; then if [ "${options.rollbackAvailable === false ? 0 : 1}" -eq 0 ]; then return 1; fi; printf '%s\n%s\n%s\n' ${pinned} ${pinned} kintsugi-system; return 0; fi
       if [[ "$*" == *' auth-check '* ]]; then echo ${options.savedRegistry ? 1 : 0}; return 0; fi
@@ -881,4 +885,27 @@ test("saved task settings require reader 3 and System 5 before update or rollbac
     }
     expect(run({installed:true,resourceDataVersion:3,systemCompatibility:"5",appResourceCompatibility:"3"},["--non-interactive","--confirm-replace","--action",action]).status).toBe(0);
   }
+});
+
+test("saved shared swap accepts compatible updates and refuses incompatible replacements before stopping System", () => {
+  for (const action of ["update", "rollback"]) {
+    const args = ["--non-interactive", "--confirm-replace", "--action", action];
+    const saved = { installed: true, resourceDataVersion: 5 };
+    for (const target of [{ systemCompatibility: "8", appResourceCompatibility: "5" }, { systemCompatibility: "9", appResourceCompatibility: "4" }]) {
+      const incompatible = run({ ...saved, ...target }, args);
+      expect(incompatible.status).not.toBe(0);
+      expect(incompatible.output).toContain("resource-aware");
+      expect(incompatible.output).not.toContain("DOCKER stop --time 120");
+    }
+    expect(run({ ...saved, systemCompatibility: "9", appResourceCompatibility: "5" }, args).status).toBe(0);
+  }
+});
+
+
+test("installer rechecks resource compatibility after shutdown and retains the original System when settings changed", () => {
+  const result = run({ installed: true, resourceDataVersion: 4, finalResourceDataVersion: 5, systemCompatibility: "8", appResourceCompatibility: "4" }, ["--non-interactive", "--confirm-replace", "--action", "rollback"]);
+  expect(result.status).not.toBe(0);
+  expect(result.output).toContain("Workspace resource settings changed");
+  expect(result.output).toContain("DOCKER start kintsugi-system");
+  expect(result.output).not.toContain("DOCKER rm kintsugi-system");
 });

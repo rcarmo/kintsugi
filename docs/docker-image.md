@@ -130,10 +130,13 @@ Stop the workspace before unplugging, resetting or switching modes on a USB
 device. System checks for changes on events and by polling. Direct passthrough
 cannot guarantee atomic revocation when hardware is replaced. After a disconnect
 or host reboot, unpark the workspace to resume without USB and keep its files.
-If the workspace still looks active, park it first. Create a new workspace to
-attach the new connection. An older System without the
-managed CDI directory cannot start a USB-granted container. Return to a compatible
-System to resume it.
+To reconnect or remove a grant, park the workspace, then open **Properties → GPU
+and USB access**. Save the change and unpark. Older System images without managed
+CDI cannot start a workspace with a USB or GPU CDI grant. Remove those grants
+before downgrading, or return to a compatible System to resume the workspace.
+For older direct GPU grants, Kintsugi can remove generated `kintsugi-gpu-*`
+group memberships. It leaves legacy `render` and `video` memberships alone if
+it cannot distinguish them from groups the workspace already had.
 
 ## Token telemetry data
 

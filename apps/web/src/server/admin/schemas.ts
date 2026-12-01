@@ -1,6 +1,6 @@
 import { instanceCredentialInputSchema } from "@kintsugi/workspace-templates";
 import { telemetryConfigSchema } from "@kintsugi/llm/server";
-import { workspaceResourceChangeSchema } from "@kintsugi/shared/workspace-resources";
+import { workspaceMemoryPolicyChangeSchema, workspaceResourceChangeSchema, workspaceSharedSwapChangeSchema } from "@kintsugi/shared/workspace-resources";
 import { privateNetworkAccessInput } from "../settings/private-network.ts";
 import { networkConfigurationSchema, networkModeSchema } from "@kintsugi/shared/network-policy";
 import { accessModeSchema } from "@kintsugi/shared";
@@ -24,6 +24,8 @@ export function adminInputSchema(route: AdminRoute): TSchema {
   const path = route.path;
   if (path.startsWith("/settings/credentials") && !path.endsWith("/delete")) return instanceCredentialInputSchema;
   if (path.endsWith("/private-network-access")) return privateNetworkAccessInput;
+  if (path === "/settings/workspace-resources") return workspaceMemoryPolicyChangeSchema;
+  if (path === "/settings/workspace-resources/swap") return workspaceSharedSwapChangeSchema;
   if (path === "/workspaces/{id}/resources") return workspaceResourceChangeSchema;
   if (path === "/settings/telemetry" || path === "/settings/telemetry/test") return telemetryConfigSchema;
   if (path === "/settings/telemetry/discard") return object({ confirmed: Type.Literal(true) });
