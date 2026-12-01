@@ -113,6 +113,8 @@ export interface ObservableTerminalViewer {
   setHistoryCursorHidden(hidden: boolean): void;
   paste(text: string): void;
   pressEnter(): void;
+  /** Hands one bracketed paste and Enter to the same open socket; this is not an Agent receipt. */
+  sendPrompt(text: string): Promise<"sent" | "failed" | "uncertain">;
   setTheme(theme: ObservableTerminalTheme): void;
 }
 
@@ -224,6 +226,7 @@ export function createObservableTerminalViewer(options: ObservableTerminalViewer
     setHistoryCursorHidden: (hidden) => { historyCursorHidden = hidden; viewer?.setHistoryCursorHidden(hidden); },
     paste: (text) => viewer?.paste(text),
     pressEnter: () => viewer?.pressEnter(),
+    sendPrompt: async (text) => viewer ? viewer.sendPrompt(text) : "failed",
     setTheme: (value) => { theme = value; viewer?.setTheme(value); },
     dispose: () => { disposed = true; initialization?.abort(); viewer?.dispose(); viewer = undefined; mount.remove(); },
   };
@@ -367,6 +370,7 @@ async function initializeTerminalViewer(options: ObservableTerminalViewerOptions
         themePending = false;
       }
     };
+    let promptInput: { text: string; finish(generation: number | undefined | "timeout"): void } | undefined;
     let historyCursorHidden = false;
     let focused = false;
     let cursorHidden = false;
@@ -506,9 +510,14 @@ async function initializeTerminalViewer(options: ObservableTerminalViewerOptions
         connection.send(encodeObservableTerminalMessage({ type: "progress", state: terminalProgressState[state], value: progress ?? undefined }));
       });
       term.on("resize", sendSize);
-      term.on("input", ({ data }) => {
+      term.on("input", ({ data, source }) => {
         const text = inputDecoder.decode(data, { stream: true });
-        sendInput(options.transformInput?.(text) ?? text);
+        const normalizedNewlines = (value: string) => value.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+        const pasted = text.startsWith("\x1b[200~") && text.endsWith("\x1b[201~") ? text.slice(6, -6) : text;
+        const pending = source === "paste" && promptInput && normalizedNewlines(pasted) === normalizedNewlines(promptInput.text) ? promptInput : undefined;
+        if (pending) promptInput = undefined;
+        const generation = sendInput(options.transformInput?.(text) ?? text);
+        if (pending) pending.finish(generation);
       });
     }
 
@@ -571,6 +580,30 @@ async function initializeTerminalViewer(options: ObservableTerminalViewerOptions
       setHistoryCursorHidden: (hidden) => { historyCursorHidden = hidden; updateCursorVisibility(); },
       paste: (text) => term.paste(text),
       pressEnter: () => term.sendKey({ code: "Enter", text: "\r" }),
+      async sendPrompt(text) {
+        if (connection.state !== "connected") return "failed";
+        const pasteGeneration = await new Promise<number | undefined | "timeout">((resolve) => {
+          let settled = false;
+          const finish = (result: number | undefined | "timeout") => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            if (promptInput?.finish === finish) promptInput = undefined;
+            resolve(result);
+          };
+          const timer = setTimeout(() => finish("timeout"), 5000);
+          promptInput = { text, finish };
+          try { term.paste(text); }
+          catch { finish(undefined); }
+        });
+        if (pasteGeneration === "timeout") return "uncertain";
+        if (pasteGeneration === undefined) return "failed";
+        // Fence before the Enter write: a reconnect after paste must never put
+        // Enter on a different terminal attachment.
+        if (connection.state !== "connected" || connection.generation !== pasteGeneration) return "uncertain";
+        const enterGeneration = connection.send("\r");
+        return enterGeneration === pasteGeneration ? "sent" : "uncertain";
+      },
       setTheme: (nextTheme) => { theme = nextTheme; void updateTheme(); },
       dispose: () => {
         disposed = true;

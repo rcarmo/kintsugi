@@ -412,7 +412,19 @@ export const mobileComposerMediaQuery = "(max-width: 700px)";
 
 /** Asks an Agent's composer to send a prompt without touching its draft. */
 export const agentComposerSendPromptEvent = "agent-composer:send-prompt";
-export interface AgentComposerSendPromptDetail { text: string; requestId?: string; onComplete?: (error?: Error) => void }
+export type AgentComposerDeliveryResult = "queued" | "failed" | "uncertain";
+export interface AgentComposerSendPromptDetail {
+  text: string;
+  requestId?: string;
+  /** Set synchronously by the receiving composer, before sending or reporting an error. */
+  handled?: boolean;
+  /** The receiving composer must reserve "failed" for pre-transport rejection. */
+  onComplete?: (error?: Error, result?: AgentComposerDeliveryResult) => void;
+}
+
+/** Prepares one exact Agent surface without selecting it or changing workspace presentation. */
+export const workspaceAgentSurfacePreparationEvent = "kintsugi:workspace-agent-prepare";
+export interface WorkspaceAgentSurfacePreparationDetail { agentId: string; ready?: Promise<void> }
 
 /** Adds a quote to the end of an Agent's draft, leaving the caret under it, after the comment's first typed text. */
 export const agentComposerQuoteEvent = "agent-composer:quote";

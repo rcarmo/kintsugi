@@ -14,6 +14,23 @@ import { runAgentNameCommand } from "@kintsugi/agent/server/agent-name-command";
 import { matchRoute } from "@kintsugi/shared/http";
 import { resolveAgentController, type AgentRouteHandler, type AgentRouteOptions } from "./route-support.ts";
 import { resolveAgent } from "./delegation.ts";
+import type { WorkspaceAgentInfo } from "./agent-store.ts";
+
+type PromptSubmission = Parameters<Awaited<ReturnType<typeof resolveAgentController>>["submit"]>[0];
+
+/** Admit a prompt without consuming the caller’s composer draft. */
+export async function submitAgentPrompt(agent: WorkspaceAgentInfo, input: PromptSubmission, options: AgentRouteOptions) {
+  const runtime = await resolveAgentController(agent, options);
+  const model = (await runtime.settings()).model;
+  const text = input.text?.trim();
+  const messages = text ? [...await runtime.userMessages(), text] : undefined;
+  const submission = await runtime.submit(input);
+  if (messages) {
+    await options.events?.emit("workspace_user_activity", { workspaceId: agent.workspaceId });
+    (options.suggestTitleFromPrompt ?? maybeNameAgentFromPrompt)(agent, messages, { events: options.events, agentModel: model && { provider: model.provider, id: model.modelId } });
+  }
+  return submission;
+}
 
 export const handleMessageRequest: AgentRouteHandler = async (request, url, options) => {
   const params = matchRoute(url, /^\/workspaces\/([^/]+)\/agents\/([^/]+)\/messages$/);
@@ -97,15 +114,8 @@ async function submitMessage(workspaceId: string, agentId: string, request: Requ
     const message = "A prompt or completed attachment is required";
     return json ? Response.json({ error: { code: "invalid_arguments", message } }, { status: 422 }) : turboStreamResponse("", { status: 422 });
   }
-  const runtime = await resolveAgentController(agent, options);
-  const model = (await runtime.settings()).model;
-  const namingContext = trimmed ? { messages: [...await runtime.userMessages(), trimmed], agentModel: model && { provider: model.provider, id: model.modelId } } : undefined;
   // A new prompt that finds the agent busy waits its turn; only explicit steering joins the running turn.
-  const submission = await runtime.submit({ text: expandedText, requestId, whenBusy: mode === "steer" ? "steer" : "followUp", images: images.map(image => ({ type: "image", data: image.data, mimeType: image.mimeType })), attachmentNotes, files });
-  if (namingContext) {
-    await options.events?.emit("workspace_user_activity", { workspaceId });
-    (options.suggestTitleFromPrompt ?? maybeNameAgentFromPrompt)(agent, namingContext.messages, { events: options.events, agentModel: namingContext.agentModel });
-  }
+  const submission = await submitAgentPrompt(agent, { text: expandedText, requestId, whenBusy: mode === "steer" ? "steer" : "followUp", images: images.map(image => ({ type: "image", data: image.data, mimeType: image.mimeType })), attachmentNotes, files }, options);
   await removeStagedAttachments(attachmentDraft, attachmentIds);
   await removeInitialPromptDraft(workspaceId, agentId);
   // The composer steers a follow-up it sent by this ID.

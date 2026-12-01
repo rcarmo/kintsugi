@@ -85,6 +85,37 @@ test("an operator can explicitly reconcile a missing send; bodies are bounded an
   expect(() => store.prepare("workspace", agent, Array.from({ length: 50 }, (_, i) => ({ ...comment, id: String(i), body: "x".repeat(2000) })))).toThrow("too large");
 });
 
+test("server delivery trusts authoritative receipts after sender success or a commit-then-throw", async () => {
+  for (const throws of [false, true]) {
+    const { store, agent, comment } = fixture();
+    const batch = store.prepare("workspace", agent, [comment]);
+    const secret = `provider-${crypto.randomUUID()}`;
+    const result = await store.send("workspace", batch.id, [comment], async input => {
+      expect(input).toEqual({ text: batch.prompt, requestId: batch.id });
+      if (throws) throw new Error(secret);
+    }, async requestId => requestId === batch.id);
+    expect(result.status).toBe("queued");
+    expect(JSON.stringify(result)).not.toContain(secret);
+  }
+});
+
+test("server delivery marks only authoritative absence failed and keeps unavailable receipts uncertain", async () => {
+  const outcomes: { receipt: () => Promise<boolean | undefined>; expected: "failed" | "uncertain" }[] = [
+    { receipt: async () => false, expected: "failed" },
+    { receipt: async () => undefined, expected: "uncertain" },
+    { receipt: async () => { throw new Error("transport secret"); }, expected: "uncertain" },
+  ];
+  for (const { receipt, expected } of outcomes) {
+    const { store, agent, comment } = fixture();
+    const batch = store.prepare("workspace", agent, [comment]);
+    const result = await store.send("workspace", batch.id, [comment], async () => { throw new Error("provider secret"); }, receipt);
+    expect(result.status).toBe(expected);
+    expect(JSON.stringify(result)).not.toContain("secret");
+    if (expected === "failed") expect(store.prepare("workspace", agent, [comment]).id).not.toBe(batch.id);
+    else expect(() => store.prepare("workspace", agent, [comment])).toThrow("Check");
+  }
+});
+
 test("concurrent Agent previews stay separate and pending receipts remain discoverable", () => {
   const { store, comment, agent } = fixture();
   const first = store.prepare("workspace", agent, [comment]);
@@ -114,4 +145,38 @@ test("code_review requires host identity and explicit dispatch; edits and delete
   live = [];
   await expect(tool.execute("call", { action: "read", batchId: batch.id }, undefined, undefined, { agentId: agent.id })).rejects.toThrow("deleted");
   expect((await tool.execute("call", { action: "list" }, undefined, undefined, { agentId: agent.id })).content).toEqual([{ type: "text", text: "[]" }]);
+});
+
+test("server delivery submits the captured batch once and cannot be marked absent while in flight", async () => {
+  const { store, dataDir, agent, comment } = fixture();
+  const batch = store.prepare("workspace", agent, [comment]);
+  const gate = Promise.withResolvers<void>();
+  const inputs: { text: string; requestId: string }[] = [];
+  const sender = async (input: { text: string; requestId: string }) => {
+    inputs.push(input);
+    expect(store.readForAgent("workspace", agent.id, batch.id, [comment]).prompt).toBe(batch.prompt);
+    await gate.promise;
+  };
+  const sending = store.send("workspace", batch.id, [comment], sender, async requestId => requestId === batch.id);
+  expect(store.isSending(batch.id)).toBe(true);
+  expect(() => store.confirmNotDelivered("workspace", batch.id)).toThrow("still in progress");
+  await expect(store.send("workspace", batch.id, [comment], sender, async () => true)).rejects.toThrow("already started");
+  gate.resolve();
+  expect((await sending).status).toBe("queued");
+  expect(store.isSending(batch.id)).toBe(false);
+  expect(inputs).toEqual([{ text: batch.prompt, requestId: batch.id }]);
+  expect(createReviewDeliveryStore({ dataDir }).get("workspace", batch.id).status).toBe("queued");
+});
+
+test("server delivery won't send stale revisions or replay an uncertain submission", async () => {
+  const { store, agent, comment } = fixture();
+  const batch = store.prepare("workspace", agent, [comment]);
+  let submissions = 0;
+  const sender = async () => { submissions++; throw new Error("Lost admission response"); };
+  await expect(store.send("workspace", batch.id, [{ ...comment, revision: 2 }], sender, async () => undefined)).rejects.toThrow("comments changed");
+  expect(submissions).toBe(0);
+  expect((await store.send("workspace", batch.id, [comment], sender, async () => undefined)).status).toBe("uncertain");
+  await expect(store.send("workspace", batch.id, [comment], sender, async () => true)).rejects.toThrow("already started");
+  expect(submissions).toBe(1);
+  expect(store.complete("workspace", batch.id, "queued").status).toBe("queued");
 });

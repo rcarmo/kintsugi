@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 
-import { focusLikelyOpensSoftwareKeyboard, isCompactLayout, layoutPreferenceEvent, workspaceAgentSelectionEvent, type WorkspaceClientApplication, type WorkspaceClientControllerConstructor, type WorkspaceClientSurfaceVisibilityContext } from "@kintsugi/shared";
+import { focusLikelyOpensSoftwareKeyboard, isCompactLayout, layoutPreferenceEvent, workspaceAgentSelectionEvent, workspaceAgentSurfacePreparationEvent, type WorkspaceAgentSurfacePreparationDetail, type WorkspaceClientApplication, type WorkspaceClientControllerConstructor, type WorkspaceClientSurfaceVisibilityContext } from "@kintsugi/shared";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { liveSurfaceReady, prepareLiveSurface, stopLiveSurface } from "./live-surface.ts";
@@ -105,6 +105,7 @@ export function createWorkspacePresentationController(
       this.element.addEventListener("kintsugi:workspace-mount-visible", this.mountVisible);
       this.element.addEventListener("live:structure", this.structureChanged);
       this.element.addEventListener("kintsugi:workspace-mount-hidden", this.mountHidden);
+      this.element.addEventListener(workspaceAgentSurfacePreparationEvent, this.prepareAgentSurfaceEvent);
       this.element.addEventListener("kintsugi:agent-connection-rejected", this.agentConnectionRejected);
       this.element.addEventListener("turbo:before-morph-attribute", this.preserveAgentWidth);
       document.addEventListener("visibilitychange", this.documentVisibilityChanged);
@@ -125,6 +126,7 @@ export function createWorkspacePresentationController(
       this.element.removeEventListener("kintsugi:workspace-mount-visible", this.mountVisible);
       this.element.removeEventListener("live:structure", this.structureChanged);
       this.element.removeEventListener("kintsugi:workspace-mount-hidden", this.mountHidden);
+      this.element.removeEventListener(workspaceAgentSurfacePreparationEvent, this.prepareAgentSurfaceEvent);
       this.element.removeEventListener("kintsugi:agent-connection-rejected", this.agentConnectionRejected);
       this.element.removeEventListener("turbo:before-morph-attribute", this.preserveAgentWidth);
       document.removeEventListener("visibilitychange", this.documentVisibilityChanged);
@@ -202,6 +204,14 @@ export function createWorkspacePresentationController(
       await Promise.all(this.selectedPaneSurfaces().map(prepareLiveSurface));
       await this.initializeEmbeddedWorkSurface();
     }
+
+    private readonly prepareAgentSurfaceEvent = (event: Event): void => {
+      // SAFETY: Only Kintsugi's same-page Agent preparation contract dispatches this registered event.
+      const detail = (event as CustomEvent<WorkspaceAgentSurfacePreparationDetail>).detail;
+      const pane = this.agentPaneSlot(detail.agentId);
+      const surface = pane?.querySelector<HTMLElement>(`:scope > ${paneSurfaceSelector}`);
+      detail.ready = surface ? prepareLiveSurface(surface) : Promise.reject(new Error("The selected Agent pane is unavailable."));
+    };
 
     selectedAgentId(): string | undefined {
       return this.state.activeAgentId;

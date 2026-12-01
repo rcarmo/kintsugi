@@ -13,6 +13,9 @@ import { type DurableAgentRuntime } from "../../src/server/durable-runtime.ts";
 import { ensureDefaultWorkspaceAgent } from "../../src/server/agent-store.ts";
 import { handleAgentRequest } from "../../src/server/routes.ts";
 
+import { submitAgentPrompt } from "../../src/server/message-routes.ts";
+import { readInitialPromptDraft, stageInitialPrompt } from "../../src/server/initial-prompt-draft.ts";
+
 let directory: string;
 let owner: DurableAgentRuntime | undefined;
 const originalDataDir = process.env.KINTSUGI_DATA_DIR;
@@ -180,4 +183,32 @@ test("tree submissions return a navigation directive and never prepare or submit
   expect(await response!.json()).toEqual({command:"tree",treeUrl:`/workspaces/${agent.workspaceId}/agents/${agent.agentId}/tree`});
   const form=new Request(url,{method:"POST",body:new URLSearchParams({text:"/tree",requestId:"tree-form"})});
   const redirected=await handleAgentRequest(form,new URL(url),options);expect(redirected!.status).toBe(303);
+});
+
+test("host-generated prompts use native receipts without consuming the Agent draft or attachments", async () => {
+  directory = await mkdtemp(join(tmpdir(), "durable-host-prompt-"));
+  process.env.KINTSUGI_DATA_DIR = directory;
+  const agent = await ensureDefaultWorkspaceAgent("host-prompt-workspace");
+  const models = createModels();
+  const faux = fauxProvider({ tokensPerSecond: 100_000, models: [{ id: "test" }] });
+  models.setProvider(faux.provider);
+  faux.setResponses([fauxAssistantMessage("Received the review")]);
+  owner = await retainedDurableWorkspaceOwner(agent.path, agent.workspaceId, {}, {
+    harness: async () => ({ models, registry: createRegistry() }),
+    prepare: async () => ({ model: { provider: "faux", modelId: "test" } }),
+    expand: async (_workspace, text) => text,
+    validateModel: async () => {},
+    ready: async () => {},
+  });
+  const controller = await owner.agent(agent);
+  const draft = agentAttachmentDraftId(agent.workspaceId, agent.agentId);
+  await stageInitialPrompt(agent.workspaceId, agent.agentId, "Keep this draft");
+  const attachment = await stageAttachment(draft, new File(["Draft only"], "notes.txt"));
+  const text = "Please review the saved comments.";
+  const receipt = await submitAgentPrompt(agent, { text, requestId: "review-batch", whenBusy: "followUp" }, { getController: async () => controller, suggestTitleFromPrompt: () => {} });
+  await receipt.wait(BACKGROUND_CONTEXT);
+  expect(await controller.knownRequest("review-batch")).toBe(true);
+  expect(await controller.userMessages()).toEqual([text]);
+  expect(await readInitialPromptDraft(agent.workspaceId, agent.agentId)).toEqual({ prompt: "Keep this draft" });
+  expect((await findStagedAttachment(draft, attachment.id))?.id).toBe(attachment.id);
 });

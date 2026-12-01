@@ -5,7 +5,7 @@ import { optimizerToolPresentations } from "./token-optimizer-presentation.ts";
 import { toolOutputPresentations } from "./tool-output-presentations.ts";
 import { registerAgentToolPresentations } from "@kintsugi/agent/server";
 import { registerBuiltinAgentIntegration, builtinAgentIntegrations } from "./integrations.ts";
-import { registerAgentRequestReceiptChecker } from "@kintsugi/agent/server/request-receipts";
+import { registerAgentPromptSender, registerAgentRequestReceiptChecker } from "@kintsugi/agent/server/request-receipts";
 import { registerPlanAgentResolver } from "@kintsugi/agent/server/plan";
 import { KintsugiCoreError as PlanCoreError } from "@kintsugi/core";
 import { registerWorkspaceAgentTool } from "@kintsugi/agent/server/tools";
@@ -20,6 +20,7 @@ import { nativeAgentLaunch } from "./launch.ts";
 import { resolveNewWorkspaceAgentModel } from "@kintsugi/agent/server/model-state";
 import { renderAgentPane } from "./render-composer.ts";
 import { agentKey } from "@kintsugi/agent/server/render-context";
+import { submitAgentPrompt } from "./message-routes.ts";
 import { handleAgentRequest } from "./routes.ts";
 import { backgroundChannelName, subscribeBackground } from "./background.ts";
 import { Type } from "typebox";
@@ -233,6 +234,13 @@ export const builtinAgentWorkspaceModule: WorkspaceModule = {
       try { agent = await resolveAgent(workspaceId, agentId); }
       catch (error) { if (error instanceof KintsugiCoreError && error.code === "agent_not_found") return undefined; throw error; }
       return knownWorkspaceAgentRequest(agent, requestId, { events: agentEvents });
+    });
+    registerAgentPromptSender("builtin", async (workspaceId, agentId) => {
+      let agent;
+      try { agent = await resolveAgent(workspaceId, agentId); }
+      catch (error) { if (error instanceof KintsugiCoreError && error.code === "agent_not_found") return undefined; throw error; }
+      if (agent.readOnly) throw new KintsugiCoreError("invalid_arguments", "This Agent is read-only.");
+      return async prompt => { await submitAgentPrompt(agent, { ...prompt, whenBusy: "followUp" }, { events: agentEvents }); };
     });
     if (!builtinAgentIntegrations().some(integration => integration.id === tokenOptimizerIntegration.id)) {
       registerBuiltinAgentIntegration(tokenOptimizerIntegration);
