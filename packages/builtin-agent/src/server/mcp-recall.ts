@@ -8,6 +8,7 @@ import {codemodeCallEntry,McpScriptOutputDoc} from "./codemode-call.ts";
 import type {McpConnectionStore} from "./mcp-connections.ts";
 import {createMcpRecallStore,mcpAccessEpoch,mcpRecallAllowed,mcpRecallOwner,type McpRecallItem} from "./mcp-recall-store.ts";
 import type {AgentDatabase} from "./agent-database.ts";
+import {mcpToolPolicyName} from "./mcp-client.ts";
 const metadataSchema=Type.Object({mcpConnectionId:Type.String(),mcpConnectionRevision:Type.Integer(),mcpServer:Type.String(),mcpTool:Type.String()});
 const callsSchema=Type.Object({calls:Type.Array(Type.Object({name:Type.String()}),{minItems:1,maxItems:64})});
 const captureSchema=Type.Object({mcpResultId:Type.String()});
@@ -45,9 +46,10 @@ export function createMcpRecallExtension(options:{workspaceId:string;harness:()=
       if(prior!==undefined){if(prior)await markCaptured();return prior?{...result,details:{...result.details,mcpResultId:prior.id}}:result;}
       const config=options.connections.credential(result.details.mcpConnectionId),owner=await mcpRecallOwner(api.conversationId,options.harness(),context);
       if(!mcpRecallAllowed(config,options.workspaceId,owner)||config.revision!==result.details.mcpConnectionRevision||(config.recall??defaultMcpRecallSettings()).mode==="off"){await api.memo("mcp-recall-capture-v1",null,context);return result;}
+      const identity={server:result.details.mcpServer,tool:result.details.mcpTool},policyTool=mcpToolPolicyName(identity.server,identity.tool);
       const text=result.structuredOutput===undefined?textOutput(result):JSON.stringify(result.structuredOutput);
-      const summary=summarizeMcpOutput({tool:call.name,text,profiles:config.recall?.profiles,isError:result.isError});
-      const row=await store.capture(api.conversationId,{grants:[{connectionId:config.id,epoch:mcpAccessEpoch(config)}],tool:call.name,kind:"mcp-envelope",raw:JSON.stringify({output:result.output??[],structuredOutput:result.structuredOutput??null,isError:result.isError??false}),summary:summary?.text??"",handler:summary?.handler??"passthrough",sources:[],isError:result.isError??false},context);
+      const summary=summarizeMcpOutput({tool:policyTool,text,profiles:config.recall?.profiles,isError:result.isError});
+      const row=await store.capture(api.conversationId,{grants:[{connectionId:config.id,epoch:mcpAccessEpoch(config)}],tool:call.name,kind:"mcp-envelope",raw:JSON.stringify({output:result.output??[],structuredOutput:result.structuredOutput??null,isError:result.isError??false}),summary:summary?.text??"",handler:summary?.handler??"passthrough",sources:[],isError:result.isError??false,privacy:identity},context);
       const saved=await api.memo("mcp-recall-capture-v1",row?{id:row.id}:null,context);
       if(saved)await markCaptured();
       // Nested tools always return their original output and structured values to the script.
@@ -65,7 +67,9 @@ export function createMcpRecallExtension(options:{workspaceId:string;harness:()=
     const settings=sources.flatMap(row=>store.settings(row));if(settings.some(item=>item.mode==="off")){await api.memo("mcp-recall-projection-v1",null,context);return result;}
     const staged=await api.snapshot(McpScriptOutputDoc,api.taskId,context);
     if(staged?.raw==null){await api.memo("mcp-recall-projection-v1",null,context);return result;}
-    const raw=staged.raw,summary=summarizeMcpOutput({tool:sources.length===1?sources[0]!.tool:"mcp-emitted",text:raw,profiles:settings.flatMap(item=>item.profiles)});
+    const identities=ends.flatMap(entry=>codemodeCallEntry.is(entry)&&entry.data.phase==="end"&&Value.Check(metadataSchema,entry.data.details)?[entry.data.details]:[]);
+    const identity=identities.length&&identities.every(item=>item.mcpServer===identities[0]!.mcpServer&&item.mcpTool===identities[0]!.mcpTool)?identities[0]:undefined;
+    const raw=staged.raw,summary=summarizeMcpOutput({tool:sources.length===1&&identity?mcpToolPolicyName(identity.mcpServer,identity.mcpTool):"mcp-emitted",text:raw,profiles:settings.flatMap(item=>item.profiles)});
     if(!summary){await api.memo("mcp-recall-projection-v1",null,context);return result;}
     const grants=[...new Map(sources.flatMap(row=>row.grants).map(grant=>[JSON.stringify(grant),grant])).values()].sort((a,b)=>a.connectionId.localeCompare(b.connectionId));
     const row=await store.capture(api.conversationId,{grants,tool:sources.length===1?sources[0]!.tool:"mcp-emitted",kind:"emitted-text",raw,summary:summary.text,handler:summary.handler,sources:ids,isError:false},context);

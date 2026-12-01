@@ -11,6 +11,7 @@ import {CodemodeSandbox} from "@earendil-works/pi-codemode";
 import {defaultMcpRecallSettings} from "@kintsugi/token-economizer/core";
 import {createWorkspaceCodemodeExtension} from "../../../codemode/src/server/extension.ts";
 import {createWorkspaceMcpRuntime} from "../../src/server/mcp-runtime.ts";
+import {mcpToolAlias} from "../../src/server/mcp-client.ts";
 import {mcpConnections} from "../../src/server/mcp-connections.ts";
 import {createMcpRecallStore,mcpAccessEpoch} from "../../src/server/mcp-recall-store.ts";
 import {closeAgentDatabase,workspaceAgentDatabase} from "../../src/server/agent-database.ts";
@@ -38,8 +39,9 @@ async function setup(mode:"off"|"observe"|"active"="active",persistent=false){
   const conversation=await harness.root(context);await conversation.configure({model:{provider:"faux",modelId:"faux-1"}},context);await harness.commit(async tx=>{const catalog=await tx.doc(WorkspaceAgents);catalog.workspaceId="workspace";catalog.agents.push({agentId:"agent",durableId:conversation.id,label:"Agent",title:"Agent"});},context);
   const runtime=createWorkspaceMcpRuntime("workspace",registry,()=>harness,connections);await runtime.attach();await runtime.ready();cleanup.push(async()=>{await runtime.close();await harness.close(context);await closeAgentDatabase("workspace");});
   let now=Date.now();const store=createMcpRecallStore("workspace",()=>harness,connections,()=>now);
-  async function run(code:string,check?:(text:string)=>void){faux.setResponses([fauxAssistantMessage([fauxToolCall("codemode",{code})],{stopReason:"toolUse"}),request=>{check?.(request.messages.filter(message=>message.role==="toolResult").map(message=>contentText(message.content)).at(-1)??"");return fauxAssistantMessage("Done");}]);expect((await(await conversation.submit({type:"input",content:"Use MCP"},context)).wait(context)).status).toBe("done");}
-  return {directory,registry,connections,faux,conversation,store,run,runtime,get harness(){return harness;},get calls(){return calls;},advance:(ms:number)=>{now+=ms;},setItems:(value:typeof items)=>{responseItems=value;},failure:()=>{isError=true;},multimodal:()=>{image=true;},async reopen(){await harness.close(context);harness=await open();}};
+  const rewrite= (code:string)=>connections.list().reduce((value,row)=>value.replaceAll(`mcp__${row.name}__items`,mcpToolAlias(connections.credential(row.id)!,"tool","items")),code);
+  async function run(code:string,check?:(text:string)=>void){code=rewrite(code);faux.setResponses([fauxAssistantMessage([fauxToolCall("codemode",{code})],{stopReason:"toolUse"}),request=>{check?.(request.messages.filter(message=>message.role==="toolResult").map(message=>contentText(message.content)).at(-1)??"");return fauxAssistantMessage("Done");}]);expect((await(await conversation.submit({type:"input",content:"Use MCP"},context)).wait(context)).status).toBe("done");}
+  return {directory,registry,connections,faux,conversation,store,run,rewrite,runtime,get harness(){return harness;},get calls(){return calls;},advance:(ms:number)=>{now+=ms;},setItems:(value:typeof items)=>{responseItems=value;},failure:()=>{isError=true;},multimodal:()=>{image=true;},async reopen(){await harness.close(context);harness=await open();}};
 }
 for(const mode of ["off","observe","active"] as const)test(`MCP recall ${mode}: full script values, model-only overview, no extra RPCs`,async()=>{
   const f=await setup(mode);let id="";
@@ -56,7 +58,7 @@ for(const mode of ["off","observe","active"] as const)test(`MCP recall ${mode}: 
 test("MCP recall survives JSONL reopen and deduplicates content without caching remote effects",async()=>{
   const f=await setup("active",true);await f.run("return await tools.mcp__fixture__items({});");const before=await f.store.list(f.conversation.id,context);expect(before).toHaveLength(2);
   await f.reopen();expect((await f.store.list(f.conversation.id,context)).map(row=>row.id).sort()).toEqual(before.map(row=>row.id).sort());
-  const conversation=(await f.harness.conversation(f.conversation.id,context))!;f.faux.setResponses([fauxAssistantMessage([fauxToolCall("codemode",{code:"return await tools.mcp__fixture__items({});"})],{stopReason:"toolUse"}),fauxAssistantMessage("Done")]);await(await conversation.submit({type:"input",content:"Again"},context)).wait(context);
+  const conversation=(await f.harness.conversation(f.conversation.id,context))!;f.faux.setResponses([fauxAssistantMessage([fauxToolCall("codemode",{code:f.rewrite("return await tools.mcp__fixture__items({});")})],{stopReason:"toolUse"}),fauxAssistantMessage("Done")]);await(await conversation.submit({type:"input",content:"Again"},context)).wait(context);
   const after=await f.store.list(conversation.id,context);expect(after).toHaveLength(2);expect(after.every(row=>row.hits===2)).toBe(true);expect(f.calls).toBe(2);
 });
 test("retention, paging, pins and forgetting are bounded and leave source journal evidence intact",async()=>{
@@ -142,11 +144,11 @@ test("sensitive tool names are excluded and legacy sensitive copies are removed 
   expect(await f.store.get(f.conversation.id,stored.id,context)).toBeUndefined();expect(await db.get("SELECT count(*) AS n FROM mcp_recall WHERE id=?",stored.id)).toEqual({n:0});
 });
 test("upstream exact tool filters never broaden search or forgetting to substrings",async()=>{
-  const f=await setup();await f.run("return await tools.mcp__fixture__items({});");
-  await f.run("return await tools.mcp_recall_search({query:'needle',tool:'fixture'});",text=>expect(text).not.toContain('mcp__fixture__items'));
+  const f=await setup();await f.run("return await tools.mcp__fixture__items({});");const tool=(await f.store.list(f.conversation.id,context))[0]!.tool;
+  await f.run("return await tools.mcp_recall_search({query:'needle',tool:'fixture'});",text=>expect(text).not.toContain(tool));
   await f.run("return await tools.mcp_recall_manage({action:'forget',tool:'fixture'});",text=>expect(text).toMatch(/"changed"\s*:\s*0/));
   expect(await f.store.list(f.conversation.id,context)).toHaveLength(2);
-  await f.run("return await tools.mcp_recall_manage({action:'forget',tool:'mcp__fixture__items'});",text=>expect(text).toMatch(/"changed"\s*:\s*2/));
+  await f.run(`return await tools.mcp_recall_manage({action:'forget',tool:'${tool}'});`,text=>expect(text).toMatch(/"changed"\s*:\s*2/));
   expect(await f.store.list(f.conversation.id,context)).toHaveLength(0);expect(f.calls).toBe(1);
 });
 test("recall lives in the workspace Agent database with indexed lookups, and workspace deletion forgets it",async()=>{

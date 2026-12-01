@@ -12,7 +12,7 @@ import {createWorkspaceCodemodeExtension} from "../../../codemode/src/server/ext
 import {createWorkspaceMcpRuntime,mcpConnectionStatus} from "../../src/server/mcp-runtime.ts";
 import {mcpConnections} from "../../src/server/mcp-connections.ts";
 import {WorkspaceAgents} from "../../src/server/durable-workspace.ts";
-import {retryableMcpFailure} from "../../src/server/mcp-client.ts";
+import {mcpToolAlias,mcpToolAliasPrefix,retryableMcpFailure} from "../../src/server/mcp-client.ts";
 const cleanup:(()=>Promise<void>)[]=[];
 afterEach(async()=>{for(const close of cleanup.splice(0).reverse())await close();});
 async function until(probe:()=>boolean,timeout=3000){const deadline=Date.now()+timeout;while(!probe()){if(Date.now()>deadline)throw Error("MCP condition did not settle");await Bun.sleep(10);}}
@@ -30,7 +30,7 @@ async function fixture(endpoints:Record<string,(rpc:Rpc,request:Request)=>Promis
   const harness=await Harness.open(new MemoryStorage(),{registry,models},context);const conversation=await harness.root(context);await conversation.configure({model:{provider:"faux",modelId:"faux-1"}},context);
   await harness.commit(async tx=>{(await tx.doc(WorkspaceAgents)).agents.push({agentId:"agent",durableId:conversation.id,label:"Agent",title:"Agent"});},context);
   const runtime=createWorkspaceMcpRuntime("workspace",registry,()=>harness,store);cleanup.push(async()=>{await runtime.close();await harness.close(context);});
-  return {runtime,store,conversation,faux,registry,async call(){faux.setResponses([fauxAssistantMessage([fauxToolCall("codemode",{code:"return await tools.mcp__remote__identity({});"})],{stopReason:"toolUse"}),fauxAssistantMessage("Done")]);return(await(await conversation.submit({type:"input",content:"Call remote"},context)).wait(context)).status;}};
+  return {runtime,store,conversation,faux,registry,async call(){const alias=mcpToolAlias(store.credential("remote")!,"tool","identity");faux.setResponses([fauxAssistantMessage([fauxToolCall("codemode",{code:`return await tools.${alias}({});`})],{stopReason:"toolUse"}),fauxAssistantMessage("Done")]);return(await(await conversation.submit({type:"input",content:"Call remote"},context)).wait(context)).status;}};
 }
 function success(rpc:Rpc){return Response.json({jsonrpc:"2.0",id:rpc.id,result:rpc.method==="initialize"?{protocolVersion:"2025-03-26",capabilities:{tools:{}},serverInfo:{name:"fixture",version:"1"}}:rpc.method==="tools/list"?{tools:[{name:"identity",inputSchema:{type:"object",properties:{}},outputSchema:{type:"object",properties:{value:{type:"string"}},required:["value"]}}]}:{content:[{type:"text",text:"ok"}],structuredContent:{value:"ok"}}},{headers:{"mcp-session-id":"fixture-session"}});}
 test("discovery does not block attach or healthy connections and close cancels a stalled initialize",async()=>{
@@ -55,12 +55,12 @@ test("authentication failures require user action and never retry automatically"
 test("changing configuration cancels a scheduled retry and old discovery cannot resurrect a connection",async()=>{
   let attempts=0;const f=await fixture({remote:(rpc,request)=>{if(rpc.method==="initialize")attempts++;if(request.headers.get("authorization")==="Bearer private-test-token")return new Response(null,{status:503});return success(rpc);}});
   await f.runtime.attach();await f.runtime.ready();expect(mcpConnectionStatus("remote")?.state).toBe("retrying");await f.store.save({...f.store.credential("remote")!,bearer:"replacement-token"});await f.runtime.ready();expect(mcpConnectionStatus("remote")?.state).toBe("connected");await Bun.sleep(1150);expect(attempts).toBe(2);
-  await f.store.save({...f.store.credential("remote")!,enabled:false});await f.runtime.ready();expect(mcpConnectionStatus("remote")).toBeUndefined();expect((await f.conversation.agent(context)).callable.some(tool=>tool.name.startsWith("mcp__remote__"))).toBe(false);
+  await f.store.save({...f.store.credential("remote")!,enabled:false});await f.runtime.ready();expect(mcpConnectionStatus("remote")).toBeUndefined();expect((await f.conversation.agent(context)).callable.some(tool=>tool.name.startsWith(mcpToolAliasPrefix(f.store.credential("remote")!)))).toBe(false);
 });
 test("disabling an in-flight discovery prevents its late schema publication",async()=>{
   const release=Promise.withResolvers<Response>(),started=Promise.withResolvers<void>();cleanup.push(async()=>release.resolve(new Response(null,{status:503})));
   const f=await fixture({remote:rpc=>{if(rpc.method==="initialize"){started.resolve();return release.promise;}return success(rpc);}});await f.runtime.attach();await started.promise;
-  await f.store.save({...f.store.credential("remote")!,enabled:false});await f.runtime.ready();release.resolve(success({id:1,method:"initialize"}));await Bun.sleep(50);expect(mcpConnectionStatus("remote")).toBeUndefined();expect((await f.conversation.agent(context)).callable.some(tool=>tool.name.startsWith("mcp__remote__"))).toBe(false);
+  await f.store.save({...f.store.credential("remote")!,enabled:false});await f.runtime.ready();release.resolve(success({id:1,method:"initialize"}));await Bun.sleep(50);expect(mcpConnectionStatus("remote")).toBeUndefined();expect((await f.conversation.agent(context)).callable.some(tool=>tool.name.startsWith(mcpToolAliasPrefix(f.store.credential("remote")!)))).toBe(false);
 });
 test("session expiry reconnects for future calls without replaying the failed tool effect",async()=>{
   let initializations=0,toolCalls=0;const f=await fixture({remote:rpc=>{if(rpc.method==="initialize")initializations++;if(rpc.method==="tools/call"&&++toolCalls===1)return new Response(null,{status:404});return success(rpc);}});await f.runtime.attach();await f.runtime.ready();expect(await f.call()).toBe("done");expect(toolCalls).toBe(1);await until(()=>initializations===2&&mcpConnectionStatus("remote")?.state==="connected");expect(toolCalls).toBe(1);expect(await f.call()).toBe("done");expect(toolCalls).toBe(2);
@@ -88,7 +88,8 @@ test("advertised tool-list changes replace schemas without reconnecting or repla
   }});
   await f.runtime.attach();await f.runtime.ready();expect(await f.call()).toBe("done");
   await until(()=>mcpConnectionStatus("remote")?.tools.includes("replacement")===true);
-  expect(f.registry.snapshot().tools().some(row=>row.tool.name==="mcp__remote__replacement")).toBe(true);
-  expect(f.registry.snapshot().tools().some(row=>row.tool.name==="mcp__remote__identity")).toBe(false);
+  const owner=f.store.credential("remote")!;
+  expect(f.registry.snapshot().tools().some(row=>row.tool.name===mcpToolAlias(owner,"tool","replacement"))).toBe(true);
+  expect(f.registry.snapshot().tools().some(row=>row.tool.name===mcpToolAlias(owner,"tool","identity"))).toBe(false);
   expect(calls).toBe(1);expect(initializations).toBe(1);expect(lists).toBe(2);
 });

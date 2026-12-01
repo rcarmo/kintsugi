@@ -1,7 +1,8 @@
 import {expect,test} from "bun:test";
 import {recallStorageAllowed} from "../src/core/output/mcp-recall/privacy.ts";
 test("upstream secret scans and sensitive tool exclusions cannot be bypassed by profiles or small outputs",() => {
-  for(const name of ["mcp__1password__get_item","mcp__vault__read","mcp__api__access_token","mcp__server__get_env_vars","mcp__x__private_key"]) expect(recallStorageAllowed(name,"ordinary output")).toBe(false);
+  for(const name of ["mcp__1password__get_item","mcp__vault__read","mcp__api__access_token","mcp__server__get_env_vars","mcp__x__private_key","mcp__v2_0123456789ab_t_vault_read_0123456789abcdef"]) expect(recallStorageAllowed(name,"ordinary output")).toBe(false);
+  expect(recallStorageAllowed("mcp__v2_0123456789ab_t_fixture_items_0123456789abcdef","ordinary output",{server:"vault",tool:"read"})).toBe(false);
   for(const text of ["-----BEGIN PRIVATE KEY-----",`ghp_${"a".repeat(36)}`,`sk-proj-${"a".repeat(25)}`,`Bearer ${"A".repeat(40)}`,JSON.stringify({content:JSON.stringify({type:"service_account"})})]) expect(recallStorageAllowed("mcp__api__items",text)).toBe(false);
 });
 test("upstream boundary fixes avoid treating prose, authors and identifier fragments as credentials",() => {

@@ -58,18 +58,38 @@ test("OAuth credentials never enter public config and changing endpoint or works
   expect(await new McpOAuthVault({...f.config,workspaceId:"other"},f.directory).load()).toBeUndefined();
   await store.remove(f.config.id);expect(await new McpOAuthVault(store.credential(f.config.id)??f.config,f.directory).load()).toBeUndefined();
 });
+test("revision cleanup cannot replace a newer OAuth endpoint binding",async()=>{
+  const f=await fixture(),old=new McpOAuthVault(f.config,f.directory),replacement={...f.config,url:"https://replacement.example/mcp",revision:3},vault=new McpOAuthVault(replacement,f.directory);
+  await vault.save({serverUrl:replacement.url,tokens:{access_token:"replacement-access",token_type:"Bearer"}});
+  await old.clearRevision(1);await old.markRevision(1,2);
+  expect((await vault.load())?.tokens?.access_token).toBe("replacement-access");expect((await old.load())?.tokens).toBeUndefined();
+});
+
 test("OAuth callback routes require the browser cookie, consume state once and sign-out disables access",async()=>{
   const f=await fixture(),old=process.env.KINTSUGI_DATA_DIR;process.env.KINTSUGI_DATA_DIR=f.directory;cleanup.push(async()=>{if(old===undefined)delete process.env.KINTSUGI_DATA_DIR;else process.env.KINTSUGI_DATA_DIR=old;});
   const store=await mcpConnections();await store.save(f.config);
-  const startUrl=new URL("http://localhost:3120/settings/mcp/oauth/oauth/start"),start=(await handleMcpOAuth(new Request(startUrl,{method:"POST"}),startUrl))!;
+  const startUrl=new URL("http://localhost:3120/settings/mcp/oauth/oauth/start"),startForm=new FormData();startForm.set("revision",String(store.credential("oauth")!.revision));const start=(await handleMcpOAuth(new Request(startUrl,{method:"POST",body:startForm}),startUrl))!;
   expect(start.status).toBe(303);const cookie=start.headers.get("set-cookie")!.split(";")[0]!,authorization=new URL(start.headers.get("location")!);expect(start.headers.get("set-cookie")).toContain("HttpOnly; SameSite=Lax");
   f.setChallenge(authorization.searchParams.get("code_challenge")!);const callback=new URL(f.redirectUrl);callback.searchParams.set("state",authorization.searchParams.get("state")!);callback.searchParams.set("code","fixture-code");
   expect((await handleMcpOAuth(new Request(callback),callback))?.status).toBe(400);
   const completed=(await handleMcpOAuth(new Request(callback,{headers:{cookie}}),callback))!;expect(completed.status).toBe(303);expect(completed.headers.get("referrer-policy")).toBe("no-referrer");expect(completed.headers.get("cache-control")).toBe("no-store");
   expect((await handleMcpOAuth(new Request(callback,{headers:{cookie}}),callback))?.status).toBe(400);expect(f.exchanges).toBe(1);
-  const disconnect=new URL("http://localhost:3120/settings/mcp/oauth/oauth/disconnect");expect((await handleMcpOAuth(new Request(disconnect,{method:"POST"}),disconnect))?.status).toBe(303);
+  await store.save({...store.credential("oauth")!,timeoutSeconds:3},store.credential("oauth")!.revision);
+  const disconnect=new URL("http://localhost:3120/settings/mcp/oauth/oauth/disconnect"),stale=new FormData();stale.set("revision","2");expect((await handleMcpOAuth(new Request(disconnect,{method:"POST",body:stale}),disconnect))?.status).toBe(409);expect(store.credential("oauth")!.enabled).toBe(true);expect((await f.vault.load())?.tokens?.access_token).toBe("private-access");
+  const disconnectForm=new FormData();disconnectForm.set("revision",String(store.credential("oauth")!.revision));expect((await handleMcpOAuth(new Request(disconnect,{method:"POST",body:disconnectForm}),disconnect))?.status).toBe(303);
   expect(store.credential(f.config.id)?.enabled).toBe(false);expect((await f.vault.load())?.tokens).toBeUndefined();
 });
+test("a stale OAuth callback cannot restore a disabled or re-enabled replacement revision",async()=>{
+  const f=await fixture(),old=process.env.KINTSUGI_DATA_DIR;process.env.KINTSUGI_DATA_DIR=f.directory;cleanup.push(async()=>{if(old===undefined)delete process.env.KINTSUGI_DATA_DIR;else process.env.KINTSUGI_DATA_DIR=old;});
+  const store=await mcpConnections();await store.save(f.config);
+  const startUrl=new URL("http://localhost:3120/settings/mcp/oauth/oauth/start"),startForm=new FormData();startForm.set("revision",String(store.credential("oauth")!.revision));const started=(await handleMcpOAuth(new Request(startUrl,{method:"POST",body:startForm}),startUrl))!;
+  const cookie=started.headers.get("set-cookie")!.split(";")[0]!,authorization=new URL(started.headers.get("location")!);f.setChallenge(authorization.searchParams.get("code_challenge")!);
+  await store.save({...store.credential("oauth")!,enabled:false},store.credential("oauth")!.revision);
+  await store.save({...store.credential("oauth")!,enabled:true},store.credential("oauth")!.revision);
+  const callback=new URL(f.redirectUrl);callback.searchParams.set("state",authorization.searchParams.get("state")!);callback.searchParams.set("code","fixture-code");
+  expect((await handleMcpOAuth(new Request(callback,{headers:{cookie}}),callback))?.status).toBe(400);expect(f.exchanges).toBe(0);expect((await f.vault.load())?.tokens).toBeUndefined();expect(store.credential("oauth")!.enabled).toBe(true);
+});
+
 test("sign-out waits for an in-flight refresh and cannot resurrect rotated tokens",async()=>{
   const f=await fixture(),gate=Promise.withResolvers<void>();f.holdRefresh(gate.promise);
   await f.vault.save({serverUrl:f.config.url,clientInformation:{client_id:"fixture-client"},tokensExpireAt:1,tokens:{access_token:"expired",token_type:"Bearer",refresh_token:"private-refresh"}});
