@@ -363,6 +363,7 @@ button { border: 0; background: none; cursor: pointer; }
 .managed-list__item.git-hosting-connection:has(.git-hosting-connect-form) { align-items: flex-start; padding: 12px; }
 .git-hosting-connect-form--row { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
 .git-hosting-connect-form p { margin: 0; }
+.git-hosting-connect-form .settings-command { white-space: pre-wrap; overflow-wrap: anywhere; }
 .git-hosting-server-url { overflow-wrap: anywhere; color: var(--text); }
 .git-hosting-certificate-note { display: block; color: var(--text-muted); font-size: var(--text-code); }
 .git-hosting-connect-controls { display: flex; align-items: center; gap: 8px; }

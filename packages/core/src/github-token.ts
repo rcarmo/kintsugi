@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { getKintsugiRuntimeContext } from "./runtime-context.ts";
 
@@ -44,7 +44,13 @@ export function hasGitHubToken(): boolean {
 export function setGitHubToken(token: string): void {
   const path = storedGitHubTokenPath();
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${token.trim()}\n`, { mode: 0o600 });
+  const temporary = `${path}.${crypto.randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporary, `${token.trim()}\n`, { flag: "wx", mode: 0o600 });
+    renameSync(temporary, path);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
   rmSync(disabledHostGitHubTokenPath(), { force: true });
 }
 

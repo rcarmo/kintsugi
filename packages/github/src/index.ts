@@ -13,10 +13,11 @@ export const gitHubProvider: GitHostingProvider = {
   tokenHosts: ["github.com", "api.github.com"],
   sshKnownHosts: gitHubKnownHosts,
   connectForm: {
-    instructionsHtml: `<p>Run these commands on your own computer:</p>
-    <pre class="settings-command">gh auth login
-gh auth token</pre>
-    <p>Paste the token below.</p>`,
+    instructionsHtml: `<p>On your own computer, sign in with the <code>workflow</code> scope to allow changes to GitHub Actions workflow files:</p>
+    <pre class="settings-command">gh auth login --hostname github.com --scopes workflow</pre>
+    <p>Already signed in? Add the scope instead:</p>
+    <pre class="settings-command">gh auth refresh --hostname github.com --scopes workflow</pre>
+    <p>Run <code>gh auth token --hostname github.com</code> and paste the token below. You can use a narrower token if you don’t edit workflows.</p>`,
     tokenPlaceholder: "Paste output from gh auth token",
   },
   credential() {
