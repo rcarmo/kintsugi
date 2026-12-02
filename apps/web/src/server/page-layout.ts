@@ -1,7 +1,7 @@
 import { kintsugiName, escapeHtml, type WorkspaceModule } from "@kintsugi/shared";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { kintsugiThemes, readThemeSetting } from "@kintsugi/shared/theme";
+import { kintsugiThemes, readThemeSetting, themeColorScheme, themeColorSchemeMetaHtml } from "@kintsugi/shared/theme";
 import { pageBodyStimulusHtml } from "@kintsugi/design-system/page-body";
 import { parseAssetManifest, type AssetManifest } from "./asset-manifest.ts";
 import { themeRegionHtml, themeRegionId } from "./settings/theme.ts";
@@ -50,8 +50,9 @@ export function createPageLayout(options: { devReload?: boolean; workspaceModule
 <html lang="en" data-theme="${theme}" data-kintsugi-page-id="${escapeHtml(pageId)}">
 <head>
 <meta charset="utf-8">
+${themeColorSchemeMetaHtml(theme)}
 <style>
-${kintsugiThemes.map(({ id, background, appearance }) => `html[data-theme="${id}"] { background: ${background}; color-scheme: ${appearance === "light" ? "only light" : "dark"}; }`).join("\n")}
+${kintsugiThemes.map(({ id, background }) => `html[data-theme="${id}"] { background: ${background}; color-scheme: ${themeColorScheme(id)}; }`).join("\n")}
 ${options.devReload ? `
 /* Keep the previous page painted while a rebuilt development page loads. */
 @view-transition { navigation: auto; }

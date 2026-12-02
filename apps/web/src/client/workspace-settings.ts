@@ -17,7 +17,10 @@ class KintsugiThemeController extends Controller<HTMLElement> {
     const root = document.documentElement;
     if (root.dataset.theme === this.nameValue) return;
     root.dataset.theme = this.nameValue;
-    document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')!.content = getComputedStyle(root).getPropertyValue("--bg").trim();
+    const styles = getComputedStyle(root);
+    // Keep the head declaration that Safari's Adaptive Dark Mode reads in step with the theme.
+    document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')!.content = styles.colorScheme;
+    document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')!.content = styles.getPropertyValue("--bg").trim();
     document.dispatchEvent(new CustomEvent("kintsugi:theme-change", { detail: { theme: this.nameValue } }));
   }
 }

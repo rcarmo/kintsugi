@@ -90,6 +90,6 @@ async function workbenchHtml(bg: string): Promise<string> {
 }
 
 test("VS Code declares the Kintsugi theme's colour scheme so browsers do not auto-darken a light theme", async () => {
-  expect(await workbenchHtml("#ffffff")).toContain('<meta name="color-scheme" content="only light"><meta id="vscode-workbench-web-configuration"');
+  expect(await workbenchHtml("#ffffff")).toContain('<meta name="color-scheme" content="light only"><meta id="vscode-workbench-web-configuration"');
   expect(await workbenchHtml("#0d1117")).toContain('<meta name="color-scheme" content="dark"><meta id="vscode-workbench-web-configuration"');
 });

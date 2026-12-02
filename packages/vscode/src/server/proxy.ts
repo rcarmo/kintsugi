@@ -245,7 +245,7 @@ export async function patchVSCodeWorkspaceAppResponse(app: WorkspaceAppHost, res
   headers.delete("content-encoding");
   // VS Code declares no colour scheme, so browsers that auto-darken pages under a dark
   // system would darken a light Kintsugi theme. Declare the theme's own scheme.
-  const colorScheme = themeDefaults ? `<meta name="color-scheme" content="${themeDefaults.colorTheme.includes("Light") ? "only light" : "dark"}">` : "";
+  const colorScheme = themeDefaults ? `<meta name="color-scheme" content="${themeDefaults.colorTheme.includes("Light") ? "light only" : "dark"}">` : "";
   return new Response(colorScheme ? themed.replace(configPattern, (match) => `${colorScheme}${match}`) : themed, { status: response.status, statusText: response.statusText, headers });
 }
 

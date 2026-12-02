@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { isKintsugiTheme, kintsugiThemes, parseThemeSettings, themeAppearance } from "../src/theme.ts";
+import { isKintsugiTheme, kintsugiThemes, parseThemeSettings, themeAppearance, themeColorScheme, themeColorSchemeMetaHtml } from "../src/theme.ts";
 
 const additions = [
   "crema", "porcelain", "github-light", "vscode-dark-modern", "vscode-light-modern", "graphite", "paper",
@@ -35,4 +35,11 @@ test("existing theme settings retain their identities and defaults", () => {
 
 test("malformed theme settings remain explicit errors", () => {
   for (const text of ["not JSON", "null", "[]", '{"theme":42}']) expect(() => parseThemeSettings(text, "nord")).toThrow();
+});
+
+test("light themes declare a light-only colour scheme so browsers do not adapt them to dark", () => {
+  expect(themeColorScheme("accessible-light")).toBe("light only");
+  expect(themeColorScheme("daylight")).toBe("light only");
+  expect(themeColorScheme("nord")).toBe("dark");
+  expect(themeColorSchemeMetaHtml("accessible-light")).toBe('<meta name="color-scheme" content="light only"><meta name="darkreader-lock">');
 });

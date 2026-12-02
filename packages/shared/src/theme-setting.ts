@@ -3,7 +3,7 @@ import { kintsugiEnv, kintsugiDataPath, getKintsugiRuntimeContext, isNotFoundErr
 import { updateJsonSettings } from "@kintsugi/core/json-settings";
 import { parseThemeSettings, type KintsugiTheme } from "./theme.ts";
 
-export { kintsugiThemes, isKintsugiTheme, themeAppearance, type KintsugiTheme } from "./theme.ts";
+export { kintsugiThemes, isKintsugiTheme, themeAppearance, themeColorScheme, themeColorSchemeMetaHtml, type KintsugiTheme } from "./theme.ts";
 
 // Kintsugi System reads this file directly, so its location is part of that contract.
 function themeSettingPath(): string {

@@ -1,5 +1,6 @@
 import { escapeHtml } from "@kintsugi/shared";
 import { response } from "@kintsugi/shared/http";
+import { isKintsugiTheme, themeColorSchemeMetaHtml } from "@kintsugi/shared/theme";
 import { inlineDesignSystemCss } from "@kintsugi/design-system/styles/server";
 import type { DesktopStatus } from "./runtime.ts";
 
@@ -30,7 +31,8 @@ export async function desktopViewerResponse(url: URL, status: () => Promise<Desk
   if (path === "/desktop-client.js") return response((await viewerAssets()).script, { headers: { "content-type": "text/javascript; charset=utf-8" } });
   if (path !== "/") return new Response("Not found", { status: 404 });
   const current = await status();
-  return response(`<!doctype html><html lang="en" data-theme="${escapeHtml(url.searchParams.get("theme") ?? "")}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Desktop</title><style>${(await viewerAssets()).css}</style><script type="module" src="desktop-client.js"></script></head>
+  const theme = url.searchParams.get("theme") ?? "";
+  return response(`<!doctype html><html lang="en" data-theme="${escapeHtml(theme)}"><head><meta charset="utf-8">${isKintsugiTheme(theme) ? themeColorSchemeMetaHtml(theme) : ""}<meta name="viewport" content="width=device-width, initial-scale=1"><title>Desktop</title><style>${(await viewerAssets()).css}</style><script type="module" src="desktop-client.js"></script></head>
 <body data-controller="desktop" data-action="pagehide@window->desktop#disconnect message@window->desktop#receive">
   <div data-desktop-target="runtime" hidden>${renderDesktopStatus(current)}</div>
   <div class="desktop-screen" data-desktop-target="screen" aria-label="Desktop screen"></div>

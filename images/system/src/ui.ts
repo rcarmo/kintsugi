@@ -3,7 +3,7 @@ import { actionLinkHtml } from "../../../packages/design-system/src/action-link/
 import { buttonHtml } from "../../../packages/design-system/src/button/button-html.ts";
 import { disclosureHtml } from "../../../packages/design-system/src/disclosure/disclosure-html.ts";
 import { escapeHtml } from "../../../packages/shared/src/html.ts";
-import type { KintsugiTheme } from "../../../packages/shared/src/theme.ts";
+import { themeColorSchemeMetaHtml, type KintsugiTheme } from "../../../packages/shared/src/theme.ts";
 
 export const button = (caption: string) =>
   buttonHtml({
@@ -12,7 +12,7 @@ export const button = (caption: string) =>
     content: { kind: "caption", caption },
   });
 export function page(title: string, content: string, assetOrigin = "", theme: KintsugiTheme = "nord"): string {
-  return `<!doctype html><html lang="en" data-theme="${theme}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><link rel="stylesheet" href="${escapeHtml(assetOrigin)}/design-system.css"><style>
+  return `<!doctype html><html lang="en" data-theme="${theme}"><head><meta charset="utf-8">${themeColorSchemeMetaHtml(theme)}<meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><link rel="stylesheet" href="${escapeHtml(assetOrigin)}/design-system.css"><style>
 body { margin:0; min-height:100dvh; box-sizing:border-box; display:flex; flex-direction:column; padding:24px 16px; font:var(--text-body)/var(--leading-standard) var(--font-sans); background:var(--bg); color:var(--text); }
 main { width:100%; max-width:38rem; margin:auto; }
 pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:20rem; overflow:auto; }

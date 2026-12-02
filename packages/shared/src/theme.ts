@@ -54,6 +54,20 @@ export function themeAppearance(theme: KintsugiTheme): "light" | "dark" {
   return kintsugiThemes.find(({ id }) => id === theme)!.appearance;
 }
 
+/**
+ * The theme's `color-scheme`. Light themes say `light only` so browsers that adapt light
+ * pages under a dark system (Safari's Adaptive Dark Mode, Chrome's Auto Dark Mode) leave
+ * them alone. Safari reads this from the head before the page renders.
+ */
+export function themeColorScheme(theme: KintsugiTheme): "light only" | "dark" {
+  return themeAppearance(theme) === "light" ? "light only" : "dark";
+}
+
+/** Kintsugi draws its own light and dark themes, so it also asks Dark Reader not to restyle it. */
+export function themeColorSchemeMetaHtml(theme: KintsugiTheme): string {
+  return `<meta name="color-scheme" content="${themeColorScheme(theme)}"><meta name="darkreader-lock">`;
+}
+
 const themeSettingsSchema = Type.Object({ theme: Type.Optional(Type.String()) });
 
 /** Parse the app's theme.json, which Kintsugi System also reads. `undefined` means no file. */
