@@ -39,6 +39,7 @@ Use the version-tagged GitHub Actions workflow in `docs/releases.md`. Do not cop
 - Require successful release workflow completion, a non-draft GitHub Release, matching version/`latest` digests where promotion was intended, both native slices and compatibility labels.
 - Replace generated GitHub notes with the reviewed notes and add the verification link. Record source SHA, channels moved, System capability/app minimum and any retry or acceptance limitation.
 - Explicitly say that no installation was restarted unless a separate, authorised deployment actually occurred.
+- Before reporting completion, follow the [post-release cleanup checklist](../../../docs/releases.md#post-release-cleanup). Remove release-owned temporary files and fixtures, verify cleanup, and record free space while keeping the release evidence.
 
 ## Local tools
 

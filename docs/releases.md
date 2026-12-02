@@ -114,6 +114,22 @@ passed on both architectures. [Unchanged publication](https://github.com/rcarmo/
 skipped all native builds, manifest assembly, promotion and the result/cleanup job.
 These are observed runs, not timing guarantees.
 
+## Post-release cleanup
+
+Record the paths and IDs of temporary resources as you create them. Keep scratch
+files in a release-specific directory so cleanup never has to guess which files
+belong to the release.
+
+After verifying the release and any requested stable promotion, save the release
+notes, source revision, CI and acceptance results, and image digests. Then stop
+and remove the release's disposable fixtures, temporary servers and worktrees.
+Delete their disks, downloads, scratch scripts and temporary keys. Check that the
+recorded paths are gone and that disk space was recovered. On failure, keep only
+what you still need to diagnose or resume the release, then clean it up too.
+
+Keep release evidence, published images, rollback state and workspace data. Do
+not use a global prune or remove files owned by another task.
+
 ## Local release command
 
 The existing local command uses a two-daemon SSH builder. This requirement applies
