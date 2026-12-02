@@ -9,6 +9,7 @@ import { bucketTotals, type BucketTotals, type ChangeBucket, type ChangeTotals }
 import { buttonHtml } from "@kintsugi/design-system/button";
 import { Icons } from "@kintsugi/design-system/icons";
 import { contentRowHtml } from "@kintsugi/design-system/content-row";
+import { disclosureHtml } from "@kintsugi/design-system/disclosure";
 import { popupHtml } from "@kintsugi/design-system/popup";
 import { domId, escapeHtml } from "@kintsugi/shared";
 import { parseDiffFromFile, type CodeViewItem } from "@pierre/diffs";
@@ -50,11 +51,18 @@ export function renderNotice(workspaceId: string, historyId: string, message?: s
 
 export const repositoryPickerErrorId = (workspaceId: string) => domId("changes", workspaceId, "repository-error");
 function renderRepositoryPicker(workspaceId: string, repository: string, repositories: readonly string[]): string {
-  const selected = repository ? `/work/${repository}` : "/work";
-  const listId = domId("changes", workspaceId, "repositories");
-  const hint = repositories.length ? `${repositories.length} ${repositories.length === 1 ? "repository" : "repositories"} found under /work. You can also enter another repository path.` : "Enter the path of a Git repository inside /work.";
-  const choices = ["", ...repositories].filter((path, index, paths) => paths.indexOf(path) === index).map(path => `<option value="${escapeHtml(path ? `/work/${path}` : "/work")}"></option>`).join("");
-  return `<form class="changes-repository-picker" method="post" action="/workspaces/${encodeURIComponent(workspaceId)}/changes/repository" data-turbo="true"><label class="settings-field"><span class="settings-field-label">Repository</span><input class="text-field" name="repository" list="${listId}" value="${escapeHtml(selected)}" autocomplete="off" required></label><datalist id="${listId}">${choices}</datalist>${buttonHtml({ type: "submit", variant: "secondary", content: { kind: "caption", caption: "Open repository" } })}<p class="settings-help">${escapeHtml(hint)}</p><span id="${repositoryPickerErrorId(workspaceId)}" class="changes-error" role="alert"></span></form>`;
+  const pathLabel = (path: string) => escapeHtml(path ? `/work/${path}` : "/work");
+  const paths = [...new Set(repositories)];
+  const errorId = repositoryPickerErrorId(workspaceId);
+  const action = `/workspaces/${encodeURIComponent(workspaceId)}/changes/repository`;
+  const form = (field: string, caption: string) => `<form class="changes-repository-form" method="post" action="${action}" data-turbo="true">${field}${buttonHtml({ type: "submit", variant: "secondary", content: { kind: "caption", caption } })}</form>`;
+  const manual = form(`<label class="settings-field"><span class="settings-field-label">Repository path</span><input class="text-field" name="repository" value="${pathLabel(repository)}" aria-describedby="${errorId}" autocomplete="off" required></label>`, "Open path");
+  const error = `<span id="${errorId}" class="settings-error" role="alert"></span>`;
+  if (!paths.length) return `<div class="changes-repository-picker"><p class="changes-repository-hint">Enter the path of a Git repository inside /work.</p>${manual}${error}</div>`;
+  const choices = paths.map(path => `<option value="${pathLabel(path)}"${path === repository ? " selected" : ""}>${pathLabel(path)}</option>`).join("");
+  const picker = form(`<label class="settings-field"><span class="settings-field-label">Repository</span><span><select class="popup-select" data-controller="popup-select" name="repository" aria-label="Repository" aria-describedby="${errorId}">${choices}</select></span></label>`, "Open repository");
+  const other = disclosureHtml({ summary: { kind: "compact", tone: "muted", label: { kind: "text", text: "Enter a different path" } }, bodyHtml: manual });
+  return `<div class="changes-repository-picker">${picker}<p class="changes-repository-hint">${paths.length} ${paths.length === 1 ? "repository" : "repositories"} found under /work.</p>${other}${error}</div>`;
 }
 
 export function renderChangesOpening(workspaceId: string, failed: boolean, repository = "", repositories: readonly string[] = []): string {

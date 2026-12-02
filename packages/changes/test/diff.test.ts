@@ -61,9 +61,11 @@ describe("Changes collection", () => {
 
     const nested: ChangesFile = { path: "nested/", change: "added", kind: "mode", detail: "Nested Git repository" };
     expect(await changesFiles(root)).toEqual([nested]);
-    const comparison = await collectChangesComparison(localRepository(root), "HEAD");
+    const repo = localRepository(root);
+    const comparison = await collectChangesComparison(repo, "HEAD");
     expect(comparison.stats).toEqual([{ path: "nested/", change: "added", untracked: true, additions: 0, deletions: 0 }]);
     expect(comparison.files.get("nested/")).toMatchObject(nested);
+    expect(await collectChangesStats(repo, await collectChangesIndex(repo))).toEqual(comparison.stats);
   });
 
   test("counts untracked text lines with or without a trailing newline", async () => {

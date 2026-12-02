@@ -165,6 +165,8 @@ export async function collectChangesStats(root: Repository, index: ChangesIndex)
   }
   async function fileStats(file: ChangesFileSummary): Promise<ChangesFileStats> {
     if (file.untracked) {
+      // Git reports an untracked nested repository as a directory marker, not a file.
+      if (file.path.endsWith("/")) return { ...file, additions: 0, deletions: 0 };
       const content = await workingFile(root, file.path);
       const text = content?.oversized ? undefined : decodeText(content?.contents);
       if (content !== undefined && text === undefined) {
