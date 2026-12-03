@@ -13,9 +13,9 @@ import { usbApprovalReceipt, usbCdiDevice, workspaceUsbGrantLabel, workspaceUsbL
 import { requireWorkspaceGpuProfile, workspaceGpuGroupsScript, workspaceGpuProfiles } from "../../../packages/workspace/src/gpu.ts";
 import { requireWorkspaceUsbProfile, workspaceUsbProfiles } from "../../../packages/workspace/src/usb.ts";
 import { command } from "./process.ts";
+import { streamWorkspaceSnapshot } from "./workspace-snapshot-stream.ts";
 
 const driverSchema = Type.Object({ Driver: Type.String() });
-const importMessageSchema = Type.Object({ error: Type.Optional(Type.String()) });
 const snapshotTimeout = 600_000;
 const dockerSnapshotTimeout = 900_000;
 const workspaceInitSha256 = "e8a417350ec633a6c00f294b52ac33f05add9f4a82e91c7a2dbf8fafdac642b3";
@@ -362,18 +362,9 @@ export function createWorkspaceDeviceReplacer(options: { directory?: string; mar
     // EROFS cannot commit this layer. Also, Docker merges committed image labels
     // back into the new container, reviving a removed grant. Export only the
     // filesystem in either case; the create request restores the desired config.
-    const signal = AbortSignal.timeout(timeout);
-    const exported = await fetch(`http://docker/containers/${source.Id}/export`, { unix: socket, signal });
-    if (!exported.ok || !exported.body) throw new Error(`Could not export the parked workspace (HTTP ${exported.status})`);
     const [repo, tag] = snapshot.split(":");
     const query = new URLSearchParams({ fromSrc: "-", repo: repo!, tag: tag!, changes: `LABEL ${snapshotKindLabel}` });
-    const imported = await fetch(`http://docker/images/create?${query}`, { unix: socket, method: "POST", body: exported.body, signal });
-    if (!imported.ok) throw new Error(`Could not import the private workspace image (HTTP ${imported.status})`);
-    // Docker reports failures from a streaming import as JSON under HTTP 200.
-    for (const line of (await imported.text()).split("\n").filter(Boolean)) {
-      const message = Value.Parse(importMessageSchema, JSON.parse(line));
-      if (message.error) throw new Error(`Could not import the private workspace image: ${message.error.slice(0, 500)}`);
-    }
+    await streamWorkspaceSnapshot(socket, source.Id, query, timeout);
   }
   async function containerPathStat(container: string, path: string) {
     const result = await request("HEAD", `/containers/${container}/archive?${new URLSearchParams({ path })}`);

@@ -303,7 +303,7 @@ test("Docker replacement commits the enabled marker, writable snapshot and one r
   const socket = join(directory, "docker.sock");
   const source = { ...fixture(), Name: `/kintsugi-${id}` };
   const containers = new Map([[source.Id, source]]);
-  let copiedMarker = "", helper = "";
+  let copiedMarker = "", helper = "", importedArchive = "";
   const copies: Array<[string, string]> = [];
   const copiedDestinations = new Set<string>();
   const engine = Bun.serve({ unix: socket, async fetch(request) {
@@ -319,7 +319,10 @@ test("Docker replacement commits the enabled marker, writable snapshot and one r
       return new Response(null, { status: 404 });
     }
     if (url.pathname === `/containers/${source.Id}/export`) return new Response("workspace writable layer");
-    if (url.pathname === "/images/create") return new Response("");
+    if (url.pathname === "/images/create") {
+      importedArchive = await request.text();
+      return Response.json({ status: "snapshot imported" });
+    }
     if (url.pathname.startsWith("/images/")) return new Response(null, { status: 204 });
     if (url.pathname === "/containers/create") {
       // SAFETY: This mock boundary accepts only the create body emitted by replacementConfiguration in this test.
@@ -355,6 +358,7 @@ test("Docker replacement commits the enabled marker, writable snapshot and one r
       },
     });
     await replacement.enableDocker(id, source.Id);
+    expect(importedArchive).toBe("workspace writable layer");
     expect(copiedMarker).toBe("enabled\n\n");
     expect(copies.map(([, destination]) => destination)).toEqual([`${"b".repeat(64)}:${helper}`, `${"b".repeat(64)}:/etc/kintsugi/docker-support`]);
     const target = [...containers.values()][0];
