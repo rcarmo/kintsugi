@@ -16,6 +16,7 @@ import { command } from "./process.ts";
 const driverSchema = Type.Object({ Driver: Type.String() });
 const importMessageSchema = Type.Object({ error: Type.Optional(Type.String()) });
 const snapshotTimeout = 600_000;
+const dockerSnapshotTimeout = 900_000;
 const idSchema = Type.String({ pattern: "^[0-9a-f]{64}$" });
 const pathStatSchema = Type.Object({ name: Type.String(), mode: Type.Integer({ minimum: 0, maximum: 0xffff_ffff }), linkTarget: Type.Optional(Type.String()) });
 const goModeDir = 1 << 31;
@@ -240,18 +241,18 @@ export function createWorkspaceDeviceReplacer(options: { directory?: string; mar
   async function request(method: string, path: string, body?: JsonObject) {
     return fetch(`http://docker${path}`, { unix: socket, method, headers: body === undefined ? undefined : { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(60_000) });
   }
-  async function snapshotWorkspace(source: Container, snapshot: string, dropsLabels: boolean) {
+  async function snapshotWorkspace(source: Container, snapshot: string, dropsLabels: boolean, timeout = snapshotTimeout) {
     const info = await request("GET", "/info");
     if (!info.ok) throw new Error(`Could not identify Docker storage (HTTP ${info.status})`);
     const { Driver } = Value.Parse(driverSchema, await info.json());
     if (Driver !== "erofs" && !dropsLabels) {
-      await command(["docker", "--host", `unix://${socket}`, "commit", "--no-pause", "--change", `LABEL ${snapshotKindLabel}`, source.Id, snapshot], undefined, snapshotTimeout);
+      await command(["docker", "--host", `unix://${socket}`, "commit", "--no-pause", "--change", `LABEL ${snapshotKindLabel}`, source.Id, snapshot], undefined, timeout);
       return;
     }
     // EROFS cannot commit this layer. Also, Docker merges committed image labels
     // back into the new container, reviving a removed grant. Export only the
     // filesystem in either case; the create request restores the desired config.
-    const signal = AbortSignal.timeout(snapshotTimeout);
+    const signal = AbortSignal.timeout(timeout);
     const exported = await fetch(`http://docker/containers/${source.Id}/export`, { unix: socket, signal });
     if (!exported.ok || !exported.body) throw new Error(`Could not export the parked workspace (HTTP ${exported.status})`);
     const [repo, tag] = snapshot.split(":");
@@ -361,10 +362,7 @@ export function createWorkspaceDeviceReplacer(options: { directory?: string; mar
     const files = new Set([...(await readIds(directory)), ...(await readIds(markers))]);
     return [...files].filter(file => file.endsWith(".json")).map(file => file.slice(0, -5)).sort();
   }
-  async function replaceWorkspace(id: string, expectedId: string, replacement: WorkspaceReplacement): Promise<void> {
-    if (active.has(id)) throw new Error("Workspace container replacement is already active");
-    active.add(id);
-    try {
+  async function prepareReplacement(id: string, expectedId: string, replacement: WorkspaceReplacement) {
     await recoverInternal(id);
     const source = await inspect(expectedId);
     const changeKind = replacement.kind === "docker" ? "enable Docker support" : "change devices";
@@ -377,13 +375,15 @@ export function createWorkspaceDeviceReplacer(options: { directory?: string; mar
     const journal: Journal = { source: source.Id, nonce: crypto.randomUUID().replaceAll("-", ""), previousSnapshot: source.Config.Labels[workspaceDeviceSnapshotLabel] };
     const { candidate, snapshot } = names(id, journal);
     const { body, groups } = configureReplacement(source, id, replacement, profiles, journal.nonce, snapshot);
+    return { source, journal, replacement, candidate, snapshot, body, groups };
+  }
+  async function commitReplacement(id: string, prepared: Awaited<ReturnType<typeof prepareReplacement>>): Promise<void> {
+    const { source, journal, replacement, candidate, snapshot, body, groups } = prepared;
     try {
-      await writeJsonAtomic(markerPath(id), { changing: true }, { mode: 0o644 });
-      await saveJournal(id, journal);
       // The snapshot is private and never published. Mounted data is reused
       // by the replacement rather than copied into the snapshot.
       const dropsLabels = Object.keys(source.Config.Labels).some(label => !Object.hasOwn(body.Labels, label));
-      await snapshotWorkspace(source, snapshot, dropsLabels);
+      await snapshotWorkspace(source, snapshot, dropsLabels, replacement.kind === "docker" ? dockerSnapshotTimeout : snapshotTimeout);
       await operation("POST", `/containers/create?name=${encodeURIComponent(candidate)}`, "create the replacement workspace", body);
       const target = await inspect(candidate);
       if (!target) throw new Error("Docker did not retain the replacement workspace");
@@ -429,6 +429,15 @@ export function createWorkspaceDeviceReplacer(options: { directory?: string; mar
     }
     // Prepared replacements are rolled forward, including after a crash between renames.
     await recoverInternal(id);
+  }
+  async function replaceWorkspace(id: string, expectedId: string, replacement: WorkspaceReplacement): Promise<void> {
+    if (active.has(id)) throw new Error("Workspace container replacement is already active");
+    active.add(id);
+    try {
+      const prepared = await prepareReplacement(id, expectedId, replacement);
+      await writeJsonAtomic(markerPath(id), { changing: true }, { mode: 0o644 });
+      await saveJournal(id, prepared.journal);
+      await commitReplacement(id, prepared);
     } finally { active.delete(id); }
   }
 
@@ -436,6 +445,32 @@ export function createWorkspaceDeviceReplacer(options: { directory?: string; mar
     recover,
     pending: (id: string) => Bun.file(journalPath(id)).exists(),
     pendingIds,
+    async admitDocker(id: string, expectedId: string): Promise<void> {
+      if (active.has(id)) throw new Error("Workspace container replacement is already active");
+      active.add(id);
+      try {
+        const prepared = await prepareReplacement(id, expectedId, { kind: "docker" });
+        await writeJsonAtomic(markerPath(id), { changing: true }, { mode: 0o644 });
+        await sync(markerPath(id));
+        await sync(markers);
+        await saveJournal(id, prepared.journal);
+      } finally { active.delete(id); }
+    },
+    async continueDocker(id: string, expectedId: string): Promise<void> {
+      if (active.has(id)) throw new Error("Workspace container replacement is already active");
+      active.add(id);
+      try {
+        const text = await readTextIfExists(journalPath(id));
+        if (text === undefined) throw new Error("The accepted Docker change is no longer durable. Confirm it again.");
+        const journal = Value.Parse(journalSchema, JSON.parse(text));
+        if (journal.target || journal.source !== expectedId) throw new Error("The accepted Docker change changed before it started");
+        const source = await inspect(journal.source);
+        if (!source || source.Name !== `/kintsugi-${id}` || !owned(source, id) || !stopped(source)) throw new Error("The accepted workspace container changed before conversion");
+        const { candidate, snapshot } = names(id, journal);
+        const { body, groups } = dockerReplacementConfiguration(source, id, journal.nonce, snapshot);
+        await commitReplacement(id, { source, journal, replacement: { kind: "docker" }, candidate, snapshot, body, groups });
+      } finally { active.delete(id); }
+    },
     async recoverAll() {
       await mkdir(directory, { recursive: true, mode: 0o700 });
       await mkdir(markers, { recursive: true });

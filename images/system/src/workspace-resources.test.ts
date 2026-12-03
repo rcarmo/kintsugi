@@ -31,7 +31,7 @@ async function setup() {
     if (args[0] === "update") { if(args.includes("--memory")) c.HostConfig.Memory = Number(args[args.indexOf("--memory")+1]); if(args.includes("--memory-swap")) c.HostConfig.MemorySwap = Number(args[args.indexOf("--memory-swap")+1]); if(args.includes("--cpus")) c.HostConfig.NanoCpus = Number(args[args.indexOf("--cpus")+1])*1e9; if(args.includes("--pids-limit")) c.HostConfig.PidsLimit = Number(args[args.indexOf("--pids-limit")+1]); return c.Id; }
     throw Error("Unexpected Docker operation");
   }
-  const create = (swap = 0, swapSupported = true, usbGrantCurrent?: Parameters<typeof createWorkspaceResourceControl>[0]["usbGrantCurrent"], prepareUsbGrant?: Parameters<typeof createWorkspaceResourceControl>[0]["prepareUsbGrant"], replaceDevices?: Parameters<typeof createWorkspaceResourceControl>[0]["replaceDevices"], swapControl?: WorkspaceSwapControl, enableDocker?: Parameters<typeof createWorkspaceResourceControl>[0]["enableDocker"], deviceReplacementPending?: Parameters<typeof createWorkspaceResourceControl>[0]["deviceReplacementPending"], recoverDeviceReplacement?: Parameters<typeof createWorkspaceResourceControl>[0]["recoverDeviceReplacement"], pendingDeviceReplacements?: Parameters<typeof createWorkspaceResourceControl>[0]["pendingDeviceReplacements"]) => createWorkspaceResourceControl({ usbGrantCurrent, prepareUsbGrant, replaceDevices, enableDocker, deviceReplacementPending, pendingDeviceReplacements, recoverDeviceReplacement, swapControl, appData:join(directory,"app"), pids:4096, policyFile: swapControl ? join(directory, "app", "workspace-resource-policy.json") : join(directory, "global-policy.json"), swap, swapSupported, memory: 8*GiB, cpus: 6, cgroupParent: "/fixture/workloads", file, docker, now: () => time, readOom: async c => kills.get(c.Id) ?? 0, sample: async c => c.State.Running ? {tasks:64,memory: 128*1024**2,memoryPeak:256*1024**2,swap:0,cpuCores:.5,effectiveMemory:c.HostConfig.Memory,effectiveAdditionalSwap:0,effectiveCpus:c.HostConfig.NanoCpus/1e9}: {}, park: async id => { parked.push(id); } });
+  const create = (swap = 0, swapSupported = true, usbGrantCurrent?: Parameters<typeof createWorkspaceResourceControl>[0]["usbGrantCurrent"], prepareUsbGrant?: Parameters<typeof createWorkspaceResourceControl>[0]["prepareUsbGrant"], replaceDevices?: Parameters<typeof createWorkspaceResourceControl>[0]["replaceDevices"], swapControl?: WorkspaceSwapControl, enableDocker?: Parameters<typeof createWorkspaceResourceControl>[0]["enableDocker"], deviceReplacementPending?: Parameters<typeof createWorkspaceResourceControl>[0]["deviceReplacementPending"], recoverDeviceReplacement?: Parameters<typeof createWorkspaceResourceControl>[0]["recoverDeviceReplacement"], pendingDeviceReplacements?: Parameters<typeof createWorkspaceResourceControl>[0]["pendingDeviceReplacements"], admitDocker: Parameters<typeof createWorkspaceResourceControl>[0]["admitDocker"] = async () => {}, continueDocker: Parameters<typeof createWorkspaceResourceControl>[0]["continueDocker"] = enableDocker) => createWorkspaceResourceControl({ usbGrantCurrent, prepareUsbGrant, replaceDevices, admitDocker, continueDocker, enableDocker, deviceReplacementPending, pendingDeviceReplacements, recoverDeviceReplacement, swapControl, appData:join(directory,"app"), pids:4096, policyFile: swapControl ? join(directory, "app", "workspace-resource-policy.json") : join(directory, "global-policy.json"), swap, swapSupported, memory: 8*GiB, cpus: 6, cgroupParent: "/fixture/workloads", file, docker, now: () => time, readOom: async c => kills.get(c.Id) ?? 0, sample: async c => c.State.Running ? {tasks:64,memory: 128*1024**2,memoryPeak:256*1024**2,swap:0,cpuCores:.5,effectiveMemory:c.HostConfig.Memory,effectiveAdditionalSwap:0,effectiveCpus:c.HostConfig.NanoCpus/1e9}: {}, park: async id => { parked.push(id); } });
   return { directory, file, containers, calls, kills, failStops, parked, create, refuseUpdate: (value:boolean) => { failUpdate=value; }, advance: (ms: number) => { time += ms; } };
 }
 test("workspace defaults bound memory, CPU and processes on small and large installations", () => {
@@ -576,6 +576,18 @@ async function controlPark(f: Awaited<ReturnType<typeof setup>>, id: string) {
 }
 
 
+test("shutdown drains an App-only replacement handoff before System teardown can finish", () => fixture(async f => {
+  const control = f.create();
+  const release = await control.beginContainerHandoff();
+  let finished = false;
+  const shutdown = control.shutdown().then(() => { finished = true; });
+  await Bun.sleep(5);
+  expect(finished).toBe(false);
+  release();
+  await shutdown;
+  expect(finished).toBe(true);
+}));
+
 test("a recovery-capable App handoff keeps an unresolved journal fenced to its workspace instead of blocking peers", () => fixture(async f => {
   let pending = true;
   const control = f.create(0, true, undefined, undefined, undefined, undefined, undefined, async id => id === "a" && pending, async () => { if (pending) throw new Error("recovery refused"); }, async () => pending ? ["a"] : []);
@@ -621,7 +633,43 @@ test("reconciliation retries orphaned durable journals but never recovers an act
   expect(shutdownFinished).toBe(true);
 }));
 
-test("background Docker enablement acknowledges immediately and exposes pending then authoritative outcome", () => fixture(async f => {
+test("background Docker enablement waits for durable admission before acknowledgement and rejects invalid input without admission", () => fixture(async f => {
+  const source = f.containers[0]!;
+  source.Id = "a".repeat(64);
+  await controlPark(f, "a");
+  const admissionEntered = Promise.withResolvers<void>();
+  const admissionRelease = Promise.withResolvers<void>();
+  const continuationEntered = Promise.withResolvers<void>();
+  const continuationRelease = Promise.withResolvers<void>();
+  let admissions = 0, continuations = 0;
+  const control = f.create(0, true, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    async () => { admissions++; admissionEntered.resolve(); await admissionRelease.promise; },
+    async () => { continuations++; continuationEntered.resolve(); await continuationRelease.promise; },
+  );
+  let acknowledged = false;
+  const request = control.beginEnableDocker("a", "host", { containerId: source.Id, confirm: "enable-docker-support" }).then(value => { acknowledged = true; return value; });
+  await admissionEntered.promise;
+  await Bun.sleep(5);
+  expect(acknowledged).toBe(false);
+  expect(admissions).toBe(1);
+  expect(continuations).toBe(0);
+  admissionRelease.resolve();
+  await continuationEntered.promise;
+  expect(await request).toBeNull();
+  expect(continuations).toBe(1);
+  continuationRelease.resolve();
+
+  source.State.Running = true;
+  const invalid = f.create(0, true, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    async () => { admissions++; },
+    async () => { continuations++; },
+  );
+  await expect(invalid.beginEnableDocker("a", "host", { containerId: source.Id, confirm: "enable-docker-support" })).rejects.toThrow("Park");
+  expect(admissions).toBe(1);
+  expect(continuations).toBe(1);
+}));
+
+test("background Docker enablement acknowledges after admission and exposes pending then authoritative outcome", () => fixture(async f => {
   const source = f.containers[0]!;
   source.Id = "a".repeat(64);
   await controlPark(f, "a");
@@ -638,6 +686,9 @@ test("background Docker enablement acknowledges immediately and exposes pending 
   await expect(control.beginEnableDocker("a", "host", request)).resolves.toBeNull();
   await entered.promise;
   expect((await control.inspect("a")).containerChange).toEqual({ pending: true });
+  source.Config.Labels["com.kintsugi.namespace"] = "other";
+  await expect(control.inspect("a", "host")).rejects.toThrow("ownership changed");
+  source.Config.Labels["com.kintsugi.namespace"] = "host";
   release.resolve();
   for (let attempt = 0; attempt < 50; attempt++) {
     const snapshot = await control.inspect("a");

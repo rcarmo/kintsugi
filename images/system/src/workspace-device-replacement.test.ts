@@ -135,6 +135,33 @@ test("unapproved profiles fail before any Docker operation can begin", () => {
   expect(() => replacementConfiguration(fixture(), id, { usb:"unapproved" }, { gpu: [], usb: [usb] }, nonce, "snapshot")).toThrow("isn’t connected or approved");
 });
 
+test("Docker admission fsyncs the existing journal and marker before acknowledgement without snapshotting", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "kintsugi-docker-admission-"));
+  const socket = join(directory, "docker.sock");
+  const source = { ...fixture(), Name: `/kintsugi-${id}` };
+  const calls: string[] = [];
+  const engine = Bun.serve({ unix: socket, fetch(request) {
+    const url = new URL(request.url);
+    calls.push(`${request.method} ${url.pathname}`);
+    if (url.pathname === `/containers/${source.Id}/json`) return Response.json(source);
+    return new Response(null, { status: 404 });
+  } });
+  try {
+    const replacement = createWorkspaceDeviceReplacer({ directory, socket });
+    await replacement.admitDocker(id, source.Id);
+    const journal = JSON.parse(await readFile(join(directory, `${id}.json`), "utf8"));
+    expect(journal.source).toBe(source.Id);
+    expect(journal.nonce).toMatch(/^[0-9a-f]{32}$/);
+    expect(journal.target).toBeUndefined();
+    expect(JSON.parse(await readFile(join(directory, "markers", `${id}.json`), "utf8"))).toEqual({ changing: true });
+    expect(calls.some(call => call.includes("/export") || call.includes("/containers/create"))).toBe(false);
+    expect(await replacement.pending(id)).toBe(true);
+    await replacement.recover(id);
+    expect(await replacement.pending(id)).toBe(false);
+    await expect(Bun.file(join(directory, "markers", `${id}.json`)).exists()).resolves.toBe(false);
+  } finally { await engine.stop(true); await rm(directory, { recursive: true, force: true }); }
+});
+
 test("Docker replacement commits the enabled marker, writable snapshot and one recoverable canonical container", async () => {
   const directory = await mkdtemp(join(tmpdir(), "kintsugi-docker-replacement-"));
   const socket = join(directory, "docker.sock");

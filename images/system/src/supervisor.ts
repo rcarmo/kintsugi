@@ -1,4 +1,5 @@
 import { createWorkspaceDeviceReplacer } from "./workspace-device-replacement.ts";
+import { completedReplacementState } from "./replacement-state.ts";
 import { createWorkspaceUsbController, removedUsbPort } from "./workspace-usb.ts";
 import { createInterface } from "node:readline";
 import { requiredWorkspaceReplacementSystemVersion, assertWorkspaceReplacementStateCompatible, requiredResourceStateVersion, assertResourceStateCompatible } from "../../../packages/shared/src/resource-compatibility.ts";
@@ -345,15 +346,15 @@ async function replace(request: Replacement, admittedHandoff?: () => void) {
     releaseHandoff ??= await workspaceResources?.beginContainerHandoff();
     // Recheck unresolved journals after the handoff closes new workspace work.
     await prepareImage(exact, { pullApp: false, pullDependencies: false });
-    if (persisted.currentImage && persisted.currentImage !== exact) {
-      persisted.previousImage = persisted.currentImage;
-      await persist();
-    }
+    if (stopping) return;
     stage("Stopping Kintsugi", 1);
+    if (stopping) return;
     logProcess?.kill();
     logProcess = undefined;
     if (await existsContainer()) {
+      if (stopping) return;
       await docker("stop", "--time", "30", "kintsugi");
+      if (stopping) return;
       await docker("rm", "kintsugi");
     }
     if (stopping) return;
@@ -406,8 +407,10 @@ async function replace(request: Replacement, admittedHandoff?: () => void) {
       output.on("data", (data) => log(data.toString().trimEnd()));
     stage("Checking Kintsugi is healthy", 3);
     await waitFor(async () => (await probeAppHealth()).kind === "ok", timeout, "Kintsugi health");
-    persisted.currentImage = exact;
-    if (persisted.pendingImage === exact) delete persisted.pendingImage;
+    if (stopping) return;
+    const nextState = completedReplacementState(persisted, exact, stopping);
+    if (!nextState) return;
+    Object.assign(persisted, nextState);
     await persist();
     stage("Opening Kintsugi", 4);
     await openApp();
@@ -788,7 +791,7 @@ async function initialize() {
   const network = await createWorkspaceNetworkControl(resources.buildClientsCgroupParent);
   const usb = createWorkspaceUsbController(log);
   const deviceReplacer = createWorkspaceDeviceReplacer({ log });
-  workspaceResources = createWorkspaceResourceControl({ replaceDevices: deviceReplacer.replace, enableDocker: deviceReplacer.enableDocker, deviceReplacementPending: deviceReplacer.pending, pendingDeviceReplacements: deviceReplacer.pendingIds, recoverDeviceReplacement: deviceReplacer.recover, usbGrantCurrent: usb.current, prepareUsbGrant: usb.admit, releaseUsbGrant: usb.release, pruneUsbGrants: usb.prune, pids: resources.policy.pids, memory: resources.policy.memory, cpus: resources.effectiveCpus, swap: resources.swapBudget, swapControl: resources.swapControl, swapSupported: resources.swapSupported, systemMemory: resources.effectiveMemory, cgroupParent: resources.workloadsCgroupParent, meterDocker: (signal, ...args) => command(["docker", ...args], undefined, 10_000, signal), docker: (...args) => command(["docker", ...args], undefined, 10_000) });
+  workspaceResources = createWorkspaceResourceControl({ replaceDevices: deviceReplacer.replace, admitDocker: deviceReplacer.admitDocker, continueDocker: deviceReplacer.continueDocker, enableDocker: deviceReplacer.enableDocker, deviceReplacementPending: deviceReplacer.pending, pendingDeviceReplacements: deviceReplacer.pendingIds, recoverDeviceReplacement: deviceReplacer.recover, usbGrantCurrent: usb.current, prepareUsbGrant: usb.admit, releaseUsbGrant: usb.release, pruneUsbGrants: usb.prune, pids: resources.policy.pids, memory: resources.policy.memory, cpus: resources.effectiveCpus, swap: resources.swapBudget, swapControl: resources.swapControl, swapSupported: resources.swapSupported, systemMemory: resources.effectiveMemory, cgroupParent: resources.workloadsCgroupParent, meterDocker: (signal, ...args) => command(["docker", ...args], undefined, 10_000, signal), docker: (...args) => command(["docker", ...args], undefined, 10_000) });
   // Prepare private mounts before Docker restores containers or the app sees their bind paths.
   if (!existsSync("/dev/loop-control")) await command(["mknod", "-m", "0660", "/dev/loop-control", "c", "10", "237"]);
   const disks = createWorkspaceDisks({ command: args => command(args, undefined, 60_000),

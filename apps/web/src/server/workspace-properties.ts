@@ -129,9 +129,9 @@ function dockerSection(id: string, base: string, snapshot: WorkspaceResourceSnap
   const title = '<section><h3>Docker support</h3>';
   if (!ready) return `${title}<p>Finish the workspace setup or retry its failed preparation before enabling Docker support.</p></section>`;
   if (snapshot.containerChange?.pending) return `${title}<p role="status">Docker support is being enabled. You can close this dialog; the workspace remains parked while System replaces its container. Refresh to check progress.</p></section>`;
-  if (snapshot.containerChange?.failure) return `${title}<p class="settings-error" role="alert">${e(snapshot.containerChange.failure)}</p><p>The workspace was not enabled. Review the problem, then confirm again.</p></section>`;
-  if (snapshot.dockerSupport === undefined) return `${title}<p>Update Kintsugi System to enable Docker in an existing workspace.</p></section>`;
   if (snapshot.dockerSupport === "enabled") return `${title}<p>Docker support is on. This workspace runs in privileged mode and Docker persists across park, unpark and app or System restarts.</p></section>`;
+  if (snapshot.dockerSupport === undefined) return `${title}<p>Update Kintsugi System to enable Docker in an existing workspace.</p></section>`;
+  const failure = snapshot.containerChange?.pending === false ? `<p class="settings-error" role="alert">${e(snapshot.containerChange.failure)}</p><p>The workspace was not enabled. Review the problem, then confirm again.</p>` : "";
   if (snapshot.hardware?.gpuProfile || snapshot.hardware?.usbProfile) return `${title}<p>Remove limited GPU and USB grants before enabling Docker support. Privileged Docker access is not combined with those grants.</p></section>`;
   if (snapshot.state.running || !snapshot.state.parked) return `${title}<p>Park this workspace before enabling Docker support. Parking closes running terminal and VS Code views, but keeps workspace files and installed tools.</p></section>`;
   const confirmation = destructiveConfirmationHtml({
@@ -140,7 +140,7 @@ function dockerSection(id: string, base: string, snapshot: WorkspaceResourceSnap
     confirmCaption: "Enable privileged Docker",
     cancelCaption: "Cancel",
   });
-  return `${title}<p>Docker in this workspace uses privileged mode. Agents and commands in the workspace can access more host devices and data, and may affect services outside the workspace. Enable it only for code and Agents you trust.</p><p>Kintsugi will replace only this workspace container. Its files, installed tools, disks, Docker data, resource limits and network stay in place. The workspace remains parked until you choose Unpark.</p><form method="post" action="${base}/docker" data-turbo="true" class="form-stack"><input type="hidden" name="containerId" value="${e(snapshot.containerId)}"><input type="hidden" name="confirm" value="enable-docker-support">${confirmation}</form></section>`;
+  return `${title}${failure}<p>Docker in this workspace uses privileged mode. Agents and commands in the workspace can access more host devices and data, and may affect services outside the workspace. Enable it only for code and Agents you trust.</p><p>Kintsugi will replace only this workspace container. Its files, installed tools, disks, Docker data, resource limits and network stay in place. The workspace remains parked until you choose Unpark.</p><form method="post" action="${base}/docker" data-turbo="true" class="form-stack"><input type="hidden" name="containerId" value="${e(snapshot.containerId)}"><input type="hidden" name="confirm" value="enable-docker-support">${confirmation}</form></section>`;
 }
 
 async function renderProperties(id:string,title:string,backend:WorkspaceResourceBackend,catalogues:DeviceCatalogues,error="",notice="",proposal?:WorkspaceResourceChange,resetAgentsToken?:string,dockerReady=true):Promise<string>{
