@@ -408,9 +408,10 @@ async function replace(request: Replacement, admittedHandoff?: () => void) {
     stage("Checking Kintsugi is healthy", 3);
     await waitFor(async () => (await probeAppHealth()).kind === "ok", timeout, "Kintsugi health");
     if (stopping) return;
-    const nextState = completedReplacementState(persisted, exact, stopping);
-    if (!nextState) return;
-    Object.assign(persisted, nextState);
+    const completed = completedReplacementState(persisted, exact, stopping);
+    if (!completed) return;
+    if (completed.removePendingImage) delete persisted.pendingImage;
+    Object.assign(persisted, completed.value);
     await persist();
     stage("Opening Kintsugi", 4);
     await openApp();

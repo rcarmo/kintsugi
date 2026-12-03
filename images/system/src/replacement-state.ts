@@ -4,14 +4,19 @@ export interface PersistedReplacementImages {
   pendingImage?: string;
 }
 
+export interface CompletedReplacementState {
+  value: PersistedReplacementImages;
+  removePendingImage: boolean;
+}
+
 export function completedReplacementState(
   persisted: PersistedReplacementImages,
   exact: string,
   stopping: boolean,
-): PersistedReplacementImages | undefined {
+): CompletedReplacementState | undefined {
   if (stopping) return;
-  const next = { ...persisted, currentImage: exact };
-  if (persisted.currentImage && persisted.currentImage !== exact) next.previousImage = persisted.currentImage;
-  if (next.pendingImage === exact) delete next.pendingImage;
-  return next;
+  const value = { ...persisted, currentImage: exact };
+  if (persisted.currentImage && persisted.currentImage !== exact) value.previousImage = persisted.currentImage;
+  delete value.pendingImage;
+  return { value, removePendingImage: true };
 }

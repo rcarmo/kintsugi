@@ -658,6 +658,7 @@ test("background Docker enablement waits for durable admission before acknowledg
   expect(await request).toBeNull();
   expect(continuations).toBe(1);
   continuationRelease.resolve();
+  await Bun.sleep(5);
 
   source.State.Running = true;
   const invalid = f.create(0, true, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
@@ -667,6 +668,23 @@ test("background Docker enablement waits for durable admission before acknowledg
   await expect(invalid.beginEnableDocker("a", "host", { containerId: source.Id, confirm: "enable-docker-support" })).rejects.toThrow("Park");
   expect(admissions).toBe(1);
   expect(continuations).toBe(1);
+}));
+
+test("durable admission persists parked restart intent before continuation", () => fixture(async f => {
+  const source = f.containers[0]!;
+  source.Id = "a".repeat(64);
+  await controlPark(f, "a");
+  const admission = Promise.withResolvers<void>();
+  const continuation = Promise.withResolvers<void>();
+  const control = f.create(0, true, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    async () => {},
+    async () => { admission.resolve(); await continuation.promise; },
+  );
+  await control.beginEnableDocker("a", "host", { containerId: source.Id, confirm: "enable-docker-support" });
+  await admission.promise;
+  const state = JSON.parse(await readFile(f.file, "utf8"));
+  expect(state.a.desiredRunning).toBe(false);
+  continuation.resolve();
 }));
 
 test("background Docker enablement acknowledges after admission and exposes pending then authoritative outcome", () => fixture(async f => {

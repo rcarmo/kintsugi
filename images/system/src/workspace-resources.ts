@@ -534,9 +534,8 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
       pending.delete(workspaceId); await save(); await markParked(workspaceId); return null;
     })); },
     async enableDocker(workspaceId: string, namespace: string, input: WorkspaceDockerEnable, background = false) {
-      dockerChangeStates.delete(workspaceId);
-      if (background) dockerChangeStates.set(workspaceId, { pending: true });
       const admission = Promise.withResolvers<void>();
+      const priorState = background ? dockerChangeStates.get(workspaceId) : undefined;
       const operation = workspaceTransition(workspaceId, async () => {
         const admit = options.admitDocker;
         const continueAccepted = options.continueDocker;
@@ -550,21 +549,30 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
           if (!container || container.State.Running || pending.has(workspaceId) || !await persistedParked(workspaceId)) throw new Error("Park the workspace before enabling Docker support");
           const labels = container.Config.Labels ?? {};
           if (labels["com.kintsugi.namespace"] !== namespace || await identityRetired(namespace, workspaceId)) throw new Error("This workspace no longer belongs to the current Kintsugi namespace");
-          activeIdentities.set(workspaceId, namespace);
           if (container.Id !== change.containerId) throw new Error("The workspace container changed. Reopen Workspace Properties and confirm again.");
           if (container.HostConfig.Privileged) throw new Error("Docker support is already enabled");
           await requireWorkspaceConfigurationCheckpoint(join(options.appData ?? "/data/app", "workspaces", workspaceId, "configuration"), labels[workspaceConfigurationLabel] === "1");
           const conflict = deviceEvidence(container, entry(container));
           if (conflict) throw new Error(`Remove the existing ${conflict} before enabling Docker support`);
           if (background) activeSnapshots.set(workspaceId, await snapshot(container, all));
+          entry(container).desiredRunning = false;
+          await save();
+          activeIdentities.set(workspaceId, namespace);
           return container.Id;
         });
         await admit(workspaceId, containerId);
+        if (background) dockerChangeStates.set(workspaceId, { pending: true });
         admission.resolve();
         await continueAccepted(workspaceId, containerId);
         return containerId;
       }).catch(error => {
-        if (background) admission.reject(error);
+        if (background) {
+          if (priorState) dockerChangeStates.set(workspaceId, priorState);
+          else dockerChangeStates.delete(workspaceId);
+          activeSnapshots.delete(workspaceId);
+          activeIdentities.delete(workspaceId);
+          admission.reject(error);
+        }
         throw error;
       });
       if (!background) return operation;
