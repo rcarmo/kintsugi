@@ -39,7 +39,7 @@ test("disk and inode usage validate df output", () => {
   expect(() => filesystemUsage("broken")).toThrow();
 });
 test("control boundary rejects unknown operations, session injection and invalid dimensions", () => {
-  const dockerEnable = { operation: "resources", action: "docker", workspaceId: "existing", change: { containerId: "a".repeat(64), confirm: "enable-docker-support" } } as const;
+  const dockerEnable = { operation: "resources", action: "docker", workspaceId: "existing", namespace: "host", change: { containerId: "a".repeat(64), confirm: "enable-docker-support" } } as const;
   expect(parseHostRequest(JSON.stringify(dockerEnable))).toEqual(dockerEnable);
   expect(() => parseHostRequest(JSON.stringify({ ...dockerEnable, change: { ...dockerEnable.change, confirm: "yes" } }))).toThrow();
   expect(() => parseHostRequest(JSON.stringify({ ...dockerEnable, extra: true }))).toThrow();

@@ -794,11 +794,11 @@ async function initialize() {
       if (request.action === "configure-swap") return workspaceResources!.configureSharedSwap(request.changes);
       return workspaceResources!.policy();
     }
-    if (request.action === "inspect") return workspaceResources!.inspect(request.workspaceId);
+    if (request.action === "inspect") return workspaceResources!.inspect(request.workspaceId, request.namespace);
     if (request.action === "configure") return workspaceResources!.configure(request.workspaceId, request.changes);
     if (request.action === "park") return workspaceResources!.park(request.workspaceId);
     if (request.action === "devices") return workspaceResources!.changeDevices(request.workspaceId, request.change);
-    if (request.action === "docker") return workspaceResources!.enableDocker(request.workspaceId, request.change);
+    if (request.action === "docker") return workspaceResources!.enableDocker(request.workspaceId, request.namespace, request.change);
     return workspaceResources!.admit(request.workspaceId, request.recover ?? false);
   }, root: dirname(dirname(resources.commandsCgroup)), effectiveMemory: resources.effectiveMemory, network });
   await chown(hostSocketPath, 1000, 1000);

@@ -1,5 +1,7 @@
 import type { WorkspaceSwapControl } from "./workspace-swap.ts";
 import { assertResourceStateCompatible, requiredAppResourceStateVersion } from "../../../packages/shared/src/resource-compatibility.ts";
+import { usbCdiDevice } from "../../../packages/shared/src/workspace-usb.ts";
+import { workspaceConfigurationLabel } from "../../../packages/workspace/src/container-lifecycle.ts";
 import { resourcePolicyVersionLabel, systemVersionLabel, workspaceSwapResourceVersion } from "../../../packages/shared/src/system-version.ts";
 import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
@@ -7,7 +9,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createWorkspaceResourceControl, workspaceResourceDefaults } from "./workspace-resources.ts";
 const GiB = 1024 ** 3;
-function container(id: string, memory = 0) { return { Id: id, Name: `/kintsugi-${id}`, Config: { Labels: { "com.kintsugi.type": "workspace", "com.kintsugi.workspace-id": id } }, State: { Running: false, OOMKilled: false, Pid: 100, ExitCode: 0, FinishedAt: "" }, RestartCount: 0, HostConfig: { Memory: memory, MemorySwap: memory, NanoCpus: 0, PidsLimit: 0 } }; }
+function container(id: string, memory = 0) {
+  const devices: Array<{ PathOnHost: string; PathInContainer: string }> = [];
+  const requests: Array<{ Driver: string; DeviceIDs: string[] }> = [];
+  return { Id: id, Name: `/kintsugi-${id}`, Config: { Labels: { "com.kintsugi.type": "workspace", "com.kintsugi.workspace-id": id, "com.kintsugi.namespace": "host" } }, State: { Running: false, OOMKilled: false, Pid: 100, ExitCode: 0, FinishedAt: "" }, RestartCount: 0, HostConfig: { Memory: memory, MemorySwap: memory, NanoCpus: 0, PidsLimit: 0, Devices: devices, DeviceRequests: requests } };
+}
 async function fixture(body: (f: Awaited<ReturnType<typeof setup>>) => Promise<void>) {
   const f = await setup(); try { await body(f); } finally { await rm(f.directory, { recursive: true, force: true }); }
 }
@@ -25,7 +31,7 @@ async function setup() {
     if (args[0] === "update") { if(args.includes("--memory")) c.HostConfig.Memory = Number(args[args.indexOf("--memory")+1]); if(args.includes("--memory-swap")) c.HostConfig.MemorySwap = Number(args[args.indexOf("--memory-swap")+1]); if(args.includes("--cpus")) c.HostConfig.NanoCpus = Number(args[args.indexOf("--cpus")+1])*1e9; if(args.includes("--pids-limit")) c.HostConfig.PidsLimit = Number(args[args.indexOf("--pids-limit")+1]); return c.Id; }
     throw Error("Unexpected Docker operation");
   }
-  const create = (swap = 0, swapSupported = true, usbGrantCurrent?: Parameters<typeof createWorkspaceResourceControl>[0]["usbGrantCurrent"], prepareUsbGrant?: Parameters<typeof createWorkspaceResourceControl>[0]["prepareUsbGrant"], replaceDevices?: Parameters<typeof createWorkspaceResourceControl>[0]["replaceDevices"], swapControl?: WorkspaceSwapControl, enableDocker?: Parameters<typeof createWorkspaceResourceControl>[0]["enableDocker"]) => createWorkspaceResourceControl({ usbGrantCurrent, prepareUsbGrant, replaceDevices, enableDocker, swapControl, appData:join(directory,"app"), pids:4096, policyFile: swapControl ? join(directory, "app", "workspace-resource-policy.json") : join(directory, "global-policy.json"), swap, swapSupported, memory: 8*GiB, cpus: 6, cgroupParent: "/fixture/workloads", file, docker, now: () => time, readOom: async c => kills.get(c.Id) ?? 0, sample: async c => c.State.Running ? {tasks:64,memory: 128*1024**2,memoryPeak:256*1024**2,swap:0,cpuCores:.5,effectiveMemory:c.HostConfig.Memory,effectiveAdditionalSwap:0,effectiveCpus:c.HostConfig.NanoCpus/1e9}: {}, park: async id => { parked.push(id); } });
+  const create = (swap = 0, swapSupported = true, usbGrantCurrent?: Parameters<typeof createWorkspaceResourceControl>[0]["usbGrantCurrent"], prepareUsbGrant?: Parameters<typeof createWorkspaceResourceControl>[0]["prepareUsbGrant"], replaceDevices?: Parameters<typeof createWorkspaceResourceControl>[0]["replaceDevices"], swapControl?: WorkspaceSwapControl, enableDocker?: Parameters<typeof createWorkspaceResourceControl>[0]["enableDocker"], deviceReplacementPending?: Parameters<typeof createWorkspaceResourceControl>[0]["deviceReplacementPending"], recoverDeviceReplacement?: Parameters<typeof createWorkspaceResourceControl>[0]["recoverDeviceReplacement"]) => createWorkspaceResourceControl({ usbGrantCurrent, prepareUsbGrant, replaceDevices, enableDocker, deviceReplacementPending, recoverDeviceReplacement, swapControl, appData:join(directory,"app"), pids:4096, policyFile: swapControl ? join(directory, "app", "workspace-resource-policy.json") : join(directory, "global-policy.json"), swap, swapSupported, memory: 8*GiB, cpus: 6, cgroupParent: "/fixture/workloads", file, docker, now: () => time, readOom: async c => kills.get(c.Id) ?? 0, sample: async c => c.State.Running ? {tasks:64,memory: 128*1024**2,memoryPeak:256*1024**2,swap:0,cpuCores:.5,effectiveMemory:c.HostConfig.Memory,effectiveAdditionalSwap:0,effectiveCpus:c.HostConfig.NanoCpus/1e9}: {}, park: async id => { parked.push(id); } });
   return { directory, file, containers, calls, kills, failStops, parked, create, refuseUpdate: (value:boolean) => { failUpdate=value; }, advance: (ms: number) => { time += ms; } };
 }
 test("workspace defaults bound memory, CPU and processes on small and large installations", () => {
@@ -431,24 +437,94 @@ test("Docker enablement requires a persisted park and exact active container, re
     await release.promise;
   });
   const request = { containerId: source.Id, confirm: "enable-docker-support" as const };
-  await expect(control.enableDocker("a", request)).rejects.toThrow("Park the workspace");
+  await expect(control.enableDocker("a", "host", request)).rejects.toThrow("Park the workspace");
   await control.park("a");
+  await mkdir(join(f.directory, "app", "workspaces", "a", "metadata"), { recursive: true });
   await Bun.write(join(f.directory, "app", "workspaces", "a", "metadata", "parked"), "");
-  await expect(control.enableDocker("a", { ...request, containerId: "b".repeat(64) })).rejects.toThrow("container changed");
+  await expect(control.enableDocker("a", "host", { ...request, containerId: "b".repeat(64) })).rejects.toThrow("container changed");
   Object.assign(source.Config.Labels, { "com.kintsugi.gpu": "mali" });
-  await expect(control.enableDocker("a", request)).rejects.toThrow("limited GPU and USB grants");
+  await expect(control.enableDocker("a", "host", request)).rejects.toThrow("limited device grant metadata");
   delete source.Config.Labels["com.kintsugi.gpu"];
-  const changing = control.enableDocker("a", request);
+  const changing = control.enableDocker("a", "host", request);
   try {
     await entered.promise;
     await expect(control.admit("a", true)).rejects.toThrow("container change");
     await expect(control.configure("a", { memory: 2 * GiB, additionalSwap: 0, cpus: 1 })).rejects.toThrow("container change");
-    await expect(control.enableDocker("a", request)).rejects.toThrow("already in progress");
+    await expect(control.enableDocker("a", "host", request)).rejects.toThrow("already in progress");
     await control.admit("b");
   } finally { release.resolve(); await changing; }
   expect(enabled).toEqual([["a", source.Id]]);
   expect(control.status().workspaces.a?.desiredRunning).toBe(false);
   expect((await control.inspect("a")).dockerSupport).toBe("available");
+}));
+
+test("Docker enablement rejects incomplete checkpoints, namespace changes, retirement and partial device evidence", () => fixture(async f => {
+  const source = f.containers[0]!;
+  source.Id = "a".repeat(64);
+  const control = f.create(0, true, undefined, undefined, undefined, undefined, async () => {});
+  const request = { containerId: source.Id, confirm: "enable-docker-support" as const };
+  await control.park("a");
+  await mkdir(join(f.directory, "app", "workspaces", "a", "metadata"), { recursive: true });
+  await Bun.write(join(f.directory, "app", "workspaces", "a", "metadata", "parked"), "");
+  Object.assign(source.Config.Labels, { [workspaceConfigurationLabel]: "1" });
+  await expect(control.enableDocker("a", "host", request)).rejects.toThrow("Missing configuration");
+  const checkpoint = join(f.directory, "app", "workspaces", "a", "configuration", "checkpoint.json");
+  await mkdir(join(f.directory, "app", "workspaces", "a", "configuration"), { recursive: true });
+  await Bun.write(checkpoint, JSON.stringify({ phase: "configuring", files: [] }));
+  await expect(control.enableDocker("a", "host", request)).rejects.toThrow("incomplete");
+  await Bun.write(checkpoint, JSON.stringify({ phase: "configured", files: [] }));
+  await expect(control.enableDocker("a", "another", request)).rejects.toThrow("namespace");
+  await Bun.write(join(f.directory, "app", "workspaces", "identity-tombstones.json"), JSON.stringify(["host\0a"]));
+  await expect(control.enableDocker("a", "host", request)).rejects.toThrow("namespace");
+  await Bun.write(join(f.directory, "app", "workspaces", "identity-tombstones.json"), "[]");
+  const evidence = [
+    { labels: { "com.kintsugi.usb-grant": "receipt-only" }, expected: "limited device grant" },
+    { labels: { "com.kintsugi.gpu-cdi": "fixture.dev/gpu=render" }, expected: "limited device grant" },
+    { requests: [{ Driver: "cdi", DeviceIDs: [usbCdiDevice("a")] }], expected: "managed CDI device" },
+    { devices: [{ PathOnHost: "/dev/mali0", PathInContainer: "/dev/mali0" }], expected: "direct GPU mapping" },
+  ];
+  for (const partial of evidence) {
+    Object.assign(source.Config.Labels, partial.labels ?? {});
+    source.HostConfig.DeviceRequests = partial.requests ?? [];
+    source.HostConfig.Devices = partial.devices ?? [];
+    await expect(control.enableDocker("a", "host", request)).rejects.toThrow(partial.expected);
+    for (const key of ["com.kintsugi.usb-grant", "com.kintsugi.gpu-cdi"]) delete source.Config.Labels[key];
+    source.HostConfig.DeviceRequests = [];
+    source.HostConfig.Devices = [];
+  }
+  const state = JSON.parse(await readFile(f.file, "utf8"));
+  state.a.usbDetached = true;
+  await Bun.write(f.file, JSON.stringify(state));
+  const detached = f.create(0, true, undefined, undefined, undefined, undefined, async () => {});
+  await expect(detached.enableDocker("a", "host", request)).rejects.toThrow("limited device grant metadata");
+}));
+
+test("System admission refuses required incomplete configuration before Docker start", () => fixture(async f => {
+  const source = f.containers[0]!;
+  Object.assign(source.Config.Labels, { [workspaceConfigurationLabel]: "1" });
+  const control = f.create();
+  await expect(control.admit("a", true)).rejects.toThrow("Missing configuration");
+  const checkpoint = join(f.directory, "app", "workspaces", "a", "configuration", "checkpoint.json");
+  await mkdir(join(f.directory, "app", "workspaces", "a", "configuration"), { recursive: true });
+  await Bun.write(checkpoint, JSON.stringify({ phase: "configuring", files: [] }));
+  await expect(control.admit("a", true)).rejects.toThrow("incomplete");
+  expect(f.calls.some(call => call[0] === "start")).toBe(false);
+  await Bun.write(checkpoint, JSON.stringify({ phase: "configured", files: [] }));
+  await control.admit("a", true);
+}));
+
+test("pending replacement recovery runs before eligibility and stale confirmations cannot mutate the recovered target", () => fixture(async f => {
+  const source = f.containers[0]!;
+  source.Id = "a".repeat(64);
+  const request = { containerId: source.Id, confirm: "enable-docker-support" as const };
+  let pending = true;
+  const recovered: string[] = [];
+  const control = f.create(0, true, undefined, undefined, undefined, undefined, async () => {}, async () => pending, async id => { recovered.push(id); pending = false; source.Id = "b".repeat(64); });
+  await mkdir(join(f.directory, "app", "workspaces", "a", "metadata"), { recursive: true });
+  await Bun.write(join(f.directory, "app", "workspaces", "a", "metadata", "parked"), "");
+  await expect(control.enableDocker("a", "host", request)).rejects.toThrow("recovered");
+  expect(recovered).toEqual(["a"]);
+  await expect(control.enableDocker("a", "host", request)).rejects.toThrow("container changed");
 }));
 
 test("Docker enablement snapshots only advertise the capability from supporting Systems", () => fixture(async f => {

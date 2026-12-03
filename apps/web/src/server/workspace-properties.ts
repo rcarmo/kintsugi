@@ -7,7 +7,7 @@ import { domId, escapeHtml, errorMessage, workspaceModuleModalFrameId } from "@k
 import { workspaceDockerEnableSchema, workspaceResourceChangeSchema, type WorkspaceDockerEnable, type WorkspaceResourceChange, type WorkspaceResourceSnapshot } from "@kintsugi/shared/workspace-resources";
 import { GiB, workspaceDiskSizeSchema, type WorkspaceDiskSnapshot } from "@kintsugi/shared/workspace-disk";
 import { networkModeSchema, parseNetworkConfiguration } from "@kintsugi/shared/network-policy";
-import { inspectWorkspaceDisk, growWorkspaceDisk, inspectWorkspaceResources, configureWorkspaceResources, getWorkspaceNetworkMode, getAppliedWorkspaceNetwork, workspaceNetworkRestartRequired, setWorkspaceNetworkMode, getNetworkConfiguration, setNetworkConfiguration, workspaceGpuProfiles, workspaceUsbProfiles } from "@kintsugi/workspace";
+import { inspectWorkspaceDisk, growWorkspaceDisk, inspectWorkspaceResources, configureWorkspaceResources, getWorkspaceNetworkMode, getAppliedWorkspaceNetwork, workspaceNetworkRestartRequired, setWorkspaceNetworkMode, getNetworkConfiguration, setNetworkConfiguration, workspaceActiveContainerIdentity, workspaceGpuProfiles, workspaceUsbProfiles } from "@kintsugi/workspace";
 import { buttonHtml } from "@kintsugi/design-system/button";
 import { actionLinkHtml } from "@kintsugi/design-system/action-link";
 import { dialogHtml } from "@kintsugi/design-system/dialog";
@@ -24,7 +24,7 @@ export interface WorkspaceResourceBackend {
   inspectDisk?(id: string): Promise<WorkspaceDiskSnapshot | null>;
   growDisk?(id: string, limitGiB: number): Promise<WorkspaceDiskSnapshot>;
 }
-export const defaultWorkspaceResourceBackend: WorkspaceResourceBackend = { inspect: inspectWorkspaceResources, configure: configureWorkspaceResources, inspectDisk: inspectWorkspaceDisk, growDisk: growWorkspaceDisk, async changeDevices(id, change) { await hostRequest({ operation: "resources", action: "devices", workspaceId: id, change }); }, async enableDocker(id, change) { if (!hostAvailable() || await readSystemVersion() < workspaceDockerSystemVersion) throw new Error("Update Kintsugi System before enabling Docker in an existing workspace."); await hostRequest({ operation: "resources", action: "docker", workspaceId: id, change }); } };
+export const defaultWorkspaceResourceBackend: WorkspaceResourceBackend = { inspect: inspectWorkspaceResources, configure: configureWorkspaceResources, inspectDisk: inspectWorkspaceDisk, growDisk: growWorkspaceDisk, async changeDevices(id, change) { await hostRequest({ operation: "resources", action: "devices", workspaceId: id, change }); }, async enableDocker(id, change) { if (!hostAvailable() || await readSystemVersion() < workspaceDockerSystemVersion) throw new Error("Update Kintsugi System before enabling Docker in an existing workspace."); const identity = await workspaceActiveContainerIdentity(id); if (identity.containerId !== change.containerId) throw new Error("The workspace container changed. Reopen Workspace Properties and confirm again."); await hostRequest({ operation: "resources", action: "docker", workspaceId: id, namespace: identity.namespace, change }); } };
 const MiB=1024**2;
 const e=escapeHtml;
 const bytes=(n:number|undefined)=>n===undefined?"Unavailable":`${(n/MiB).toLocaleString(undefined,{maximumFractionDigits:1})} MiB`;
@@ -124,9 +124,10 @@ async function deviceSection(base: string, catalogues: DeviceCatalogues, snapsho
   return `${title}<p>Changes take effect when you unpark. Your files and installed tools stay in place. Only grant USB access to workspaces you trust.</p>${status}${inventory}<form method="post" action="${base}/devices" class="form-stack">${choice("gpu", "GPU access", snapshot.hardware?.gpuProfile, gpu.status === "fulfilled" ? gpu.value : [])}${choice("usb", "USB access", snapshot.hardware?.usbProfile, usbChoices)}${submit("Save device grants")}</form></section>`;
 }
 
-function dockerSection(id: string, base: string, snapshot?: WorkspaceResourceSnapshot): string {
+function dockerSection(id: string, base: string, snapshot: WorkspaceResourceSnapshot | undefined, ready: boolean): string {
   if (!snapshot) return "";
   const title = '<section><h3>Docker support</h3>';
+  if (!ready) return `${title}<p>Finish the workspace setup or retry its failed preparation before enabling Docker support.</p></section>`;
   if (snapshot.dockerSupport === undefined) return `${title}<p>Update Kintsugi System to enable Docker in an existing workspace.</p></section>`;
   if (snapshot.dockerSupport === "enabled") return `${title}<p>Docker support is on. This workspace runs in privileged mode and Docker persists across park, unpark and app or System restarts.</p></section>`;
   if (snapshot.hardware?.gpuProfile || snapshot.hardware?.usbProfile) return `${title}<p>Remove limited GPU and USB grants before enabling Docker support. Privileged Docker access is not combined with those grants.</p></section>`;
@@ -140,7 +141,7 @@ function dockerSection(id: string, base: string, snapshot?: WorkspaceResourceSna
   return `${title}<p>Docker in this workspace uses privileged mode. Agents and commands in the workspace can access more host devices and data, and may affect services outside the workspace. Enable it only for code and Agents you trust.</p><p>Kintsugi will replace only this workspace container. Its files, installed tools, disks, Docker data, resource limits and network stay in place. The workspace remains parked until you choose Unpark.</p><form method="post" action="${base}/docker" data-turbo="true" class="form-stack"><input type="hidden" name="containerId" value="${e(snapshot.containerId)}"><input type="hidden" name="confirm" value="enable-docker-support">${confirmation}</form></section>`;
 }
 
-async function renderProperties(id:string,title:string,backend:WorkspaceResourceBackend,catalogues:DeviceCatalogues,error="",notice="",proposal?:WorkspaceResourceChange,resetAgentsToken?:string):Promise<string>{
+async function renderProperties(id:string,title:string,backend:WorkspaceResourceBackend,catalogues:DeviceCatalogues,error="",notice="",proposal?:WorkspaceResourceChange,resetAgentsToken?:string,dockerReady=true):Promise<string>{
   let s:WorkspaceResourceSnapshot|undefined;let unavailable="";
   try{s=await backend.inspect(id);}catch(failure){unavailable=errorMessage(failure);}
   const config=await getNetworkConfiguration(),applied=getAppliedWorkspaceNetwork(id),mode=getWorkspaceNetworkMode(id),restart=await workspaceNetworkRestartRequired(id);
@@ -160,7 +161,7 @@ async function renderProperties(id:string,title:string,backend:WorkspaceResource
     row("Tasks used / effective limit",`${s.usage.tasks??"Unavailable"} / ${s.usage.effectivePids??"Unavailable"}`),
   ) : `<p class="settings-error" role="alert">${e(unavailable)}</p>`;
   const devices = await deviceSection(base, catalogues, s);
-  const docker = dockerSection(id, base, s);
+  const docker = dockerSection(id, base, s, dockerReady);
   const diagnostics = s ? more("Container and restart details",readings(
     row("Container",s.containerId), row("Image",s.image), row("CPU affinity",s.affinity||"All permitted CPUs"),
     ...(s.hardware?.gpuProfile ? [row("GPU grant", s.hardware.gpuProfile)] : []),
@@ -226,7 +227,7 @@ async function renderProperties(id:string,title:string,backend:WorkspaceResource
   });
 }
 
-export async function handleWorkspaceProperties(request:Request,url:URL,id:string,title:string,modalPage:(html:string)=>Promise<Response>,backend=defaultWorkspaceResourceBackend, catalogues=deviceCatalogues,resetAgentsToken?:string):Promise<Response>{
+export async function handleWorkspaceProperties(request:Request,url:URL,id:string,title:string,modalPage:(html:string)=>Promise<Response>,backend=defaultWorkspaceResourceBackend, catalogues=deviceCatalogues,resetAgentsToken?:string,dockerReady=true):Promise<Response>{
   if(!["GET","POST"].includes(request.method))return response("Method not allowed",{status:405,headers:{allow:"GET, POST"}});
   let error="",notice="",proposal:WorkspaceResourceChange|undefined;
   if(request.method==="POST")try{
@@ -240,6 +241,7 @@ export async function handleWorkspaceProperties(request:Request,url:URL,id:strin
       notice = `Disk limit: ${disk.limitGiB} GiB.`;
     }
     else if (url.pathname.endsWith("/docker")) {
+      if (!dockerReady) throw new Error("Finish or retry workspace setup before enabling Docker support.");
       if (!backend.enableDocker) throw new Error("Docker support changes require a newer Kintsugi System");
       await backend.enableDocker(id, await dockerEnableInput(request));
       notice = "Docker support enabled. The workspace stays parked; choose Unpark to start it.";
@@ -256,6 +258,6 @@ export async function handleWorkspaceProperties(request:Request,url:URL,id:strin
     else if(url.pathname.endsWith("/dns")){const data=await request.formData();if(data.get("confirmGlobalNetworkChange")!=="on")throw Error("Confirm that the LAN and DNS settings apply installation-wide.");const list=(key:string)=>String(data.get(key)??"").split(/[\s,]+/).filter(Boolean);await setNetworkConfiguration(parseNetworkConfiguration({cidrs:list("cidrs"),dns:list("dns"),search:list("search")}));notice="Installation network settings saved. Park/unpark affected workspaces to apply them.";}
     else return response("Not found",{status:404});
   }catch(failure){error=errorMessage(failure);}
-  const html=await renderProperties(id,title,backend,catalogues,error,notice,proposal,resetAgentsToken);
+  const html=await renderProperties(id,title,backend,catalogues,error,notice,proposal,resetAgentsToken,dockerReady);
   return wantsStream(request)?stream(update(workspaceModuleModalFrameId,html),{status:error?422:200}):modalPage(html);
 }

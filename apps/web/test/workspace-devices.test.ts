@@ -1,4 +1,4 @@
-import { deviceInput, dockerEnableInput } from "../src/server/workspace-properties.ts";
+import { deviceInput, dockerEnableInput, handleWorkspaceProperties } from "../src/server/workspace-properties.ts";
 import { expect, test } from "bun:test";
 import type { JsonObject } from "@kintsugi/core";
 import type { WorkspaceDeviceChange } from "@kintsugi/shared/workspace-devices";
@@ -45,6 +45,15 @@ test("the Properties Docker form requires the exact active container and explici
   expect(dockerEnabled).toEqual([{ containerId, confirm: "enable-docker-support" }]);
 });
 
+
+test("Properties refuses Docker conversion while workspace preparation is not ready", async () => {
+  const containerId = "a".repeat(64);
+  const request = new Request("http://localhost/workspaces/existing/properties/docker", { method: "POST", headers: { accept: "text/vnd.turbo-stream.html" }, body: new URLSearchParams({ containerId, confirm: "enable-docker-support" }) });
+  const backend = { inspect: async () => { throw new Error("Unused"); }, configure: async () => { throw new Error("Unused"); }, enableDocker: async () => { throw new Error("Must not be called"); } };
+  const result = await handleWorkspaceProperties(request, new URL(request.url), "existing", "Existing", async () => new Response("page"), backend, undefined, undefined, false);
+  expect(result.status).toBe(422);
+  expect(dockerEnabled).toHaveLength(1);
+});
 
 test("the Properties form can keep both device grants without mutating access", async () => {
   const request = (data: Record<string, string>) => new Request("http://localhost/workspaces/existing/properties/devices", { method: "POST", body: new URLSearchParams(data) });

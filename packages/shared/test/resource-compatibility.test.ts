@@ -2,8 +2,8 @@ import { expect,test } from "bun:test";
 import { mkdir,mkdtemp,rm,writeFile } from "node:fs/promises";
 import {join} from "node:path";
 import {tmpdir} from "node:os";
-import { requiredAppResourceStateVersion,requiredResourceStateVersion,assertResourceStateCompatible } from "../src/resource-compatibility.ts";
-import {resourcePolicyVersionLabel,systemVersionLabel,workspaceResourceDefaultsResourceVersion,workspaceResourceDefaultsSystemVersion} from "../src/system-version.ts";
+import { requiredWorkspaceReplacementSystemVersion, assertWorkspaceReplacementStateCompatible, requiredAppResourceStateVersion,requiredResourceStateVersion,assertResourceStateCompatible } from "../src/resource-compatibility.ts";
+import {resourcePolicyVersionLabel,systemVersionLabel,workspaceReplacementRecoverySystemVersion,workspaceResourceDefaultsResourceVersion,workspaceResourceDefaultsSystemVersion} from "../src/system-version.ts";
 
 test("configured resource markers require a reader without changing network format or empty-install compatibility",async()=>{
   const root=await mkdtemp(join(tmpdir(),"resource-compatibility-"));const app=join(root,"app"),directory=join(app,"workspaces","fixture","metadata");
@@ -71,6 +71,23 @@ test("published workspace disk images fence downgrades even without app metadata
     expect(await requiredResourceStateVersion(root)).toBe(0);
     await writeFile(join(images, "workspace.ext4"), "published image fixture");
     expect(await requiredResourceStateVersion(root)).toBe(4);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("pending workspace replacement journals explicitly require recovery-aware System images", async () => {
+  const root = await mkdtemp(join(tmpdir(), "workspace-replacement-compatibility-"));
+  try {
+    const journals = join(root, "supervisor/device-replacements");
+    expect(await requiredWorkspaceReplacementSystemVersion(root)).toBe(0);
+    await mkdir(journals, { recursive: true });
+    await writeFile(join(journals, "existing.json"), JSON.stringify({ source: "a".repeat(64), nonce: "1".repeat(32) }));
+    const required = await requiredWorkspaceReplacementSystemVersion(root);
+    expect(required).toBe(workspaceReplacementRecoverySystemVersion);
+    expect(() => assertWorkspaceReplacementStateCompatible(required, { [systemVersionLabel]: "8" })).toThrow("unfinished");
+    expect(() => assertWorkspaceReplacementStateCompatible(required, { [systemVersionLabel]: "10" })).not.toThrow();
+    expect(() => assertWorkspaceReplacementStateCompatible(0, { [systemVersionLabel]: "8" })).not.toThrow();
+    await writeFile(join(journals, "existing.json"), "{}");
+    await expect(requiredWorkspaceReplacementSystemVersion(root)).rejects.toThrow();
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

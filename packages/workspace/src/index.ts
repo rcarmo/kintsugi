@@ -2,14 +2,15 @@ import { workspaceBaseImageLabel, workspaceDeviceBackupPrefix, workspaceDeviceCa
 import { workspaceUsbLabel } from "@kintsugi/shared/workspace-usb";
 import { applyWorkspaceUsbGrant, requireWorkspaceUsbSystem, workspaceUsbProfiles } from "./usb.ts";
 import { kintsugiEnv, workspaceResourceControlAvailable } from "@kintsugi/core";
-import { hostRequest } from "@kintsugi/host/control";
+import { hostRequest, readSystemVersion } from "@kintsugi/host/control";
+import { workspaceDockerSystemVersion } from "@kintsugi/shared/system-version";
 import { prepareWorkspaceDisk, requireWorkspaceDiskControl, removeWorkspaceDisk } from "./disk.ts";
 import { createHash } from "node:crypto";
 import { applyWorkspaceGpuGrant, workspaceGpuGroupsScript, workspaceGpuProfiles } from "./gpu.ts";
 import { workspaceHomeMounts } from "./home.ts";
 import { workspaceImagePreloader } from "./preload.ts";
 import type { WorkspaceImageConfigureEvent } from "./events.ts";
-import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { assertStorageSupport, readStorageDriver, KintsugiCoreError, kintsugiDataPath, createProcessFileLock, dockerHostKintsugiDataPath, getKintsugiRuntimeContext, invalidArguments, isJsonObject, readTextIfExists, requireDocker, runDocker, runDockerBuffer, withManagedDockerCommand, withCommandSignal, waitForCommand, shellQuote, writeJsonAtomic, type KintsugiEventBus, type CommandInput, type JsonObject } from "@kintsugi/core";
 import { runTerminalProcess, tailTerminalOutput, tailTerminalText, terminalOutputDisplayBytes } from "@kintsugi/observable-terminal/server";
@@ -72,7 +73,8 @@ type WorkspaceExecBufferResult = Omit<WorkspaceExecResult, "stdout"> & { stdout:
 export interface WorkspaceCommandOptions { workdir?: string; user?: "agent" | "root"; stdin?: CommandInput; maxOutputBytes?: number }
 interface DeleteWorkspaceOptions { force?: boolean; events?: KintsugiEventBus }
 
-function namespace(): string { return kintsugiEnv("NAMESPACE") || "host"; }
+export function workspaceNamespace(): string { return kintsugiEnv("NAMESPACE") || "host"; }
+function namespace(): string { return workspaceNamespace(); }
 export function generateWorkspaceId(): string { return crypto.randomUUID().replaceAll("-", "").slice(0, 8); }
 export function workspaceContainerName(id: string): string { return `kintsugi-${id}`; }
 
@@ -130,8 +132,18 @@ async function validateWorkspaceContainer(id: string): Promise<Record<string, st
   return labels;
 }
 
+export async function workspaceActiveContainerIdentity(id: string): Promise<{ containerId: string; namespace: string }> {
+  const labels = await validateWorkspaceContainer(id);
+  if (await isRetiredWorkspaceId(id)) throw new KintsugiCoreError("workspace_not_found", `workspace not found: ${id}`);
+  const inspected = await requireDocker(["inspect", "--format", "{{.Id}}", workspaceContainerName(id)]);
+  const containerId = inspected.stdout.trim();
+  if (!/^[0-9a-f]{64}$/.test(containerId)) throw new KintsugiCoreError("workspace_not_found", `workspace not found: ${id}`);
+  return { containerId, namespace: labels[namespaceLabel]! };
+}
+
 export async function resolveWorkspace(id: string): Promise<string> {
   await validateWorkspaceContainer(id);
+  if (await isRetiredWorkspaceId(id)) throw new KintsugiCoreError("workspace_not_found", `workspace not found: ${id}`);
   await ensureWorkspaceFilesystem(id);
   return id;
 }
@@ -580,14 +592,32 @@ export async function workspaceImageOutdated(id: string, container = workspaceCo
   return expectedImageId === undefined || (base || actual) !== expectedImageId;
 }
 
+export function selectWorkspaceDiscoveryRows(text: string, pendingChanges: ReadonlySet<string>): string[] {
+  const rows = text.trim().split(/\n+/).filter(Boolean).filter(line => {
+    const [,, , name] = line.split("\t");
+    const id = line.split("\t")[1];
+    return !name?.startsWith(workspaceDeviceBackupPrefix) && !name?.startsWith(workspaceDeviceCandidatePrefix) || Boolean(id && pendingChanges.has(id));
+  });
+  const unique = new Map<string, string>();
+  for (const line of rows) {
+    const id = line.split("\t")[1];
+    if (!id) continue;
+    const previous = unique.get(id);
+    if (!previous || previous.split("\t")[3] !== workspaceContainerName(id)) unique.set(id, line);
+  }
+  return [...unique.values()];
+}
+
 /** Discovery can skip image inspection so server startup only reads workspace identity. */
 export async function listWorkspaces(options: { inspectImages?: boolean; events?: KintsugiEventBus } = {}): Promise<WorkspaceListResult> {
   const context = getKintsugiRuntimeContext();
+  const markerEntries = await readdir(workspaceDeviceChangeMarkers, { withFileTypes: true }).catch(error => {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return [];
+    throw error;
+  });
+  const pendingChanges = new Set(markerEntries.filter(entry => entry.isFile() && entry.name.endsWith(".json")).map(entry => entry.name.slice(0, -5)));
   const listed = await requireDocker(["ps", "-a", "--filter", `label=${workspaceTypeLabel}=workspace`, "--filter", `label=${namespaceLabel}=${namespace()}`, "--format", `{{.ID}}\t{{.Label "${workspaceIdLabel}"}}\t{{.Label "${workspaceUsbLabel}"}}\t{{.Names}}`]);
-  const workspaces = await Promise.all(listed.stdout.trim().split(/\n+/).filter(line => {
-    const name = line.split("\t")[3];
-    return line && !name?.startsWith(workspaceDeviceBackupPrefix) && !name?.startsWith(workspaceDeviceCandidatePrefix);
-  }).map(async (line) => {
+  const workspaces = await Promise.all(selectWorkspaceDiscoveryRows(listed.stdout, pendingChanges).map(async (line) => {
     const [containerId, labelledId, usbProfile] = line.split("\t");
     const id = labelledId?.trim() || containerId!.slice(0, 8);
     const [parked, init, title, imageOutdated] = await Promise.all([
@@ -725,6 +755,9 @@ export async function setWorkspaceParked(id: string, parked: boolean, recover = 
     await writeFile(path, "");
     await stopWorkspaceContainer(id);
   } else {
+    if (await workspaceResourceControlAvailable() && await readSystemVersion() >= workspaceDockerSystemVersion) {
+      await hostRequest({ operation: "resources", action: "inspect", workspaceId: id, namespace: workspaceNamespace() });
+    }
     await ensureWorkspaceStarted(id, recover);
     await rm(path, { force: true });
   }

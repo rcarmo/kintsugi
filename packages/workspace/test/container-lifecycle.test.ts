@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createWorkspaceContainerLifecycle } from "../src/container-lifecycle.ts";
+import { createWorkspaceContainerLifecycle, requireWorkspaceConfigurationCheckpoint } from "../src/container-lifecycle.ts";
 
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "workspace-lifecycle-"));
@@ -128,6 +128,21 @@ test("independent lifecycle instances share serialization and copy the snapshot 
     await f.lifecycle().snapshot(f.files);
     await Promise.all([f.lifecycle().ensureStarted(), f.lifecycle().ensureStarted()]);
     expect(f.calls.map(([command]) => command)).toEqual(["cp", "cp", "start", "ready", "start", "ready"]);
+  } finally { await f.clean(); }
+});
+
+test("eligibility rejects missing required, invalid and incomplete checkpoints but distinguishes legacy", async () => {
+  const f = await fixture();
+  try {
+    await expect(requireWorkspaceConfigurationCheckpoint(f.directory, true)).rejects.toThrow("Missing configuration");
+    expect(await requireWorkspaceConfigurationCheckpoint(f.directory, false)).toBe("legacy");
+    await mkdir(f.directory);
+    await writeFile(join(f.directory, "checkpoint.json"), "not-json");
+    await expect(requireWorkspaceConfigurationCheckpoint(f.directory, false)).rejects.toThrow("invalid");
+    await writeFile(join(f.directory, "checkpoint.json"), JSON.stringify({ phase: "configuring", files: [] }));
+    await expect(requireWorkspaceConfigurationCheckpoint(f.directory, true)).rejects.toThrow("incomplete");
+    await writeFile(join(f.directory, "checkpoint.json"), JSON.stringify({ phase: "configured", files: [] }));
+    expect(await requireWorkspaceConfigurationCheckpoint(f.directory, true)).toBe("complete");
   } finally { await f.clean(); }
 });
 

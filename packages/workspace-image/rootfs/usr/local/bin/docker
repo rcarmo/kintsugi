@@ -8,27 +8,17 @@ case "${configuration[0]}" in
         cat >&2 <<'MESSAGE'
 Docker support is off for this workspace.
 
-Kintsugi can run Docker inside workspaces, but it requires privileged mode,
-which reduces isolation: agents may read or modify host data.
+Kintsugi can enable Docker for an existing workspace, but it requires privileged
+mode, which reduces isolation: agents may read or modify host data.
 
-MESSAGE
-        if [[ -n "${configuration[1]}" ]]; then
-            cat >&2 <<'MESSAGE'
 To enable it:
-  1. Open Template settings → Container → Docker support.
-  2. Select “On — privileged”.
-  3. Create a new workspace from this Workspace template.
+  1. Park this workspace.
+  2. Open Workspace Properties → Docker support.
+  3. Confirm “Enable privileged Docker”, then Unpark.
+
+Enable it only for code and Agents you trust.
 
 MESSAGE
-            printf 'Template settings: %s\n\n' "${configuration[1]}" >&2
-        else
-            cat >&2 <<'MESSAGE'
-To use Docker, create a workspace from a Workspace template with Docker support enabled
-in Template settings → Container → Docker support.
-
-MESSAGE
-        fi
-        echo 'Changing the template setting does not enable Docker in this existing workspace.' >&2
         exit 1
         ;;
     *) echo "Invalid Docker support configuration: ${configuration[0]}" >&2; exit 1 ;;

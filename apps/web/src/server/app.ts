@@ -1419,17 +1419,17 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       changingDevices.add(entry.id);
       try {
         return await serializePresentationMutation(entry.id, () => url.pathname.endsWith("/properties/devices")
-          ? handleWorkspaceProperties(request, url, entry.id, workspaceTitle(entry), html => surfacePage({kind: "module-modal", dialogHtml: html}), deps.workspaceResourceBackend, { gpu: gpuProfiles, usb: usbProfiles }, workspaceResetToken(entry))
+          ? handleWorkspaceProperties(request, url, entry.id, workspaceTitle(entry), html => surfacePage({kind: "module-modal", dialogHtml: html}), deps.workspaceResourceBackend, { gpu: gpuProfiles, usb: usbProfiles }, workspaceResetToken(entry), entry.phase.kind === "runningPhase")
           : handleWorkspaceDeviceChange(request, entry.id, deps.workspaceResourceBackend));
       } finally { changingDevices.delete(entry.id); }
     }
     if ((params = matchRoute(url, /^\/workspaces\/([^/]+)\/properties(?:\/(?:resources|disk|network|dns|docker))?$/))) {
       const entry = requireWorkspace(params[0]!);
-      if (!url.pathname.endsWith("/docker")) return handleWorkspaceProperties(request, url, entry.id, workspaceTitle(entry), html => surfacePage({kind: "module-modal", dialogHtml: html}), deps.workspaceResourceBackend, { gpu: gpuProfiles, usb: usbProfiles }, workspaceResetToken(entry));
+      if (!url.pathname.endsWith("/docker")) return handleWorkspaceProperties(request, url, entry.id, workspaceTitle(entry), html => surfacePage({kind: "module-modal", dialogHtml: html}), deps.workspaceResourceBackend, { gpu: gpuProfiles, usb: usbProfiles }, workspaceResetToken(entry), entry.phase.kind === "runningPhase");
       if (entry.phase.deletion || deletingAllWorkspaces || changingDevices.has(entry.id)) throw new KintsugiCoreError("workspace_device_change_refused", "This workspace is already being changed");
       changingDevices.add(entry.id);
       try {
-        return await serializePresentationMutation(entry.id, () => handleWorkspaceProperties(request, url, entry.id, workspaceTitle(entry), html => surfacePage({kind: "module-modal", dialogHtml: html}), deps.workspaceResourceBackend, { gpu: gpuProfiles, usb: usbProfiles }, workspaceResetToken(entry)));
+        return await serializePresentationMutation(entry.id, () => handleWorkspaceProperties(request, url, entry.id, workspaceTitle(entry), html => surfacePage({kind: "module-modal", dialogHtml: html}), deps.workspaceResourceBackend, { gpu: gpuProfiles, usb: usbProfiles }, workspaceResetToken(entry), entry.phase.kind === "runningPhase"));
       } finally { changingDevices.delete(entry.id); }
     }
 

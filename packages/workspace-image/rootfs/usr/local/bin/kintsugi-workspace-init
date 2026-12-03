@@ -41,8 +41,6 @@ PY
 read -r docker_support < /etc/kintsugi/docker-support
 case "$docker_support" in
     enabled)
-        # Converted workspaces may retain the masks written by an earlier boot.
-        systemctl unmask docker.socket docker.service containerd.service
         systemctl enable docker.socket
         ;;
     disabled)

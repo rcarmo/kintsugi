@@ -1,6 +1,7 @@
 /** Kintsugi's app/System contract, independent of image tags and upstream's version numbers. */
 export const systemVersion = 11;
 export const workspaceDockerSystemVersion = 11;
+export const workspaceReplacementRecoverySystemVersion = 10;
 export const workspaceResourceDefaultsSystemVersion = 10;
 export const workspaceSwapSystemVersion = 9;
 export const workspaceDiskSystemVersion = 8;

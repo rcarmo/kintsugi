@@ -1,5 +1,5 @@
 import { mkdir, mkdtemp, open, readdir, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
@@ -17,6 +17,7 @@ const driverSchema = Type.Object({ Driver: Type.String() });
 const importMessageSchema = Type.Object({ error: Type.Optional(Type.String()) });
 const snapshotTimeout = 600_000;
 const idSchema = Type.String({ pattern: "^[0-9a-f]{64}$" });
+const pathStatSchema = Type.Object({ name: Type.String(), mode: Type.Integer({ minimum: 0 }), linkTarget: Type.Optional(Type.String()) });
 const workspaceIdSchema = Type.String({ pattern: "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$" });
 // No target means the replacement is still preparing and must be rolled back.
 // A target means it is committing and must be rolled forward. Keep this journal
@@ -47,6 +48,25 @@ function configObject(value: Container["Config"] | Container["HostConfig"] | Con
 
 type Profiles = { gpu: Awaited<ReturnType<typeof workspaceGpuProfiles>>; usb: Awaited<ReturnType<typeof workspaceUsbProfiles>> };
 type WorkspaceReplacement = { kind: "devices"; change: WorkspaceDeviceChange } | { kind: "docker" };
+
+export function dockerMigrationEntrypointScript(marker: string): string {
+  return `#!/bin/sh
+set -eu
+units=/etc/systemd/system
+migrated=${marker}
+if [ -e "$migrated" ] || [ -L "$migrated" ]; then
+  if [ ! -f "$migrated" ] || [ "$(cat "$migrated")" != completed ]; then echo "Conflicting Docker migration marker; workspace was not changed" >&2; exit 1; fi
+else
+  for unit in docker.socket docker.service containerd.service; do
+    path="$units/$unit"
+    if [ -L "$path" ] && [ "$(readlink "$path")" = /dev/null ]; then rm -f "$path"; fi
+  done
+  printf 'completed\n' > "$migrated"
+fi
+exec /usr/local/bin/kintsugi-workspace-init "$@"
+`;
+}
+
 export function replacementConfiguration(container: Container, id: string, change: WorkspaceDeviceChange, profiles: Profiles, nonce: string, image: string) {
   return configureReplacement(container, id, { kind: "devices", change }, profiles, nonce, image);
 }
@@ -68,13 +88,20 @@ function configureReplacement(container: Container, id: string, replacement: Wor
   let groups: number[] | undefined;
   if (replacement.kind === "docker") {
     if (container.HostConfig.Privileged) throw new Error("Docker support is already enabled");
-    if (labels[workspaceGpuLabel] !== undefined || labels[workspaceUsbLabel] !== undefined) throw new Error("Remove limited GPU and USB grants before enabling Docker support");
-    if (container.Mounts.some(({ Destination: mounted }) => ["/etc/kintsugi/docker-support", "/usr/local/bin/kintsugi-enable-docker"].some(path => mounted === "/" || path === mounted || path.startsWith(`${mounted}/`)))) throw new Error("A workspace mount overlaps the Docker enablement files");
+    const requests = objectList(host.DeviceRequests);
+    const usb = usbCdiDevice(id);
+    const direct = /^\/dev\/(dri\/renderD\d+|accel\/accel\d+|mali\d+|kfd)$/;
+    const hasGrant = [workspaceGpuLabel, workspaceGpuCdiLabel, workspaceUsbLabel, workspaceUsbGrantLabel].some(label => labels[label] !== undefined)
+      || requests.some(request => request.Driver === "cdi" && request.DeviceIDs instanceof Array && (request.DeviceIDs.includes(usb) || request.DeviceIDs.includes(labels[workspaceGpuCdiLabel] ?? "")))
+      || objectList(host.Devices).some(device => direct.test(String(device.PathInContainer ?? "")) || direct.test(String(device.PathOnHost ?? "")));
+    if (hasGrant) throw new Error("Remove limited GPU and USB grants before enabling Docker support");
+    const migrationPaths = ["/etc/kintsugi/docker-support", `/etc/kintsugi/.kintsugi-docker-migration-${nonce}`, `/usr/local/bin/.kintsugi-enable-docker-${nonce}`, "/etc/systemd/system/docker.socket", "/etc/systemd/system/docker.service", "/etc/systemd/system/containerd.service"];
+    if (container.Mounts.some(({ Destination: mounted }) => migrationPaths.some(path => mounted === "/" || path === mounted || path.startsWith(`${mounted}/`)))) throw new Error("A workspace mount overlaps the Docker enablement files");
     const entrypoint = containerConfig.Entrypoint;
     const command = containerConfig.Cmd;
     if (!Array.isArray(entrypoint) || entrypoint.length !== 1 || entrypoint[0] !== "/usr/local/bin/kintsugi-workspace-init"
       || !Array.isArray(command) || command.length !== 1 || command[0] !== "/usr/local/bin/kintsugi-workspace-init") throw new Error("This workspace uses an unsupported startup command; Docker support was not changed");
-    containerConfig.Entrypoint = ["/usr/local/bin/kintsugi-enable-docker"];
+    containerConfig.Entrypoint = [`/usr/local/bin/.kintsugi-enable-docker-${nonce}`];
     containerConfig.Cmd = [];
     host.Privileged = true;
     if (Array.isArray(host.SecurityOpt)) host.SecurityOpt = host.SecurityOpt.filter(value => value !== "writable-cgroups=true");
@@ -220,6 +247,25 @@ export function createWorkspaceDeviceReplacer(options: { directory?: string; mar
       if (message.error) throw new Error(`Could not import the private workspace image: ${message.error.slice(0, 500)}`);
     }
   }
+  async function containerPathStat(container: string, path: string) {
+    const result = await request("HEAD", `/containers/${container}/archive?${new URLSearchParams({ path })}`);
+    if (result.status === 404) return;
+    if (!result.ok) throw new Error(`Could not inspect replacement destination ${path} (Docker HTTP ${result.status})`);
+    const encoded = result.headers.get("X-Docker-Container-Path-Stat");
+    if (!encoded) throw new Error(`Docker did not report replacement destination metadata for ${path}`);
+    return Value.Parse(pathStatSchema, JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")));
+  }
+  async function requireSafeDockerDestinations(container: string, nonce: string) {
+    for (const path of ["/usr", "/usr/local", "/usr/local/bin", "/etc", "/etc/kintsugi", "/etc/systemd/system"]) {
+      const stat = await containerPathStat(container, path);
+      if (!stat || stat.linkTarget || (stat.mode & 0o170000) !== 0o040000) throw new Error(`Unsafe replacement destination parent: ${path}`);
+    }
+    const support = await containerPathStat(container, "/etc/kintsugi/docker-support");
+    if (!support || support.linkTarget || (support.mode & 0o170000) !== 0o100000) throw new Error("Unsafe Docker support configuration destination");
+    for (const path of [`/usr/local/bin/.kintsugi-enable-docker-${nonce}`, `/etc/kintsugi/.kintsugi-docker-migration-${nonce}`]) {
+      if (await containerPathStat(container, path)) throw new Error(`Docker replacement destination already exists: ${path}`);
+    }
+  }
   async function inspect(name: string): Promise<Container | undefined> {
     const result = await request("GET", `/containers/${encodeURIComponent(name)}/json`);
     if (result.status === 404) return;
@@ -302,14 +348,17 @@ export function createWorkspaceDeviceReplacer(options: { directory?: string; mar
       if (!target) throw new Error("Docker did not retain the replacement workspace");
       if (replacement.kind === "docker") {
         if (!target.HostConfig.Privileged) throw new Error("Docker did not enable privileged workspace mode");
+        await requireSafeDockerDestinations(target.Id, journal.nonce);
         const staging = await mkdtemp(join(tmpdir(), "kintsugi-docker-enable-"));
         try {
           const config = join(staging, "etc", "kintsugi");
           const binaries = join(staging, "usr", "local", "bin");
           await mkdir(config, { recursive: true });
           await mkdir(binaries, { recursive: true });
+          const helper = `/usr/local/bin/.kintsugi-enable-docker-${journal.nonce}`;
+          const marker = `/etc/kintsugi/.kintsugi-docker-migration-${journal.nonce}`;
           await writeFile(join(config, "docker-support"), "enabled\n\n", { mode: 0o644 });
-          await writeFile(join(binaries, "kintsugi-enable-docker"), `#!/bin/sh\nset -eu\nrm -f /etc/systemd/system/docker.socket /etc/systemd/system/docker.service /etc/systemd/system/containerd.service\nexec /usr/local/bin/kintsugi-workspace-init "$@"\n`, { mode: 0o755 });
+          await writeFile(join(binaries, basename(helper)), dockerMigrationEntrypointScript(marker), { mode: 0o755 });
           await copy(`${staging}/.`, `${target.Id}:/`);
         } finally { await rm(staging, { force: true, recursive: true }); }
       } else for (const label of [workspaceGpuLabel, workspaceGpuCdiLabel, workspaceUsbLabel, workspaceUsbGrantLabel]) {

@@ -1,7 +1,8 @@
 import { workspaceSwapSystemVersion } from "@kintsugi/shared/system-version";
 import { workspaceSharedSwapChangeSchema, type WorkspaceSharedSwapChange } from "@kintsugi/shared/workspace-resources";
 import { workspaceResourceControlAvailable } from "@kintsugi/core";
-import { workspaceMemoryPolicySystemVersion, workspaceResourceDefaultsSystemVersion, workspaceTaskLimitsSystemVersion } from "@kintsugi/shared/system-version";
+import { workspaceDockerSystemVersion, workspaceMemoryPolicySystemVersion, workspaceResourceDefaultsSystemVersion, workspaceTaskLimitsSystemVersion } from "@kintsugi/shared/system-version";
+import { workspaceActiveContainerIdentity, workspaceNamespace } from "./index.ts";
 import { hostAvailable, readSystemVersion, hostRequest } from "@kintsugi/host/control";
 import { workspaceResourceChangeSchema, workspaceMemoryPolicyChangeSchema, type WorkspaceMemoryPolicyChange, type WorkspaceMemoryPolicySnapshot, type WorkspaceResourceChange, type WorkspaceResourceSnapshot } from "@kintsugi/shared/workspace-resources";
 import { Value } from "typebox/value";
@@ -33,6 +34,13 @@ async function requireControl() {
 }
 export async function inspectWorkspaceResources(workspaceId: string, options: { signal?: AbortSignal } = {}): Promise<WorkspaceResourceSnapshot> {
   await requireControl();
+  const systemVersion = hostAvailable() ? await readSystemVersion() : 0;
+  if (systemVersion >= workspaceDockerSystemVersion) {
+    const result = await hostRequest({ operation: "resources", action: "inspect", workspaceId, namespace: workspaceNamespace() }, undefined, options);
+    if (!result) throw new Error("System did not provide a workspace resource snapshot. Update the installation.");
+    return result;
+  }
+  await workspaceActiveContainerIdentity(workspaceId);
   const result = await hostRequest({ operation: "resources", action: "inspect", workspaceId }, undefined, options);
   if (!result) throw new Error("System did not provide a workspace resource snapshot. Update the installation.");
   return result;

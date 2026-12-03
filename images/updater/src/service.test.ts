@@ -216,6 +216,16 @@ test("a cached ready plan is revalidated before being offered after restart", as
   }, async args => incompatible && args[1] === "exec" && args.includes("image") ? { code: 0, stdout: JSON.stringify([{ Id: old, Config: { Labels: { "org.kintsugi.required-system-version": "2" } } }]) } : { code: 75, stdout: "" });
 });
 
+test("pending container replacements require an explicitly compatible System on update and rollback", () => fixture(async (updater, directory, _calls, options) => {
+  await mkdir(join(directory, "supervisor/device-replacements"), { recursive: true });
+  await writeFile(join(directory, "supervisor/device-replacements/existing.json"), JSON.stringify({ source: "a".repeat(64), nonce: "1".repeat(32) }));
+  const resolve = options.resolve!;
+  options.resolve = async (reference, data) => ({ ...await resolve(reference, data), systemVersion: reference.includes("/system") ? 8 : 0 });
+  await expect(updater.check()).rejects.toThrow("replacement is unfinished");
+  options.resolve = async (reference, data) => ({ ...await resolve(reference, data), systemVersion: reference.includes("/system") ? 10 : 0 });
+  expect((await updater.check()).phase).toBe("available");
+}));
+
 test("paired planning refuses legacy images while listed-host data remains", () => fixture(async (updater, directory, calls) => {
   const metadata = join(directory, "app/workspaces/listed-one/metadata"); await mkdir(metadata, { recursive: true });
   await writeFile(join(metadata, "network.json"), JSON.stringify({ mode: "hosts" }));
