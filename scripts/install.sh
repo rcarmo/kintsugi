@@ -1124,6 +1124,7 @@ UPDATER_TMPFILES
       fi
       if [ "$action" = rollback ]; then
         pinned_app="$app_image"
+        if [ "${replacement_data_version:-0}" -gt 0 ] && [ "$(docker inspect --format '{{.State.Running}}' "$system_name")" != true ]; then run_quiet "Starting System to validate pending workspace replacement" docker start "$system_name"; fi
         if [ "$storage_driver" = overlayfs ]; then
           [ "$(docker inspect --format '{{.State.Running}}' "$system_name")" = true ] || run_quiet "Starting System to validate rollback images" docker start "$system_name"
           pinned_app="$(prepare_installed_app 2>>"$log_file")" || fail "Previous images do not support overlayfs; nothing was replaced"
@@ -1150,6 +1151,8 @@ UPDATER_TMPFILES
     if [ "$installed" -eq 1 ] && [ "${replacement_data_version:-0}" -gt 0 ]; then
       replacement_system_version="$(docker image inspect --format '{{index .Config.Labels "org.kintsugi.system-version"}}' "$system_image")"
       [[ "$replacement_system_version" =~ ^[0-9]+$ ]] && [ "$replacement_system_version" -ge "$replacement_data_version" ] || fail "An unfinished workspace replacement requires a System that can recover replacement journals; nothing was replaced"
+      replacement_app_version="$(docker exec "$system_name" docker image inspect --format '{{index .Config.Labels "org.kintsugi.workspace-replacement-recovery-version"}}' "$pinned_app")" || fail "Cannot inspect App replacement-recovery compatibility; nothing was replaced"
+      [[ "$replacement_app_version" =~ ^[0-9]+$ ]] && [ "$replacement_app_version" -ge 1 ] || fail "An unfinished workspace replacement requires an App that can recover and rediscover staged containers; nothing was replaced"
     fi
     if [ "$installed" -eq 1 ] && [ "${resource_data_version:-0}" -gt 0 ]; then
       resource_system_version="$(docker image inspect --format '{{index .Config.Labels "org.kintsugi.system-version"}}' "$system_image")"

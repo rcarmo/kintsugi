@@ -17,7 +17,25 @@ const driverSchema = Type.Object({ Driver: Type.String() });
 const importMessageSchema = Type.Object({ error: Type.Optional(Type.String()) });
 const snapshotTimeout = 600_000;
 const idSchema = Type.String({ pattern: "^[0-9a-f]{64}$" });
-const pathStatSchema = Type.Object({ name: Type.String(), mode: Type.Integer({ minimum: 0 }), linkTarget: Type.Optional(Type.String()) });
+const pathStatSchema = Type.Object({ name: Type.String(), mode: Type.Integer({ minimum: 0, maximum: 0xffff_ffff }), linkTarget: Type.Optional(Type.String()) });
+const goModeDir = 1 << 31;
+const goModeSymlink = 1 << 27;
+const goModeDevice = 1 << 26;
+const goModeNamedPipe = 1 << 25;
+const goModeSocket = 1 << 24;
+const goModeCharDevice = 1 << 21;
+const goModeIrregular = 1 << 19;
+const goModeType = goModeDir | goModeSymlink | goModeDevice | goModeNamedPipe | goModeSocket | goModeCharDevice | goModeIrregular;
+export function dockerArchivePathKind(mode: number): "directory" | "regular" | "symlink" | "other" {
+  const bits = mode >>> 0;
+  if (bits & goModeSymlink) return "symlink";
+  if (bits & goModeDir) return "directory";
+  return bits & goModeType ? "other" : "regular";
+}
+
+function statHasLinkTarget(linkTarget: string | undefined): boolean {
+  return linkTarget !== undefined && linkTarget !== "";
+}
 const workspaceIdSchema = Type.String({ pattern: "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$" });
 // No target means the replacement is still preparing and must be rolled back.
 // A target means it is committing and must be rolled forward. Keep this journal
@@ -89,11 +107,9 @@ function configureReplacement(container: Container, id: string, replacement: Wor
   if (replacement.kind === "docker") {
     if (container.HostConfig.Privileged) throw new Error("Docker support is already enabled");
     const requests = objectList(host.DeviceRequests);
-    const usb = usbCdiDevice(id);
-    const direct = /^\/dev\/(dri\/renderD\d+|accel\/accel\d+|mali\d+|kfd)$/;
     const hasGrant = [workspaceGpuLabel, workspaceGpuCdiLabel, workspaceUsbLabel, workspaceUsbGrantLabel].some(label => labels[label] !== undefined)
-      || requests.some(request => request.Driver === "cdi" && request.DeviceIDs instanceof Array && (request.DeviceIDs.includes(usb) || request.DeviceIDs.includes(labels[workspaceGpuCdiLabel] ?? "")))
-      || objectList(host.Devices).some(device => direct.test(String(device.PathInContainer ?? "")) || direct.test(String(device.PathOnHost ?? "")));
+      || requests.some(request => request.Driver === "cdi" || Array.isArray(request.DeviceIDs) && request.DeviceIDs.length > 0)
+      || objectList(host.Devices).length > 0;
     if (hasGrant) throw new Error("Remove limited GPU and USB grants before enabling Docker support");
     const migrationPaths = ["/etc/kintsugi/docker-support", `/etc/kintsugi/.kintsugi-docker-migration-${nonce}`, `/usr/local/bin/.kintsugi-enable-docker-${nonce}`, "/etc/systemd/system/docker.socket", "/etc/systemd/system/docker.service", "/etc/systemd/system/containerd.service"];
     if (container.Mounts.some(({ Destination: mounted }) => migrationPaths.some(path => mounted === "/" || path === mounted || path.startsWith(`${mounted}/`)))) throw new Error("A workspace mount overlaps the Docker enablement files");
@@ -210,6 +226,7 @@ export function createWorkspaceDeviceReplacer(options: { directory?: string; mar
   const copy = options.copy ?? ((source: string, containerPath: string) => command(["docker", "--host", `unix://${socket}`, "cp", source, containerPath]));
   const journalPath = (id: string) => join(directory, `${id}.json`);
   const markerPath = (id: string) => join(markers, `${id}.json`);
+  const active = new Set<string>();
   async function sync(path: string) {
     const handle = await open(path, "r");
     try { await handle.sync(); } finally { await handle.close(); }
@@ -253,17 +270,26 @@ export function createWorkspaceDeviceReplacer(options: { directory?: string; mar
     if (!result.ok) throw new Error(`Could not inspect replacement destination ${path} (Docker HTTP ${result.status})`);
     const encoded = result.headers.get("X-Docker-Container-Path-Stat");
     if (!encoded) throw new Error(`Docker did not report replacement destination metadata for ${path}`);
-    return Value.Parse(pathStatSchema, JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")));
+    return Value.Parse(pathStatSchema, JSON.parse(Buffer.from(encoded, "base64").toString("utf8")));
   }
   async function requireSafeDockerDestinations(container: string, nonce: string) {
-    for (const path of ["/usr", "/usr/local", "/usr/local/bin", "/etc", "/etc/kintsugi", "/etc/systemd/system"]) {
+    for (const path of ["/usr", "/usr/local", "/usr/local/bin", "/etc", "/etc/kintsugi", "/etc/systemd", "/etc/systemd/system"]) {
       const stat = await containerPathStat(container, path);
-      if (!stat || stat.linkTarget || (stat.mode & 0o170000) !== 0o040000) throw new Error(`Unsafe replacement destination parent: ${path}`);
+      if (!stat || stat.linkTarget || dockerArchivePathKind(stat.mode) !== "directory") throw new Error(`Unsafe replacement destination parent: ${path}`);
     }
     const support = await containerPathStat(container, "/etc/kintsugi/docker-support");
-    if (!support || support.linkTarget || (support.mode & 0o170000) !== 0o100000) throw new Error("Unsafe Docker support configuration destination");
+    if (!support || statHasLinkTarget(support.linkTarget) || dockerArchivePathKind(support.mode) !== "regular") throw new Error("Unsafe Docker support configuration destination");
     for (const path of [`/usr/local/bin/.kintsugi-enable-docker-${nonce}`, `/etc/kintsugi/.kintsugi-docker-migration-${nonce}`]) {
       if (await containerPathStat(container, path)) throw new Error(`Docker replacement destination already exists: ${path}`);
+    }
+  }
+  async function requireCopiedDockerDestinations(container: string, nonce: string): Promise<void> {
+    for (const path of [
+      `/usr/local/bin/.kintsugi-enable-docker-${nonce}`,
+      "/etc/kintsugi/docker-support",
+    ]) {
+      const stat = await containerPathStat(container, path);
+      if (!stat || statHasLinkTarget(stat.linkTarget) || dockerArchivePathKind(stat.mode) !== "regular") throw new Error(`Docker did not copy a regular replacement file to ${path}`);
     }
   }
   async function inspect(name: string): Promise<Container | undefined> {
@@ -290,7 +316,7 @@ export function createWorkspaceDeviceReplacer(options: { directory?: string; mar
     if (!result.ok && result.status !== 404) options.log?.(`Could not retire private workspace snapshot (${result.status})`);
   }
 
-  async function recover(id: string): Promise<void> {
+  async function recoverInternal(id: string): Promise<void> {
     if (!Value.Check(workspaceIdSchema, id)) throw new Error("Invalid workspace ID");
     const text = await readTextIfExists(journalPath(id));
     if (text === undefined) { await rm(markerPath(id), { force: true }); return; }
@@ -323,8 +349,23 @@ export function createWorkspaceDeviceReplacer(options: { directory?: string; mar
     await sync(directory);
     await rm(markerPath(id), { force: true });
   }
+  async function recover(id: string): Promise<void> {
+    if (active.has(id)) throw new Error("Workspace container replacement is still active");
+    await recoverInternal(id);
+  }
+  async function pendingIds(): Promise<string[]> {
+    const readIds = async (path: string) => await readdir(path).catch(error => {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") return [];
+      throw error;
+    });
+    const files = new Set([...(await readIds(directory)), ...(await readIds(markers))]);
+    return [...files].filter(file => file.endsWith(".json")).map(file => file.slice(0, -5)).sort();
+  }
   async function replaceWorkspace(id: string, expectedId: string, replacement: WorkspaceReplacement): Promise<void> {
-    await recover(id);
+    if (active.has(id)) throw new Error("Workspace container replacement is already active");
+    active.add(id);
+    try {
+    await recoverInternal(id);
     const source = await inspect(expectedId);
     const changeKind = replacement.kind === "docker" ? "enable Docker support" : "change devices";
     if (!source || source.Name !== `/kintsugi-${id}` || !owned(source, id) || !stopped(source)) throw new Error(`Park the workspace before you ${changeKind}`);
@@ -357,9 +398,13 @@ export function createWorkspaceDeviceReplacer(options: { directory?: string; mar
           await mkdir(binaries, { recursive: true });
           const helper = `/usr/local/bin/.kintsugi-enable-docker-${journal.nonce}`;
           const marker = `/etc/kintsugi/.kintsugi-docker-migration-${journal.nonce}`;
-          await writeFile(join(config, "docker-support"), "enabled\n\n", { mode: 0o644 });
-          await writeFile(join(binaries, basename(helper)), dockerMigrationEntrypointScript(marker), { mode: 0o755 });
-          await copy(`${staging}/.`, `${target.Id}:/`);
+          const helperSource = join(binaries, basename(helper));
+          const supportSource = join(config, "docker-support");
+          await writeFile(supportSource, "enabled\n\n", { mode: 0o644 });
+          await writeFile(helperSource, dockerMigrationEntrypointScript(marker), { mode: 0o755 });
+          await copy(helperSource, `${target.Id}:${helper}`);
+          await copy(supportSource, `${target.Id}:/etc/kintsugi/docker-support`);
+          await requireCopiedDockerDestinations(target.Id, journal.nonce);
         } finally { await rm(staging, { force: true, recursive: true }); }
       } else for (const label of [workspaceGpuLabel, workspaceGpuCdiLabel, workspaceUsbLabel, workspaceUsbGrantLabel]) {
         if (target.Config.Labels[label] !== body.Labels[label]) throw new Error("Docker did not apply the replacement device grants");
@@ -378,17 +423,19 @@ export function createWorkspaceDeviceReplacer(options: { directory?: string; mar
       }
       await saveJournal(id, { ...journal, target: target.Id });
     } catch (error) {
-      try { await recover(id); }
+      try { await recoverInternal(id); }
       catch (cleanup) { throw new AggregateError([error, cleanup], "Workspace container change interrupted; the original workspace and recovery record were kept"); }
       throw error;
     }
     // Prepared replacements are rolled forward, including after a crash between renames.
-    await recover(id);
+    await recoverInternal(id);
+    } finally { active.delete(id); }
   }
 
   return {
     recover,
     pending: (id: string) => Bun.file(journalPath(id)).exists(),
+    pendingIds,
     async recoverAll() {
       await mkdir(directory, { recursive: true, mode: 0o700 });
       await mkdir(markers, { recursive: true });

@@ -1,7 +1,7 @@
 import { createWorkspaceDeviceReplacer } from "./workspace-device-replacement.ts";
 import { createWorkspaceUsbController, removedUsbPort } from "./workspace-usb.ts";
 import { createInterface } from "node:readline";
-import { requiredResourceStateVersion, assertResourceStateCompatible } from "../../../packages/shared/src/resource-compatibility.ts";
+import { requiredWorkspaceReplacementSystemVersion, assertWorkspaceReplacementStateCompatible, requiredResourceStateVersion, assertResourceStateCompatible } from "../../../packages/shared/src/resource-compatibility.ts";
 import { requiredNetworkStateVersion, assertNetworkStateCompatible } from "../../../packages/shared/src/network-compatibility.ts";
 import { systemVersionLabel } from "../../../packages/shared/src/system-version.ts";
 import { systemVersion, requiredSystemVersionLabel, parseSystemVersion, assertSystemCompatible } from "../../../packages/shared/src/system-version.ts";
@@ -246,6 +246,7 @@ async function prepareImage(reference: string, options: { pullApp: boolean; pull
   assertSystemCompatible(systemVersion, parseSystemVersion(image.Config.Labels?.[requiredSystemVersionLabel]));
   assertNetworkStateCompatible(await requiredNetworkStateVersion("/data"), image.Config.Labels, { [systemVersionLabel]: String(systemVersion) });
   assertResourceStateCompatible(await requiredResourceStateVersion("/data"), image.Config.Labels, { [systemVersionLabel]: String(systemVersion) });
+  assertWorkspaceReplacementStateCompatible(await requiredWorkspaceReplacementSystemVersion("/data"), image.Config.Labels, { [systemVersionLabel]: String(systemVersion) });
   if (persisted.proxy && image.Config.Labels?.["kintsugi.deployment-config"] !== "1") throw new Error("App image does not support configured proxy access");
   const preload: unknown = JSON.parse(
     image.Config.Labels?.["eagerly-preload"] ?? "[]",
@@ -780,7 +781,7 @@ async function initialize() {
   const network = await createWorkspaceNetworkControl(resources.buildClientsCgroupParent);
   const usb = createWorkspaceUsbController(log);
   const deviceReplacer = createWorkspaceDeviceReplacer({ log });
-  workspaceResources = createWorkspaceResourceControl({ replaceDevices: deviceReplacer.replace, enableDocker: deviceReplacer.enableDocker, deviceReplacementPending: deviceReplacer.pending, recoverDeviceReplacement: deviceReplacer.recover, usbGrantCurrent: usb.current, prepareUsbGrant: usb.admit, releaseUsbGrant: usb.release, pruneUsbGrants: usb.prune, pids: resources.policy.pids, memory: resources.policy.memory, cpus: resources.effectiveCpus, swap: resources.swapBudget, swapControl: resources.swapControl, swapSupported: resources.swapSupported, systemMemory: resources.effectiveMemory, cgroupParent: resources.workloadsCgroupParent, meterDocker: (signal, ...args) => command(["docker", ...args], undefined, 10_000, signal), docker: (...args) => command(["docker", ...args], undefined, 10_000) });
+  workspaceResources = createWorkspaceResourceControl({ replaceDevices: deviceReplacer.replace, enableDocker: deviceReplacer.enableDocker, deviceReplacementPending: deviceReplacer.pending, pendingDeviceReplacements: deviceReplacer.pendingIds, recoverDeviceReplacement: deviceReplacer.recover, usbGrantCurrent: usb.current, prepareUsbGrant: usb.admit, releaseUsbGrant: usb.release, pruneUsbGrants: usb.prune, pids: resources.policy.pids, memory: resources.policy.memory, cpus: resources.effectiveCpus, swap: resources.swapBudget, swapControl: resources.swapControl, swapSupported: resources.swapSupported, systemMemory: resources.effectiveMemory, cgroupParent: resources.workloadsCgroupParent, meterDocker: (signal, ...args) => command(["docker", ...args], undefined, 10_000, signal), docker: (...args) => command(["docker", ...args], undefined, 10_000) });
   // Prepare private mounts before Docker restores containers or the app sees their bind paths.
   if (!existsSync("/dev/loop-control")) await command(["mknod", "-m", "0660", "/dev/loop-control", "c", "10", "237"]);
   const disks = createWorkspaceDisks({ command: args => command(args, undefined, 60_000),
@@ -797,6 +798,7 @@ async function initialize() {
     if (request.action === "inspect") return workspaceResources!.inspect(request.workspaceId, request.namespace);
     if (request.action === "configure") return workspaceResources!.configure(request.workspaceId, request.changes);
     if (request.action === "park") return workspaceResources!.park(request.workspaceId);
+    if (request.action === "recover") return workspaceResources!.recoverPending(request.workspaceId);
     if (request.action === "devices") return workspaceResources!.changeDevices(request.workspaceId, request.change);
     if (request.action === "docker") return workspaceResources!.enableDocker(request.workspaceId, request.namespace, request.change);
     return workspaceResources!.admit(request.workspaceId, request.recover ?? false);

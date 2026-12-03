@@ -4,7 +4,7 @@ import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { isNotFoundError } from "@kintsugi/core";
 import { workspaceDiskIdPattern, workspaceDiskImageDirectory, workspaceDiskImageSuffix } from "./workspace-disk.ts";
-import { parseSystemVersion, resourcePolicyVersionLabel, resourceControlSystemVersion, workspaceMemoryPolicySystemVersion, workspaceTaskLimitsSystemVersion, workspaceDiskSystemVersion, workspaceDiskResourceVersion, workspaceSwapResourceVersion, workspaceSwapSystemVersion, workspaceResourceDefaultsResourceVersion, workspaceResourceDefaultsSystemVersion, workspaceReplacementRecoverySystemVersion, systemVersionLabel } from "./system-version.ts";
+import { parseSystemVersion, resourcePolicyVersionLabel, resourceControlSystemVersion, workspaceMemoryPolicySystemVersion, workspaceTaskLimitsSystemVersion, workspaceDiskSystemVersion, workspaceDiskResourceVersion, workspaceSwapResourceVersion, workspaceSwapSystemVersion, workspaceResourceDefaultsResourceVersion, workspaceResourceDefaultsSystemVersion, workspaceReplacementRecoverySystemVersion, workspaceReplacementRecoveryAppVersion, workspaceReplacementRecoveryAppVersionLabel, systemVersionLabel } from "./system-version.ts";
 
 const markerSchema=Type.Object({version:Type.Integer({minimum:1,maximum:2147483647})},{additionalProperties:false});
 export async function requiredAppResourceStateVersion(appData:string):Promise<number>{
@@ -43,8 +43,9 @@ export async function requiredWorkspaceReplacementSystemVersion(systemData: stri
   return workspaceReplacementRecoverySystemVersion;
 }
 
-export function assertWorkspaceReplacementStateCompatible(required: number, systemLabels: Readonly<Record<string, string>> | null | undefined): void {
-  if (required && parseSystemVersion(systemLabels?.[systemVersionLabel]) < required) throw Error(`A workspace container replacement is unfinished. The selected System must support replacement recovery version ${required}; retry after recovery or keep a compatible System image. No images were replaced.`);
+export function assertWorkspaceReplacementStateCompatible(required: number, appLabels: Readonly<Record<string, string>> | null | undefined, systemLabels: Readonly<Record<string, string>> | null | undefined): void {
+  if (!required) return;
+  if (parseSystemVersion(systemLabels?.[systemVersionLabel]) < required || parseSystemVersion(appLabels?.[workspaceReplacementRecoveryAppVersionLabel]) < workspaceReplacementRecoveryAppVersion) throw Error(`A workspace container replacement is unfinished. Select an App with replacement recovery version ${workspaceReplacementRecoveryAppVersion} and System version ${required}; retry after recovery or keep a compatible pair. No images were replaced.`);
 }
 
 export function assertResourceStateCompatible(required:number,appLabels:Readonly<Record<string,string>>|null|undefined,systemLabels?:Readonly<Record<string,string>>|null):void{

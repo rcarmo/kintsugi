@@ -43,6 +43,7 @@ test("control boundary rejects unknown operations, session injection and invalid
   expect(parseHostRequest(JSON.stringify(dockerEnable))).toEqual(dockerEnable);
   expect(() => parseHostRequest(JSON.stringify({ ...dockerEnable, change: { ...dockerEnable.change, confirm: "yes" } }))).toThrow();
   expect(() => parseHostRequest(JSON.stringify({ ...dockerEnable, extra: true }))).toThrow();
+  expect(parseHostRequest('{"operation":"resources","action":"recover","workspaceId":"existing"}')).toEqual({ operation: "resources", action: "recover", workspaceId: "existing" });
   expect(() => parseHostRequest('{"operation":"exec","command":"whoami"}')).toThrow();
   expect(() => parseHostRequest('{"operation":"terminate","id":"anything; shell"}')).toThrow();
   expect(() => parseHostRequest(JSON.stringify({ operation: "attach", id: `host-${crypto.randomUUID()}`, cols: 100000 }))).toThrow();

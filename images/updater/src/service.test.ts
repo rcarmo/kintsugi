@@ -220,9 +220,11 @@ test("pending container replacements require an explicitly compatible System on 
   await mkdir(join(directory, "supervisor/device-replacements"), { recursive: true });
   await writeFile(join(directory, "supervisor/device-replacements/existing.json"), JSON.stringify({ source: "a".repeat(64), nonce: "1".repeat(32) }));
   const resolve = options.resolve!;
-  options.resolve = async (reference, data) => ({ ...await resolve(reference, data), systemVersion: reference.includes("/system") ? 8 : 0 });
+  options.resolve = async (reference, data) => ({ ...await resolve(reference, data), systemVersion: reference.includes("/system") ? 8 : 0, workspaceReplacementRecoveryVersion: reference.includes("/system") ? undefined : 1 });
   await expect(updater.check()).rejects.toThrow("replacement is unfinished");
-  options.resolve = async (reference, data) => ({ ...await resolve(reference, data), systemVersion: reference.includes("/system") ? 10 : 0 });
+  options.resolve = async (reference, data) => ({ ...await resolve(reference, data), systemVersion: reference.includes("/system") ? 10 : 0, workspaceReplacementRecoveryVersion: reference.includes("/system") ? undefined : 0 });
+  await expect(updater.check()).rejects.toThrow("replacement is unfinished");
+  options.resolve = async (reference, data) => ({ ...await resolve(reference, data), systemVersion: reference.includes("/system") ? 10 : 0, workspaceReplacementRecoveryVersion: reference.includes("/system") ? undefined : 1 });
   expect((await updater.check()).phase).toBe("available");
 }));
 

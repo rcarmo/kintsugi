@@ -3,7 +3,7 @@ import { workspaceUsbLabel } from "@kintsugi/shared/workspace-usb";
 import { applyWorkspaceUsbGrant, requireWorkspaceUsbSystem, workspaceUsbProfiles } from "./usb.ts";
 import { kintsugiEnv, workspaceResourceControlAvailable } from "@kintsugi/core";
 import { hostRequest, readSystemVersion } from "@kintsugi/host/control";
-import { workspaceDockerSystemVersion } from "@kintsugi/shared/system-version";
+import { workspaceDockerSystemVersion, workspaceReplacementRecoverySystemVersion } from "@kintsugi/shared/system-version";
 import { prepareWorkspaceDisk, requireWorkspaceDiskControl, removeWorkspaceDisk } from "./disk.ts";
 import { createHash } from "node:crypto";
 import { applyWorkspaceGpuGrant, workspaceGpuGroupsScript, workspaceGpuProfiles } from "./gpu.ts";
@@ -592,18 +592,34 @@ export async function workspaceImageOutdated(id: string, container = workspaceCo
   return expectedImageId === undefined || (base || actual) !== expectedImageId;
 }
 
+function workspaceIdFromDiscoveryRow(line: string): string | undefined {
+  const [containerId, labelledId, , name] = line.split("\t");
+  if (labelledId?.trim()) return labelledId.trim();
+  if (name?.startsWith("kintsugi-")) return name.slice("kintsugi-".length);
+  return containerId ? containerId.slice(0, 8) : undefined;
+}
+
+export function hasUnmarkedWorkspaceReplacement(text: string, pendingChanges: ReadonlySet<string>): boolean {
+  return text.trim().split(/\n+/).filter(Boolean).some(line => {
+    const name = line.split("\t")[3];
+    const id = workspaceIdFromDiscoveryRow(line);
+    return Boolean(id && (name?.startsWith(workspaceDeviceBackupPrefix) || name?.startsWith(workspaceDeviceCandidatePrefix)) && !pendingChanges.has(id));
+  });
+}
+
 export function selectWorkspaceDiscoveryRows(text: string, pendingChanges: ReadonlySet<string>): string[] {
   const rows = text.trim().split(/\n+/).filter(Boolean).filter(line => {
-    const [,, , name] = line.split("\t");
-    const id = line.split("\t")[1];
-    return !name?.startsWith(workspaceDeviceBackupPrefix) && !name?.startsWith(workspaceDeviceCandidatePrefix) || Boolean(id && pendingChanges.has(id));
+    const name = line.split("\t")[3];
+    const id = workspaceIdFromDiscoveryRow(line);
+    const staged = Boolean(name?.startsWith(workspaceDeviceBackupPrefix) || name?.startsWith(workspaceDeviceCandidatePrefix));
+    return !staged || Boolean(id && pendingChanges.has(id));
   });
   const unique = new Map<string, string>();
   for (const line of rows) {
-    const id = line.split("\t")[1];
+    const id = workspaceIdFromDiscoveryRow(line);
     if (!id) continue;
     const previous = unique.get(id);
-    if (!previous || previous.split("\t")[3] !== workspaceContainerName(id)) unique.set(id, line);
+    if (!previous || line.split("\t")[3] === workspaceContainerName(id)) unique.set(id, line);
   }
   return [...unique.values()];
 }
@@ -611,15 +627,18 @@ export function selectWorkspaceDiscoveryRows(text: string, pendingChanges: Reado
 /** Discovery can skip image inspection so server startup only reads workspace identity. */
 export async function listWorkspaces(options: { inspectImages?: boolean; events?: KintsugiEventBus } = {}): Promise<WorkspaceListResult> {
   const context = getKintsugiRuntimeContext();
+  const discover = () => requireDocker(["ps", "-a", "--filter", `label=${workspaceTypeLabel}=workspace`, "--filter", `label=${namespaceLabel}=${namespace()}`, "--format", `{{.ID}}\t{{.Label "${workspaceIdLabel}"}}\t{{.Label "${workspaceUsbLabel}"}}\t{{.Names}}`]);
+  let listed = await discover();
   const markerEntries = await readdir(workspaceDeviceChangeMarkers, { withFileTypes: true }).catch(error => {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") return [];
     throw error;
   });
   const pendingChanges = new Set(markerEntries.filter(entry => entry.isFile() && entry.name.endsWith(".json")).map(entry => entry.name.slice(0, -5)));
-  const listed = await requireDocker(["ps", "-a", "--filter", `label=${workspaceTypeLabel}=workspace`, "--filter", `label=${namespaceLabel}=${namespace()}`, "--format", `{{.ID}}\t{{.Label "${workspaceIdLabel}"}}\t{{.Label "${workspaceUsbLabel}"}}\t{{.Names}}`]);
+  if (hasUnmarkedWorkspaceReplacement(listed.stdout, pendingChanges)) listed = await discover();
   const workspaces = await Promise.all(selectWorkspaceDiscoveryRows(listed.stdout, pendingChanges).map(async (line) => {
-    const [containerId, labelledId, usbProfile] = line.split("\t");
-    const id = labelledId?.trim() || containerId!.slice(0, 8);
+    const [containerId, , usbProfile] = line.split("\t");
+    const id = workspaceIdFromDiscoveryRow(line);
+    if (!id) throw new Error("Docker returned a workspace row without identity");
     const [parked, init, title, imageOutdated] = await Promise.all([
       readParked(context, id),
       readWorkspaceInit(context, id),
@@ -745,7 +764,31 @@ export async function stopWorkspaceContainer(id: string): Promise<void> {
   workspaceGatewayCache.delete(workspaceGatewayCacheKey(id));
 }
 
+export async function recoverWorkspaceBeforeUnparkLookup(id: string, dependencies: {
+  resourceControlAvailable?: typeof workspaceResourceControlAvailable;
+  systemVersion?: typeof readSystemVersion;
+  request?: (command: { operation: "resources"; workspaceId: string; action: "recover" } | { operation: "resources"; workspaceId: string; recover: true }) => Promise<null>;
+} = {}): Promise<void> {
+  const available = dependencies.resourceControlAvailable ?? workspaceResourceControlAvailable;
+  const version = dependencies.systemVersion ?? readSystemVersion;
+  const request: NonNullable<typeof dependencies.request> = dependencies.request ?? (async command => {
+    const result = await hostRequest(command);
+    if (result !== null) throw new Error("System returned an invalid workspace recovery result");
+    return null;
+  });
+  if (!await available()) return;
+  const availableVersion = await version();
+  if (availableVersion < workspaceReplacementRecoverySystemVersion) return;
+  // A committed replacement can temporarily have no canonical name. Ask the
+  // System to settle its durable journal before resolving App container identity.
+  // v10 understands the durable device journal through explicit admission, but
+  // not the v11 recovery-only operation.
+  if (availableVersion >= workspaceDockerSystemVersion) await request({ operation: "resources", action: "recover", workspaceId: id });
+  else await request({ operation: "resources", workspaceId: id, recover: true });
+}
+
 export async function setWorkspaceParked(id: string, parked: boolean, recover = false): Promise<null> {
+  if (!parked) await recoverWorkspaceBeforeUnparkLookup(id);
   await validateWorkspaceContainer(id);
   const context = getKintsugiRuntimeContext();
   await mkdir(workspaceMetadataDir(context, id), { recursive: true });

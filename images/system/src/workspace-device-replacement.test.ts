@@ -6,7 +6,7 @@ import { workspaceBaseImageLabel, workspaceDeviceAuthorizationLabel, workspaceDe
 import { workspaceMaliGpu as mali } from "../../../packages/shared/src/workspace-gpu.ts";
 import { usbCdiDevice, workspaceUsbGrantLabel, workspaceUsbLabel } from "../../../packages/shared/src/workspace-usb.ts";
 import { command } from "./process.ts";
-import { createWorkspaceDeviceReplacer, dockerMigrationEntrypointScript, dockerReplacementConfiguration, replacementConfiguration } from "./workspace-device-replacement.ts";
+import { createWorkspaceDeviceReplacer, dockerArchivePathKind, dockerMigrationEntrypointScript, dockerReplacementConfiguration, replacementConfiguration } from "./workspace-device-replacement.ts";
 
 const id = "existing";
 const nonce = "1".repeat(32);
@@ -32,6 +32,13 @@ test("attaching to an existing ordinary workspace preserves Docker configuration
     { Type: "volume", Source: "implicit-image-volume", Target: "/config", ReadOnly: true, VolumeOptions: { NoCopy: true } },
   ]);
   expect(original.HostConfig.Mounts[0]).toEqual({ Type: "volume", Target: "/data" });
+});
+
+test("Docker archive stat values use Go mode bits, including the pinned Engine receipt", () => {
+  expect(dockerArchivePathKind(2147484141)).toBe("directory");
+  expect(dockerArchivePathKind(420)).toBe("regular");
+  expect(dockerArchivePathKind(134218239)).toBe("symlink");
+  expect(dockerArchivePathKind(0x02000000 | 0o600)).toBe("other");
 });
 
 test("Docker migration removes only /dev/null masks once and preserves custom units across two boots", async () => {
@@ -88,6 +95,7 @@ test("Docker enablement refuses existing limited grants and cannot be applied tw
   expect(() => dockerReplacementConfiguration({ ...original, Config: { ...original.Config, Labels: { ...original.Config.Labels, [workspaceUsbLabel]: "cable" } } }, id, nonce, "snapshot")).toThrow("limited GPU and USB grants");
   expect(() => dockerReplacementConfiguration({ ...original, HostConfig: { ...original.HostConfig, Privileged: true } }, id, nonce, "snapshot")).toThrow("already enabled");
   expect(() => dockerReplacementConfiguration({ ...original, Config: { ...original.Config, Cmd: ["/custom/start"] } }, id, nonce, "snapshot")).toThrow("unsupported startup command");
+  expect(() => dockerReplacementConfiguration({ ...original, HostConfig: { ...original.HostConfig, DeviceRequests: [{ Driver: "cdi", DeviceIDs: ["vendor.dev/gpu=unlabelled"] }] } }, id, nonce, "snapshot")).toThrow("limited GPU and USB grants");
   for (const rw of [false, true]) {
     expect(() => dockerReplacementConfiguration({ ...original, Mounts: [...original.Mounts, { Type: "bind", Destination: "/etc/systemd/system", RW: rw }] }, id, nonce, "snapshot")).toThrow("overlaps the Docker enablement files");
   }
@@ -127,15 +135,18 @@ test("Docker replacement commits the enabled marker, writable snapshot and one r
   const source = { ...fixture(), Name: `/kintsugi-${id}` };
   const containers = new Map([[source.Id, source]]);
   let copiedMarker = "", helper = "";
+  const copies: Array<[string, string]> = [];
+  const copiedDestinations = new Set<string>();
   const engine = Bun.serve({ unix: socket, async fetch(request) {
     const url = new URL(request.url);
     if (url.pathname === "/info") return Response.json({ Driver: "erofs" });
     if (request.method === "HEAD" && url.pathname.endsWith("/archive")) {
       const path = url.searchParams.get("path");
       if (path === null) return new Response(null, { status: 400 });
-      const parents = new Set(["/usr", "/usr/local", "/usr/local/bin", "/etc", "/etc/kintsugi", "/etc/systemd/system"]);
-      if (parents.has(path)) return new Response(null, { headers: { "X-Docker-Container-Path-Stat": btoa(JSON.stringify({ name: path.split("/").at(-1), mode: 0o040755 })) } });
-      if (path === "/etc/kintsugi/docker-support") return new Response(null, { headers: { "X-Docker-Container-Path-Stat": btoa(JSON.stringify({ name: "docker-support", mode: 0o100644 })) } });
+      const parents = new Set(["/usr", "/usr/local", "/usr/local/bin", "/etc", "/etc/kintsugi", "/etc/systemd", "/etc/systemd/system"]);
+      if (parents.has(path)) return new Response(null, { headers: { "X-Docker-Container-Path-Stat": btoa(JSON.stringify({ name: path.split("/").at(-1), mode: 2147484141 })) } });
+      if (path === "/etc/kintsugi/docker-support") return new Response(null, { headers: { "X-Docker-Container-Path-Stat": btoa(JSON.stringify({ name: "docker-support", mode: 420 })) } });
+      if (copiedDestinations.has(path)) return new Response(null, { headers: { "X-Docker-Container-Path-Stat": btoa(JSON.stringify({ name: path.slice(path.lastIndexOf("/") + 1), mode: 493 })) } });
       return new Response(null, { status: 404 });
     }
     if (url.pathname === `/containers/${source.Id}/export`) return new Response("workspace writable layer");
@@ -165,15 +176,18 @@ test("Docker replacement commits the enabled marker, writable snapshot and one r
     const replacement = createWorkspaceDeviceReplacer({
       directory, socket,
       async copy(copySource, destination) {
-        expect(destination).toBe(`${"b".repeat(64)}:/`);
-        copiedMarker = await Bun.file(join(copySource, "etc", "kintsugi", "docker-support")).text();
-        const helperName = helper.slice(helper.lastIndexOf("/") + 1);
-        expect(helperName).toMatch(/^\.kintsugi-enable-docker-[a-f0-9]{32}$/);
-        expect(await Bun.file(join(copySource, "usr", "local", "bin", helperName)).text()).toContain('[ -L "$path" ] && [ "$(readlink "$path")" = /dev/null ]');
+        copies.push([copySource, destination]);
+        copiedDestinations.add(destination.slice(destination.indexOf(":") + 1));
+        if (destination.endsWith("/docker-support")) copiedMarker = await Bun.file(copySource).text();
+        else {
+          expect(helper).toMatch(/^\/usr\/local\/bin\/\.kintsugi-enable-docker-[a-f0-9]{32}$/);
+          expect(await Bun.file(copySource).text()).toContain('[ -L "$path" ] && [ "$(readlink "$path")" = /dev/null ]');
+        }
       },
     });
     await replacement.enableDocker(id, source.Id);
     expect(copiedMarker).toBe("enabled\n\n");
+    expect(copies.map(([, destination]) => destination)).toEqual([`${"b".repeat(64)}:${helper}`, `${"b".repeat(64)}:/etc/kintsugi/docker-support`]);
     const target = [...containers.values()][0];
     if (!target) throw new Error("Fixture replacement container is missing");
     expect({ id: target.Id, name: target.Name, privileged: target.HostConfig.Privileged, command: target.Config.Cmd }).toEqual({ id: "b".repeat(64), name: `/kintsugi-${id}`, privileged: true, command: [] });
@@ -209,11 +223,11 @@ for (const collision of ["parent", "helper"] as const) test(`Docker replacement 
       const path = url.searchParams.get("path");
       if (path === null) return new Response(null, { status: 400 });
       const stat = (mode: number, linkTarget?: string) => new Response(null, { headers: { "X-Docker-Container-Path-Stat": btoa(JSON.stringify({ name: path.slice(path.lastIndexOf("/") + 1), mode, linkTarget })) } });
-      const parents = new Set(["/usr", "/usr/local", "/usr/local/bin", "/etc", "/etc/kintsugi", "/etc/systemd/system"]);
-      if (collision === "parent" && path === "/usr/local/bin") return stat(0o120777, "/work/bin");
-      if (collision === "helper" && path === candidate.Config.Entrypoint[0]) return stat(0o100755);
-      if (parents.has(path)) return stat(0o040755);
-      if (path === "/etc/kintsugi/docker-support") return stat(0o100644);
+      const parents = new Set(["/usr", "/usr/local", "/usr/local/bin", "/etc", "/etc/kintsugi", "/etc/systemd", "/etc/systemd/system"]);
+      if (collision === "parent" && path === "/usr/local/bin") return stat(134218239, "/work/bin");
+      if (collision === "helper" && path === candidate.Config.Entrypoint[0]) return stat(493);
+      if (parents.has(path)) return stat(2147484141);
+      if (path === "/etc/kintsugi/docker-support") return stat(420);
       return new Response(null, { status: 404 });
     }
     const key = url.pathname.split("/")[2];

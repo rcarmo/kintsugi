@@ -2,7 +2,7 @@ import type { WorkspaceSwapControl } from "./workspace-swap.ts";
 import { workspaceResourceDefaultsResourceVersion, workspaceSwapResourceVersion } from "../../../packages/shared/src/system-version.ts";
 import { defaultWorkspaceDiskGiB } from "../../../packages/shared/src/workspace-disk.ts";
 import { workspaceBaseImageLabel, workspaceDeviceAuthorizationLabel, workspaceGpuCdiLabel, workspaceGpuLabel, type WorkspaceDeviceChange } from "../../../packages/shared/src/workspace-devices.ts";
-import { hasWorkspaceUsbGrant, usbCdiDevice, workspaceUsbGrantLabel, workspaceUsbLabel } from "../../../packages/shared/src/workspace-usb.ts";
+import { hasWorkspaceUsbGrant, workspaceUsbGrantLabel, workspaceUsbLabel } from "../../../packages/shared/src/workspace-usb.ts";
 import { requireWorkspaceConfigurationCheckpoint, workspaceConfigurationLabel } from "../../../packages/workspace/src/container-lifecycle.ts";
 import type { UsbAdmission } from "./workspace-usb.ts";
 import { chown, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -23,12 +23,14 @@ const limitsSchema = workspaceResourceLimitsSchema;
 const recordSchema = Type.Object({ limits: limitsSchema, managed: Type.Optional(Type.Boolean()), pending: Type.Optional(Type.Boolean()), applyError: Type.Optional(Type.String()), desiredRunning: Type.Optional(Type.Boolean()), usbDetached: Type.Optional(Type.Literal(true)), usbAuthorization: Type.Optional(Type.String()), oomKills: Type.Integer({ minimum: 0 }), blockedAt: Type.Optional(Type.Number()), reason: Type.Optional(Type.String()), source: Type.Optional(Type.String()), containerId: Type.Optional(Type.String()), observedOom: Type.Optional(Type.Number()), lastOomExit: Type.Optional(Type.String()), exitCode: Type.Optional(Type.Integer()), restartCount: Type.Optional(Type.Integer()), finishedAt: Type.Optional(Type.String()), lastExitAt: Type.Optional(Type.String()), lastExitCode: Type.Optional(Type.Integer()) });
 type RecordState = Static<typeof recordSchema>;
 // Docker is a privileged external boundary. Do not return its Env/Cmd/Error or arbitrary image metadata in diagnostics.
-const deviceRequestSchema = Type.Object({ Driver: Type.Optional(Type.String()), DeviceIDs: Type.Optional(Type.Array(Type.String())) });
-const deviceSchema = Type.Object({ PathInContainer: Type.Optional(Type.String()), PathOnHost: Type.Optional(Type.String()) });
-const inspectSchema = Type.Array(Type.Object({ Id: Type.String(), Name: Type.String(), Config: Type.Object({ Image: Type.Optional(Type.String()), ExposedPorts: Type.Optional(Type.Union([Type.Null(), Type.Record(Type.String(), Type.Unknown())])), Labels: Type.Union([Type.Null(), Type.Record(Type.String(), Type.String())]) }), State: Type.Object({ Running: Type.Boolean(), OOMKilled: Type.Boolean(), Pid: Type.Integer(), ExitCode: Type.Integer(), FinishedAt: Type.String(), StartedAt: Type.Optional(Type.String()), Status: Type.Optional(Type.String()) }), NetworkSettings: Type.Optional(Type.Object({ Networks: Type.Optional(Type.Record(Type.String(), Type.Object({ IPAddress: Type.Optional(Type.String()), GlobalIPv6Address: Type.Optional(Type.String()) }))), Ports: Type.Optional(Type.Union([Type.Null(), Type.Record(Type.String(), Type.Union([Type.Null(), Type.Array(Type.Object({ HostIp: Type.String(), HostPort: Type.String() }))]))])) })), RestartCount: Type.Integer(), HostConfig: Type.Object({ Privileged: Type.Optional(Type.Boolean()), Devices: Type.Optional(Type.Array(deviceSchema)), DeviceRequests: Type.Optional(Type.Array(deviceRequestSchema)), CpusetCpus: Type.Optional(Type.String()), RestartPolicy: Type.Optional(Type.Object({ Name: Type.String() })), Memory: Type.Number(), MemorySwap: Type.Number(), NanoCpus: Type.Number(), PidsLimit: Type.Union([Type.Null(), Type.Number()]) }) }));
+const nullableDeviceIds = Type.Optional(Type.Union([Type.Array(Type.String()), Type.Null()]));
+const deviceRequestSchema = Type.Object({ Driver: Type.Optional(Type.Union([Type.String(), Type.Null()])), DeviceIDs: nullableDeviceIds, Count: Type.Optional(Type.Integer()) });
+const deviceSchema = Type.Object({ PathInContainer: Type.Optional(Type.Union([Type.String(), Type.Null()])), PathOnHost: Type.Optional(Type.Union([Type.String(), Type.Null()])) });
+const inspectSchema = Type.Array(Type.Object({ Id: Type.String(), Name: Type.String(), Config: Type.Object({ Image: Type.Optional(Type.String()), ExposedPorts: Type.Optional(Type.Union([Type.Null(), Type.Record(Type.String(), Type.Unknown())])), Labels: Type.Union([Type.Null(), Type.Record(Type.String(), Type.String())]) }), State: Type.Object({ Running: Type.Boolean(), OOMKilled: Type.Boolean(), Pid: Type.Integer(), ExitCode: Type.Integer(), FinishedAt: Type.String(), StartedAt: Type.Optional(Type.String()), Status: Type.Optional(Type.String()) }), NetworkSettings: Type.Optional(Type.Object({ Networks: Type.Optional(Type.Record(Type.String(), Type.Object({ IPAddress: Type.Optional(Type.String()), GlobalIPv6Address: Type.Optional(Type.String()) }))), Ports: Type.Optional(Type.Union([Type.Null(), Type.Record(Type.String(), Type.Union([Type.Null(), Type.Array(Type.Object({ HostIp: Type.String(), HostPort: Type.String() }))]))])) })), RestartCount: Type.Integer(), HostConfig: Type.Object({ Privileged: Type.Optional(Type.Boolean()), Devices: Type.Optional(Type.Union([Type.Array(deviceSchema), Type.Null()])), DeviceRequests: Type.Optional(Type.Union([Type.Array(deviceRequestSchema), Type.Null()])), CpusetCpus: Type.Optional(Type.String()), RestartPolicy: Type.Optional(Type.Object({ Name: Type.String() })), Memory: Type.Number(), MemorySwap: Type.Number(), NanoCpus: Type.Number(), PidsLimit: Type.Union([Type.Null(), Type.Number()]) }) }));
 type Container = Static<typeof inspectSchema>[number];
-export function createWorkspaceResourceControl(options: { memory: number; cpus: number; replaceDevices?: (id: string, containerId: string, change: WorkspaceDeviceChange) => Promise<void>; enableDocker?: (id: string, containerId: string) => Promise<void>; deviceReplacementPending?: (id: string) => Promise<boolean>; recoverDeviceReplacement?: (id: string) => Promise<void>; usbGrantCurrent?: (id: string, labels: Record<string, string>, running: boolean) => Promise<boolean>; prepareUsbGrant?: (input: UsbAdmission) => Promise<boolean | undefined>; releaseUsbGrant?: (id: string, stillRunning?: boolean) => Promise<void>; pruneUsbGrants?: (ids: string[]) => Promise<void>; pids?: number; swap?: number; swapControl?: WorkspaceSwapControl; swapSupported?: boolean; systemMemory?: number; sample?: (container: Container) => Promise<WorkspaceResourceUsage>; cgroupParent: string; docker(...args: string[]): Promise<string>; meterDocker?(signal: AbortSignal, ...args: string[]): Promise<string>; file?: string; appData?: string; policyFile?: string; park?: (id: string) => Promise<void>; readOom?: (container: Container) => Promise<number>; now?: () => number }) {
+export function createWorkspaceResourceControl(options: { memory: number; cpus: number; replaceDevices?: (id: string, containerId: string, change: WorkspaceDeviceChange) => Promise<void>; enableDocker?: (id: string, containerId: string) => Promise<void>; deviceReplacementPending?: (id: string) => Promise<boolean>; pendingDeviceReplacements?: () => Promise<string[]>; recoverDeviceReplacement?: (id: string) => Promise<void>; usbGrantCurrent?: (id: string, labels: Record<string, string>, running: boolean) => Promise<boolean>; prepareUsbGrant?: (input: UsbAdmission) => Promise<boolean | undefined>; releaseUsbGrant?: (id: string, stillRunning?: boolean) => Promise<void>; pruneUsbGrants?: (ids: string[]) => Promise<void>; pids?: number; swap?: number; swapControl?: WorkspaceSwapControl; swapSupported?: boolean; systemMemory?: number; sample?: (container: Container) => Promise<WorkspaceResourceUsage>; cgroupParent: string; docker(...args: string[]): Promise<string>; meterDocker?(signal: AbortSignal, ...args: string[]): Promise<string>; file?: string; appData?: string; policyFile?: string; park?: (id: string) => Promise<void>; readOom?: (container: Container) => Promise<number>; now?: () => number }) {
   const deviceChanges = new Set<string>();
+  const activeContainerChanges = new Set<Promise<void>>();
   const deviceChangePending = async (id: string) => deviceChanges.has(id) || await options.deviceReplacementPending?.(id) === true;
   const file = options.file ?? "/data/supervisor/workspace-resources.json";
   const workspaceMetadata = (id: string) => join(options.appData ?? "/data/app", "workspaces", id, "metadata");
@@ -114,14 +116,23 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
     catch (error) { throw new Error(`A workspace container change is unfinished: ${error instanceof Error ? error.message : String(error)}. Retry or update Kintsugi System.`, { cause: error }); }
     return true;
   }
-  function deviceEvidence(c: Container, id: string, saved: RecordState): string | undefined {
+  async function trackContainerChange(operation: Promise<void>): Promise<void> {
+    activeContainerChanges.add(operation);
+    try { await operation; }
+    finally { activeContainerChanges.delete(operation); }
+  }
+  async function recoverOrphanedContainerChanges(): Promise<void> {
+    for (const id of await options.pendingDeviceReplacements?.() ?? []) {
+      if (deviceChanges.has(id)) continue;
+      await recoverPendingContainerChange(id).catch(error => console.error(`Could not retry workspace container replacement ${id}`, error));
+    }
+  }
+  function deviceEvidence(c: Container, saved: RecordState): string | undefined {
     const labels = c.Config.Labels ?? {};
     if ([workspaceGpuLabel, workspaceGpuCdiLabel, workspaceUsbLabel, workspaceUsbGrantLabel].some(label => labels[label] !== undefined) || saved.usbDetached === true) return "limited device grant metadata";
-    const usb = usbCdiDevice(id);
     const requests = c.HostConfig.DeviceRequests ?? [];
-    if (requests.some(request => request.Driver === "cdi" && (request.DeviceIDs?.includes(usb) || request.DeviceIDs?.includes(labels[workspaceGpuCdiLabel] ?? "")))) return "managed CDI device";
-    const direct = /^\/dev\/(dri\/renderD\d+|accel\/accel\d+|mali\d+|kfd)$/;
-    if ((c.HostConfig.Devices ?? []).some(device => direct.test(device.PathInContainer ?? "") || direct.test(device.PathOnHost ?? ""))) return "direct GPU mapping";
+    if (requests.some(request => request.Driver === "cdi" || request.DeviceIDs?.length)) return "unattributed CDI device request";
+    if ((c.HostConfig.Devices ?? []).length) return "direct device mapping";
     return;
   }
   async function conflictingSavedLimits(all: Container[], exceeds: (limits: WorkspaceResourceLimits) => boolean) {
@@ -291,6 +302,12 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
       return readings;
     },
     status() { return summary(); },
+    recoverPending(workspaceId: string) { return serialize("resources", async () => {
+      if (closing) throw new Error("System resource control is stopping");
+      await load();
+      await recoverPendingContainerChange(workspaceId);
+      return null;
+    }); },
     policy() { return serialize("resources", async () => { await load(); return memoryPolicy(); }); },
     configurePolicy(input: WorkspaceMemoryPolicyChange) { return serialize("resources", async () => {
       if (closing) throw Error("System resource control is stopping");
@@ -383,10 +400,10 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
       try { await apply(c,e);e.pending=false; }catch(error){console.error("Workspace resource update failed",error);e.applyError="Docker refused the resource update. Desired settings are saved; effective settings may differ. Refresh and retry, or park/unpark.";}
       await save();const fresh=await containers();return snapshot(fresh.find(v=>idOf(v)===workspaceId)??c,fresh);
     }); },
-    shutdown() { closing = true; return serialize("resources", async () => {}); },
+    shutdown() { closing = true; return Promise.allSettled([...activeContainerChanges]).then(() => serialize("resources", async () => {})); },
     reconcile(boot = false, restoreIds: readonly string[] = []) { return serialize("resources", async () => {
       if (closing) return { ...summary(), restore: [] };
-      await load(); const before = JSON.stringify(state); const restore: string[] = []; const all = (await containers()).sort((a,b) => idOf(a)!.localeCompare(idOf(b)!));
+      await load(); await recoverOrphanedContainerChanges(); const before = JSON.stringify(state); const restore: string[] = []; const all = (await containers()).sort((a,b) => idOf(a)!.localeCompare(idOf(b)!));
       await options.pruneUsbGrants?.([...all.map(c => idOf(c)!), ...deviceChanges]);
       for (const c of all) {
         const id = idOf(c)!;
@@ -467,7 +484,7 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
         if (container.HostConfig.Privileged) throw new Error("Docker support is already enabled");
         await requireWorkspaceConfigurationCheckpoint(join(options.appData ?? "/data/app", "workspaces", workspaceId, "configuration"), labels[workspaceConfigurationLabel] === "1");
         const saved = entry(container);
-        const conflict = deviceEvidence(container, workspaceId, saved);
+        const conflict = deviceEvidence(container, saved);
         if (conflict) throw new Error(`Remove the existing ${conflict} before enabling Docker support`);
         deviceChanges.add(workspaceId);
         try {
@@ -477,7 +494,7 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
         return container.Id;
       });
       try {
-        await enable(workspaceId, containerId);
+        await trackContainerChange(enable(workspaceId, containerId));
       } finally { deviceChanges.delete(workspaceId); }
       return null;
     },
@@ -500,7 +517,7 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
         return container.Id;
       });
       try {
-        await replace(workspaceId, containerId, change);
+        await trackContainerChange(replace(workspaceId, containerId, change));
       }
       finally { deviceChanges.delete(workspaceId); }
       return null;
