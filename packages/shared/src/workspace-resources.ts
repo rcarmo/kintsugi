@@ -75,6 +75,7 @@ export interface WorkspaceResourceSnapshot {
   hardware?: { gpuProfile?: string; usbProfile?: string; usbDetached?: boolean };
   deviceEditing?: "available" | "privileged";
   dockerSupport?: "available" | "enabled";
+  containerChange?: { pending: true; failure?: undefined } | { pending: false; failure: string };
   state: { running: boolean; parked?: boolean; status: string; oomKilled: boolean; exitCode: number; restartCount: number; restartPolicy: string; finishedAt: string; startedAt: string };
   desired: WorkspaceResourceLimits;
   applied: WorkspaceResourceLimits;

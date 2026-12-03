@@ -128,6 +128,8 @@ function dockerSection(id: string, base: string, snapshot: WorkspaceResourceSnap
   if (!snapshot) return "";
   const title = '<section><h3>Docker support</h3>';
   if (!ready) return `${title}<p>Finish the workspace setup or retry its failed preparation before enabling Docker support.</p></section>`;
+  if (snapshot.containerChange?.pending) return `${title}<p role="status">Docker support is being enabled. You can close this dialog; the workspace remains parked while System replaces its container. Refresh to check progress.</p></section>`;
+  if (snapshot.containerChange?.failure) return `${title}<p class="settings-error" role="alert">${e(snapshot.containerChange.failure)}</p><p>The workspace was not enabled. Review the problem, then confirm again.</p></section>`;
   if (snapshot.dockerSupport === undefined) return `${title}<p>Update Kintsugi System to enable Docker in an existing workspace.</p></section>`;
   if (snapshot.dockerSupport === "enabled") return `${title}<p>Docker support is on. This workspace runs in privileged mode and Docker persists across park, unpark and app or System restarts.</p></section>`;
   if (snapshot.hardware?.gpuProfile || snapshot.hardware?.usbProfile) return `${title}<p>Remove limited GPU and USB grants before enabling Docker support. Privileged Docker access is not combined with those grants.</p></section>`;
@@ -229,7 +231,7 @@ async function renderProperties(id:string,title:string,backend:WorkspaceResource
 
 export async function handleWorkspaceProperties(request:Request,url:URL,id:string,title:string,modalPage:(html:string)=>Promise<Response>,backend=defaultWorkspaceResourceBackend, catalogues=deviceCatalogues,resetAgentsToken?:string,dockerReady=true):Promise<Response>{
   if(!["GET","POST"].includes(request.method))return response("Method not allowed",{status:405,headers:{allow:"GET, POST"}});
-  let error="",notice="",proposal:WorkspaceResourceChange|undefined;
+  let error="",notice="",proposal:WorkspaceResourceChange|undefined,status=200;
   if(request.method==="POST")try{
     if(url.pathname.endsWith("/resources")){proposal=await resourceInput(request);const applied=await backend.configure(id,proposal);if(applied.pending)error=applied.failure??"Desired settings saved but not applied.";else notice="Resource limits applied without restarting the workspace.";}
     else if(url.pathname.endsWith("/disk")){
@@ -244,7 +246,8 @@ export async function handleWorkspaceProperties(request:Request,url:URL,id:strin
       if (!dockerReady) throw new Error("Finish or retry workspace setup before enabling Docker support.");
       if (!backend.enableDocker) throw new Error("Docker support changes require a newer Kintsugi System");
       await backend.enableDocker(id, await dockerEnableInput(request));
-      notice = "Docker support enabled. The workspace stays parked; choose Unpark to start it.";
+      status = 202;
+      notice = "Docker support is being enabled. The workspace remains parked; refresh Properties to follow progress, then choose Unpark when it finishes.";
     }
     else if (url.pathname.endsWith("/devices")) {
       if (!backend.changeDevices) throw new Error("Device changes require a newer Kintsugi System");
@@ -259,5 +262,5 @@ export async function handleWorkspaceProperties(request:Request,url:URL,id:strin
     else return response("Not found",{status:404});
   }catch(failure){error=errorMessage(failure);}
   const html=await renderProperties(id,title,backend,catalogues,error,notice,proposal,resetAgentsToken,dockerReady);
-  return wantsStream(request)?stream(update(workspaceModuleModalFrameId,html),{status:error?422:200}):modalPage(html);
+  return wantsStream(request)?stream(update(workspaceModuleModalFrameId,html),{status:error?422:status}):modalPage(html);
 }

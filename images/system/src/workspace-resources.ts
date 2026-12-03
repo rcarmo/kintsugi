@@ -30,6 +30,8 @@ const inspectSchema = Type.Array(Type.Object({ Id: Type.String(), Name: Type.Str
 type Container = Static<typeof inspectSchema>[number];
 export function createWorkspaceResourceControl(options: { memory: number; cpus: number; replaceDevices?: (id: string, containerId: string, change: WorkspaceDeviceChange) => Promise<void>; enableDocker?: (id: string, containerId: string) => Promise<void>; deviceReplacementPending?: (id: string) => Promise<boolean>; pendingDeviceReplacements?: () => Promise<string[]>; recoverDeviceReplacement?: (id: string) => Promise<void>; usbGrantCurrent?: (id: string, labels: Record<string, string>, running: boolean) => Promise<boolean>; prepareUsbGrant?: (input: UsbAdmission) => Promise<boolean | undefined>; releaseUsbGrant?: (id: string, stillRunning?: boolean) => Promise<void>; pruneUsbGrants?: (ids: string[]) => Promise<void>; pids?: number; swap?: number; swapControl?: WorkspaceSwapControl; swapSupported?: boolean; systemMemory?: number; sample?: (container: Container) => Promise<WorkspaceResourceUsage>; cgroupParent: string; docker(...args: string[]): Promise<string>; meterDocker?(signal: AbortSignal, ...args: string[]): Promise<string>; file?: string; appData?: string; policyFile?: string; park?: (id: string) => Promise<void>; readOom?: (container: Container) => Promise<number>; now?: () => number }) {
   const deviceChanges = new Map<string, { done: Promise<void>; resolve: () => void }>();
+  const activeSnapshots = new Map<string, WorkspaceResourceSnapshot>();
+  const dockerChangeStates = new Map<string, { pending: true } | { pending: false; failure: string }>();
   let transitionHandoff = false;
   const deviceChangePending = async (id: string) => deviceChanges.has(id) || await options.deviceReplacementPending?.(id) === true;
   const file = options.file ?? "/data/supervisor/workspace-resources.json";
@@ -145,8 +147,7 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
       // drains cover long replacement work running beyond that queue.
       await serialize("resources", async () => {});
       if (deviceChanges.size) await Promise.all([...deviceChanges.values()].map(reservation => reservation.done));
-      await serialize("resources", async () => { await recoverOrphanedContainerChanges(true); });
-      if ((await options.pendingDeviceReplacements?.() ?? []).length) throw new Error("A workspace container replacement remains pending after recovery");
+      await serialize("resources", async () => { await recoverOrphanedContainerChanges(false); });
     } catch (error) {
       transitionHandoff = false;
       throw error;
@@ -308,7 +309,7 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
     const gpuProfile = c.Config.Labels?.["com.kintsugi.gpu"];
     const usbProfile = c.Config.Labels?.[workspaceUsbLabel];
     const hardware = gpuProfile || usbProfile ? { gpuProfile, usbProfile, usbDetached: usbProfile ? e.usbDetached === true : undefined } : undefined;
-    return { workspaceId:id,containerId:c.Id,image:c.Config.Labels?.[workspaceBaseImageLabel] ?? c.Config.Image ?? "",hardware,deviceEditing:options.replaceDevices ? (c.HostConfig.Privileged ? "privileged" : "available") : undefined,dockerSupport:options.enableDocker ? (c.HostConfig.Privileged ? "enabled" : "available") : undefined,state:{running:c.State.Running,parked:await persistedParked(id),status:c.State.Status ?? (c.State.Running?"running":"stopped"),oomKilled:c.State.OOMKilled,exitCode:c.State.ExitCode,restartCount:c.RestartCount,restartPolicy:c.HostConfig.RestartPolicy?.Name ?? "",finishedAt:c.State.FinishedAt,startedAt:c.State.StartedAt ?? ""},desired:e.limits,applied:actual(c),usage:sample,
+    return { workspaceId:id,containerId:c.Id,image:c.Config.Labels?.[workspaceBaseImageLabel] ?? c.Config.Image ?? "",hardware,deviceEditing:options.replaceDevices ? (c.HostConfig.Privileged ? "privileged" : "available") : undefined,dockerSupport:options.enableDocker ? (c.HostConfig.Privileged ? "enabled" : "available") : undefined,containerChange:dockerChangeStates.get(id),state:{running:c.State.Running,parked:await persistedParked(id),status:c.State.Status ?? (c.State.Running?"running":"stopped"),oomKilled:c.State.OOMKilled,exitCode:c.State.ExitCode,restartCount:c.RestartCount,restartPolicy:c.HostConfig.RestartPolicy?.Name ?? "",finishedAt:c.State.FinishedAt,startedAt:c.State.StartedAt ?? ""},desired:e.limits,applied:actual(c),usage:sample,
       capacity:{hostMemory:Number(meminfo.match(/^MemTotal:\s+(\d+)/m)![1])*1024,hostAvailable:Number(meminfo.match(/^MemAvailable:\s+(\d+)/m)![1])*1024,systemMemory:options.systemMemory ?? options.memory,workspaceBudget:budget,pidsBudget:pidsCapacity,otherCpus:all.filter(v=>idOf(v)!==id&&(v.State.Running||pending.has(idOf(v)!))).reduce((n,v)=>n+entry(v).limits.cpus,0),otherMemory:other.memory,swapSupported:options.swapSupported !== false,additionalSwapBudget:swapBudget,otherAdditionalSwap:other.swap,cpus:options.cpus},
       lastExit:e.lastExitAt?{code:e.lastExitCode??0,finishedAt:e.lastExitAt,reason:e.source??`Container exit ${e.lastExitCode??0}`}:undefined,oomKills:e.oomKills,restartSource:e.source,blockedAt:e.blockedAt,failure:e.applyError ?? (e.managed&&!withinCapacity(e.limits)?"Saved limits exceed the current installation capacity. Reduce them before retrying.":e.reason) ?? metricsError,inSync:sameLimits(actual(c),e.limits)&&!e.pending&&(!e.managed||withinCapacity(e.limits)),pending:(e.pending ?? false)||(!!e.managed&&!withinCapacity(e.limits)),affinity:c.HostConfig.CpusetCpus ?? "",
       addresses:Object.entries(c.NetworkSettings?.Networks ?? {}).slice(0,64).map(([network,v])=>({network,ipv4:v.IPAddress ?? "",ipv6:v.GlobalIPv6Address ?? ""})),
@@ -412,7 +413,22 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
       refreshDefaults();
       return memoryPolicy();
     }); },
-    inspect(workspaceId: string, namespace?: string) { return workspaceTransition(workspaceId, async () => serialize("resources",async()=>{ await load(); await recoverPendingContainerChange(workspaceId); const all=await containers(),c=all.find(c=>idOf(c)===workspaceId);if(!c)throw Error("Workspace resource target not found");if(namespace !== undefined && (c.Config.Labels?.["com.kintsugi.namespace"] !== namespace || await identityRetired(namespace,workspaceId))) throw Error("Workspace identity is no longer active in the requested namespace");return snapshot(c,all); })); },
+    inspect(workspaceId: string, namespace?: string) {
+      if (closing || transitionHandoff) return Promise.reject(new Error("Wait for the installation update or rollback to finish"));
+      if (deviceChanges.has(workspaceId)) {
+        const active = activeSnapshots.get(workspaceId);
+        if (active) return Promise.resolve({ ...active, containerChange: { pending: true as const } });
+        return serialize("resources", async () => {
+          await load();
+          const all = await containers();
+          const current = all.find(container => idOf(container) === workspaceId);
+          if (!current) throw new Error("Workspace container replacement is in progress");
+          if (namespace !== undefined && (current.Config.Labels?.["com.kintsugi.namespace"] !== namespace || await identityRetired(namespace, workspaceId))) throw new Error("Workspace identity is no longer active in the requested namespace");
+          return { ...await snapshot(current, all), containerChange: { pending: true as const } };
+        });
+      }
+      return workspaceTransition(workspaceId, async () => serialize("resources",async()=>{ await load(); await recoverPendingContainerChange(workspaceId); const all=await containers(),c=all.find(c=>idOf(c)===workspaceId);if(!c)throw Error("Workspace resource target not found");if(namespace !== undefined && (c.Config.Labels?.["com.kintsugi.namespace"] !== namespace || await identityRetired(namespace,workspaceId))) throw Error("Workspace identity is no longer active in the requested namespace");return snapshot(c,all); }));
+    },
     configure(workspaceId: string, input: WorkspaceResourceChange) { return workspaceTransition(workspaceId, async () => serialize("resources",async()=>{
       const changes=Value.Parse(workspaceResourceChangeSchema,input);await load();await recoverPendingContainerChange(workspaceId);const all=await containers(),c=all.find(c=>idOf(c)===workspaceId);if(!c)throw Error("Workspace resource target not found");
       const e=entry(c);
@@ -438,10 +454,11 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
       });
     },
     reconcile(boot = false, restoreIds: readonly string[] = []) {
-      if (closing || transitionHandoff) return Promise.resolve({ ...summary(), restore: [] });
+      if (closing) return Promise.resolve({ ...summary(), restore: [] });
       return serialize("resources", async () => {
-      if (closing || transitionHandoff) return { ...summary(), restore: [] };
-      await load(); await recoverOrphanedContainerChanges(); const before = JSON.stringify(state); const restore: string[] = []; const all = (await containers()).sort((a,b) => idOf(a)!.localeCompare(idOf(b)!));
+      if (closing) return { ...summary(), restore: [] };
+      await load();
+      if (!transitionHandoff) await recoverOrphanedContainerChanges(); const before = JSON.stringify(state); const restore: string[] = []; const all = (await containers()).sort((a,b) => idOf(a)!.localeCompare(idOf(b)!));
       await options.pruneUsbGrants?.([...all.map(c => idOf(c)!), ...deviceChanges.keys()]);
       for (const c of all) {
         const id = idOf(c)!;
@@ -505,15 +522,18 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
       if (e.blockedAt === undefined) e.reason = "Workspace is parked; explicit unpark is required.";
       pending.delete(workspaceId); await save(); await markParked(workspaceId); return null;
     })); },
-    async enableDocker(workspaceId: string, namespace: string, input: WorkspaceDockerEnable) {
-      return workspaceTransition(workspaceId, async () => {
+    async enableDocker(workspaceId: string, namespace: string, input: WorkspaceDockerEnable, background = false) {
+      dockerChangeStates.delete(workspaceId);
+      if (background) dockerChangeStates.set(workspaceId, { pending: true });
+      const operation = workspaceTransition(workspaceId, async () => {
         const enable = options.enableDocker;
         if (!enable) throw new Error("Docker support changes require a newer Kintsugi System");
         const change = Value.Parse(workspaceDockerEnableSchema, input);
         const containerId = await serialize("resources", async () => {
           await load();
           if (await recoverPendingContainerChange(workspaceId)) throw new Error("The interrupted container change was recovered. Reopen Workspace Properties, review the current container, and confirm again.");
-          const container = (await containers()).find(c => idOf(c) === workspaceId);
+          const all = await containers();
+          const container = all.find(c => idOf(c) === workspaceId);
           if (!container || container.State.Running || pending.has(workspaceId) || !await persistedParked(workspaceId)) throw new Error("Park the workspace before enabling Docker support");
           const labels = container.Config.Labels ?? {};
           if (labels["com.kintsugi.namespace"] !== namespace || await identityRetired(namespace, workspaceId)) throw new Error("This workspace no longer belongs to the current Kintsugi namespace");
@@ -522,6 +542,7 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
           await requireWorkspaceConfigurationCheckpoint(join(options.appData ?? "/data/app", "workspaces", workspaceId, "configuration"), labels[workspaceConfigurationLabel] === "1");
           const conflict = deviceEvidence(container, entry(container));
           if (conflict) throw new Error(`Remove the existing ${conflict} before enabling Docker support`);
+          if (background) activeSnapshots.set(workspaceId, await snapshot(container, all));
           entry(container).desiredRunning = false;
           await save();
           return container.Id;
@@ -529,6 +550,21 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
         await enable(workspaceId, containerId);
         return null;
       });
+      if (!background) return operation;
+      void operation.then(() => {
+        activeSnapshots.delete(workspaceId);
+        dockerChangeStates.delete(workspaceId);
+      }, error => {
+        activeSnapshots.delete(workspaceId);
+        dockerChangeStates.set(workspaceId, { pending: false, failure: error instanceof Error ? error.message : String(error) });
+      });
+      return null;
+    },
+    async beginEnableDocker(workspaceId: string, namespace: string, input: WorkspaceDockerEnable) {
+      if (closing) throw new Error("System resource control is stopping");
+      if (transitionHandoff) throw new Error("Wait for the installation update or rollback to finish");
+      if (deviceChanges.has(workspaceId)) throw new Error("A workspace container change is already in progress");
+      return this.enableDocker(workspaceId, namespace, input, true);
     },
     async changeDevices(workspaceId: string, change: WorkspaceDeviceChange) {
       return workspaceTransition(workspaceId, async () => {

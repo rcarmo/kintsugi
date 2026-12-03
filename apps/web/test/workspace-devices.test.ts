@@ -38,10 +38,10 @@ test("the device API distinguishes removal, an omitted grant and an approved pro
 
 test("the Properties Docker form requires the exact active container and explicit privilege confirmation", async () => {
   const containerId = "a".repeat(64);
-  const request = (data: Record<string, string>) => new Request("http://localhost/workspaces/existing/properties/docker", { method: "POST", headers: { accept: "application/json" }, body: new URLSearchParams(data) });
+  const request = (data: Record<string, string>) => new Request("http://localhost/workspaces/existing/properties/docker", { method: "POST", headers: { accept: "text/vnd.turbo-stream.html" }, body: new URLSearchParams(data) });
   await expect(dockerEnableInput(request({ containerId, confirm: "enable" }))).rejects.toThrow("Reopen");
   expect(await dockerEnableInput(request({ containerId, confirm: "enable-docker-support" }))).toEqual({ containerId, confirm: "enable-docker-support" });
-  expect((await app.fetch(request({ containerId, confirm: "enable-docker-support" }))).status).toBe(200);
+  expect((await app.fetch(request({ containerId, confirm: "enable-docker-support" }))).status).toBe(202);
   expect(dockerEnabled).toEqual([{ containerId, confirm: "enable-docker-support" }]);
 });
 

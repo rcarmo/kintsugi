@@ -558,8 +558,10 @@ test("App handoff closes admission, waits for accepted work, fences periodic rec
   expect(handoffReady).toBe(false);
   await expect(control.inspect("a")).rejects.toThrow("installation update or rollback");
   await expect(control.enableDocker("a", "host", request)).rejects.toThrow("installation update or rollback");
+  const beforeReconcile = f.calls.length;
   await control.reconcile();
   expect(recoveries).toBe(0);
+  expect(f.calls.slice(beforeReconcile).some(call => call[0] === "update")).toBe(true);
   release.resolve();
   await changing;
   const releaseHandoff = await handoff;
@@ -574,10 +576,13 @@ async function controlPark(f: Awaited<ReturnType<typeof setup>>, id: string) {
 }
 
 
-test("App handoff failure releases its gate without swallowing the unfinished journal", () => fixture(async f => {
+test("a recovery-capable App handoff keeps an unresolved journal fenced to its workspace instead of blocking peers", () => fixture(async f => {
   let pending = true;
-  const control = f.create(0, true, undefined, undefined, undefined, undefined, undefined, async () => pending, async () => { if (pending) throw new Error("recovery refused"); }, async () => pending ? ["a"] : []);
-  await expect(control.beginContainerHandoff()).rejects.toThrow("recovery refused");
+  const control = f.create(0, true, undefined, undefined, undefined, undefined, undefined, async id => id === "a" && pending, async () => { if (pending) throw new Error("recovery refused"); }, async () => pending ? ["a"] : []);
+  const release = await control.beginContainerHandoff();
+  release();
+  await expect(control.inspect("a")).rejects.toThrow("recovery refused");
+  expect((await control.inspect("b")).workspaceId).toBe("b");
   pending = false;
   expect((await control.inspect("a")).workspaceId).toBe("a");
 }));
@@ -614,6 +619,49 @@ test("reconciliation retries orphaned durable journals but never recovers an act
     await active.reconcile();
   } finally { activePending = false; release.resolve(); await changing; await active.shutdown(); }
   expect(shutdownFinished).toBe(true);
+}));
+
+test("background Docker enablement acknowledges immediately and exposes pending then authoritative outcome", () => fixture(async f => {
+  const source = f.containers[0]!;
+  source.Id = "a".repeat(64);
+  await controlPark(f, "a");
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let conversions = 0;
+  const control = f.create(0, true, undefined, undefined, undefined, undefined, async () => {
+    conversions++;
+    entered.resolve();
+    await release.promise;
+    source.HostConfig.Privileged = true;
+  });
+  const request = { containerId: source.Id, confirm: "enable-docker-support" as const };
+  await expect(control.beginEnableDocker("a", "host", request)).resolves.toBeNull();
+  await entered.promise;
+  expect((await control.inspect("a")).containerChange).toEqual({ pending: true });
+  release.resolve();
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const snapshot = await control.inspect("a");
+    if (snapshot.dockerSupport === "enabled" && !snapshot.containerChange) break;
+    await Bun.sleep(2);
+  }
+  expect((await control.inspect("a"))).toMatchObject({ dockerSupport: "enabled" });
+  expect(conversions).toBe(1);
+}));
+
+test("failed background Docker enablement is reported without an automatic retry", () => fixture(async f => {
+  const source = f.containers[0]!;
+  source.Id = "a".repeat(64);
+  await controlPark(f, "a");
+  let conversions = 0;
+  const control = f.create(0, true, undefined, undefined, undefined, undefined, async () => { conversions++; throw new Error("fixture replacement refused"); });
+  await control.beginEnableDocker("a", "host", { containerId: source.Id, confirm: "enable-docker-support" });
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const snapshot = await control.inspect("a");
+    if (snapshot.containerChange?.pending === false) break;
+    await Bun.sleep(2);
+  }
+  expect((await control.inspect("a")).containerChange).toEqual({ pending: false, failure: "fixture replacement refused" });
+  expect(conversions).toBe(1);
 }));
 
 test("Docker enablement snapshots only advertise the capability from supporting Systems", () => fixture(async f => {

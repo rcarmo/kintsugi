@@ -316,10 +316,12 @@ function configureRoutes(target: number): Promise<void> {
 type Replacement = { image: string; pull: boolean } | { channel: true };
 let replacement: Replacement = { image: persisted.pendingImage ?? candidate, pull: !persisted.currentImage && !persisted.pendingImage };
 async function replace(request: Replacement, admittedHandoff?: () => void) {
-  if ((busy && !admittedHandoff) || stopping || uninstalling)
+  if ((busy && !admittedHandoff) || stopping || uninstalling) {
+    admittedHandoff?.();
     throw new Error(
       "An app operation is already running or System is stopping",
     );
+  }
   busy = true;
   appHealth.reset();
   failure = undefined;
@@ -327,7 +329,6 @@ async function replace(request: Replacement, admittedHandoff?: () => void) {
   phase = 0;
   let releaseHandoff = admittedHandoff;
   try {
-    releaseHandoff ??= await workspaceResources?.beginContainerHandoff();
     await configureRoutes(3001);
     stage("Preparing Kintsugi");
     const preparedRelease = "channel" in request || (request.pull && /^(ghcr\.io|docker\.io)\//.test(request.image));
@@ -341,6 +342,9 @@ async function replace(request: Replacement, admittedHandoff?: () => void) {
     });
     candidate = exact;
     if (stopping) return;
+    releaseHandoff ??= await workspaceResources?.beginContainerHandoff();
+    // Recheck unresolved journals after the handoff closes new workspace work.
+    await prepareImage(exact, { pullApp: false, pullDependencies: false });
     if (persisted.currentImage && persisted.currentImage !== exact) {
       persisted.previousImage = persisted.currentImage;
       await persist();
@@ -582,16 +586,8 @@ const server = Bun.serve({
       }
       if (url.pathname === "/rollback") {
         if (!persisted.previousImage) return Response.json({ error: "No previous app image is recorded" }, { status: 409 });
-        busy = true;
-        let handoff: (() => void) | undefined;
-        try {
-          handoff = await workspaceResources?.beginContainerHandoff();
-          await prepareImage(persisted.previousImage, { pullApp: false, pullDependencies: false });
-        } catch (error) {
-          handoff?.(); busy = false; return Response.json({ error: String(error) }, { status: 409 });
-        }
         operation = "update";
-        activeOperation = replace({ image: persisted.previousImage, pull: false }, handoff);
+        activeOperation = replace({ image: persisted.previousImage, pull: false });
         return Response.json({ accepted: true }, { status: 202 });
       }
       if (url.pathname === "/update-channel") {
@@ -618,17 +614,15 @@ const server = Bun.serve({
         let exact: string;
         let handoff: (() => void) | undefined;
         try {
-          handoff = await workspaceResources?.beginContainerHandoff();
           exact = await prepareImage(body.image, { pullApp: false, pullDependencies: false });
+          if (stopping) throw new Error("System is stopping");
+          handoff = await workspaceResources?.beginContainerHandoff();
+          // Recheck the exact target only after the handoff blocks new workspace transitions.
+          await prepareImage(exact, { pullApp: false, pullDependencies: false });
         } catch (error) {
           handoff?.();
           busy = false;
-          return new Response(String(error), { status: 400 });
-        }
-        if (stopping) {
-          handoff?.();
-          busy = false;
-          return new Response("System is stopping", { status: 503 });
+          return new Response(String(error), { status: stopping ? 503 : 400 });
         }
         const previousTarget = routeTarget;
         try {
@@ -646,7 +640,7 @@ const server = Bun.serve({
         activeOperation = (async () => {
           await Bun.sleep(1000);
           if (!stopping) await replace({ image: exact, pull: false }, handoff);
-          else handoff?.();
+          else { handoff?.(); busy = false; }
         })();
         return Response.json({ accepted: true }, { status: 202 });
       }
@@ -813,7 +807,7 @@ async function initialize() {
     if (request.action === "park") return workspaceResources!.park(request.workspaceId);
     if (request.action === "recover") return workspaceResources!.recoverPending(request.workspaceId);
     if (request.action === "devices") return workspaceResources!.changeDevices(request.workspaceId, request.change);
-    if (request.action === "docker") return workspaceResources!.enableDocker(request.workspaceId, request.namespace, request.change);
+    if (request.action === "docker") return workspaceResources!.beginEnableDocker(request.workspaceId, request.namespace, request.change);
     return workspaceResources!.admit(request.workspaceId, request.recover ?? false);
   }, root: dirname(dirname(resources.commandsCgroup)), effectiveMemory: resources.effectiveMemory, network });
   await chown(hostSocketPath, 1000, 1000);
