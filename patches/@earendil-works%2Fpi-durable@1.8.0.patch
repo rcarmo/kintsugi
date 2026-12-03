@@ -1,0 +1,187 @@
+diff --git a/dist/storage/sqlite/storage.d.ts b/dist/storage/sqlite/storage.d.ts
+index e08d2f72e8998c7fdf94061d1477582279c0ee47..c5313bfa33fef19d1c5b1e1365f7fa72a39d2872 100644
+--- a/dist/storage/sqlite/storage.d.ts
++++ b/dist/storage/sqlite/storage.d.ts
+@@ -9,6 +9,8 @@ export type SqliteStorageOptions = {
+      * SQLite's reserved `sqlite_` prefix. Existing data is not migrated when this changes.
+      */
+     readonly prefix?: string;
++    /** Open an existing schema without migration or commits. The database facade must be read-only. */
++    readonly readOnly?: boolean;
+ };
+ /** Portable SQLite implementation of the Pico storage contract. */
+ export declare class SqliteStorage implements Storage {
+@@ -19,9 +21,12 @@ export declare class SqliteStorage implements Storage {
+     private closing;
+     private admittedReads;
+     private readsDrained;
++    private readonly readOnly;
++    private readonly legacyIndexedStrings;
+     private constructor();
+     /** Initialize storage over an owned SQLite database facade. */
+     static open(db: SqliteDatabase, options?: SqliteStorageOptions): Promise<SqliteStorage>;
++    private indexedPredicate;
+     /**
+      * Commit `batches` in one SQL transaction, each with its own seq. Each batch is checked before it writes anything,
+      * against the state the earlier ones left, and the first one refused ends the batch: the transaction commits the ones
+diff --git a/dist/storage/sqlite/storage.js b/dist/storage/sqlite/storage.js
+index 047a2a4e88a1c9f9bc8b8b34fef411e8d36595a4..133535689b98470d4173b32b117558859107d3cc 100644
+--- a/dist/storage/sqlite/storage.js
++++ b/dist/storage/sqlite/storage.js
+@@ -4,7 +4,7 @@ import { StorageRequestError } from "../../errors.js";
+ import { idFromNumber, seqFromNumber } from "../../ids.js";
+ import { nextCursor, scanStart } from "../scan.js";
+ import { CommitState, claimOf, PendingWrites, prepareDocumentActions } from "./commit.js";
+-import { applySqliteMigrationsForSchema } from "./migrations.js";
++import { applySqliteMigrationsForSchema, CURRENT_SQLITE_SCHEMA_VERSION } from "./migrations.js";
+ import { addressParts, isCurrentOnly, parseJson, scopeColumns } from "./rows.js";
+ import { createSqliteSchema } from "./schema.js";
+ const cursorId = (cursor) => {
+@@ -61,20 +61,32 @@ export class SqliteStorage {
+     closing;
+     admittedReads = 0;
+     readsDrained;
+-    constructor(db, schema, nextId) {
++    readOnly;
++    legacyIndexedStrings;
++    constructor(db, schema, nextId, readOnly, legacyIndexedStrings) {
+         this.db = db;
+         this.schema = schema;
+         this.nextId = nextId;
++        this.readOnly = readOnly;
++        this.legacyIndexedStrings = legacyIndexedStrings;
+     }
+     /** Initialize storage over an owned SQLite database facade. */
+     static async open(db, options = {}) {
+         try {
+             const schema = createSqliteSchema(options.prefix);
+-            await applySqliteMigrationsForSchema(db, schema);
++            let legacyIndexedStrings = false;
++            if (options.readOnly) {
++                const row = await db.get(`SELECT version FROM ${schema.tables.durableSchema} WHERE singleton = 1`);
++                if (row?.version !== 2 && row?.version !== CURRENT_SQLITE_SCHEMA_VERSION)
++                    throw new Error(`Unsupported read-only Durable SQLite schema: ${row?.version ?? "missing"}`);
++                legacyIndexedStrings = row.version === 2;
++            } else {
++                await applySqliteMigrationsForSchema(db, schema);
++            }
+             const metadata = await db.get(`SELECT next_id, next_seq FROM ${schema.tables.durableMetadata} WHERE singleton = 1`);
+             if (metadata === undefined)
+                 throw new Error("Durable SQLite metadata is missing");
+-            return new SqliteStorage(db, schema, Number(metadata.next_id));
++            return new SqliteStorage(db, schema, Number(metadata.next_id), options.readOnly === true, legacyIndexedStrings);
+         }
+         catch (error) {
+             try {
+@@ -86,6 +98,15 @@ export class SqliteStorage {
+             throw error;
+         }
+     }
++    indexedPredicate(column, value, params) {
++        if (!this.legacyIndexedStrings) {
++            params.push(value);
++            return `${column} = ?`;
++        }
++        // Sample the version in the same statement as the index lookup. A writer may migrate after this reader opens.
++        params.push(JSON.stringify(value), value);
++        return `${column} = CASE (SELECT version FROM ${this.schema.tables.durableSchema} WHERE singleton = 1) WHEN 2 THEN ? WHEN ${CURRENT_SQLITE_SCHEMA_VERSION} THEN ? END`;
++    }
+     /**
+      * Commit `batches` in one SQL transaction, each with its own seq. Each batch is checked before it writes anything,
+      * against the state the earlier ones left, and the first one refused ends the batch: the transaction commits the ones
+@@ -97,6 +118,8 @@ export class SqliteStorage {
+      */
+     async commit(batches, receive, _context) {
+         this.assertOpen();
++        if (this.readOnly)
++            throw new StorageRequestError("Durable SQLite is read-only");
+         const seqs = [];
+         let refused;
+         let candidateNextId = this.nextId;
+@@ -344,8 +367,7 @@ export class SqliteStorage {
+             params.push(query.conversationId);
+         }
+         if (query.kind !== undefined) {
+-            clauses.push("kind = ?");
+-            params.push(query.kind);
++            clauses.push(this.indexedPredicate("kind", query.kind, params));
+         }
+         if (query.status !== undefined) {
+             clauses.push("status = ?");
+@@ -388,21 +410,21 @@ export class SqliteStorage {
+     }
+     async submissionByRequest(conversationId, requestId, _context) {
+         this.assertOpen();
+-        const row = await this.db.get(`SELECT record FROM ${this.schema.tables.submissions} WHERE conversation_id = ? AND request_id = ?`, conversationId, requestId);
++        const params = [conversationId];
++        const request = this.indexedPredicate("request_id", requestId, params);
++        const row = await this.db.get(`SELECT record FROM ${this.schema.tables.submissions} WHERE conversation_id = ? AND ${request}`, ...params);
+         return row === undefined ? undefined : parseJson(row.record);
+     }
+     async findDocument(address, at, _context) {
+         this.assertOpen();
+         const parts = addressParts(address);
+-        const sql = at === "current"
+-            ? `SELECT record FROM ${this.schema.tables.documents}
+-					WHERE kind = ? AND scope_kind = ? AND owner_id = ? AND family = ? AND key_value = ?
+-					AND retired_at IS NULL ORDER BY created_at DESC LIMIT 1`
+-            : `SELECT record FROM ${this.schema.tables.documents}
+-					WHERE kind = ? AND scope_kind = ? AND owner_id = ? AND family = ? AND key_value = ?
+-					AND created_at <= ? AND (retired_at IS NULL OR retired_at > ?)
+-					ORDER BY created_at DESC LIMIT 1`;
+-        const params = [parts.kind, parts.scopeKind, parts.ownerId, parts.family, parts.keyValue];
++        const params = [];
++        const kind = this.indexedPredicate("kind", parts.kind, params);
++        params.push(parts.scopeKind, parts.ownerId, parts.family);
++        const key = this.indexedPredicate("key_value", parts.keyValue, params);
++        const predicate = `${kind} AND scope_kind = ? AND owner_id = ? AND family = ? AND ${key}`;
++        const visibility = at === "current" ? "retired_at IS NULL" : "created_at <= ? AND (retired_at IS NULL OR retired_at > ?)";
++        const sql = `SELECT record FROM ${this.schema.tables.documents} WHERE ${predicate} AND ${visibility} ORDER BY created_at DESC LIMIT 1`;
+         if (at !== "current")
+             params.push(at, at);
+         const row = await this.db.get(sql, ...params);
+@@ -419,8 +441,7 @@ export class SqliteStorage {
+         const clauses = ["scope_kind = ?", "owner_id = ?", "id > ?"];
+         const params = [scope.scopeKind, scope.ownerId, cursorId(cursor) ?? -1];
+         if (query.kind !== undefined) {
+-            clauses.push("kind = ?");
+-            params.push(query.kind);
++            clauses.push(this.indexedPredicate("kind", query.kind, params));
+         }
+         if (query.at === "current") {
+             clauses.push("retired_at IS NULL");
+@@ -483,15 +504,27 @@ export class SqliteStorage {
+         if (base === undefined)
+             throw new Error(`Document ${id} is missing a required base`);
+         let value = parseJson(base.content);
+-        const tail = await executor.all(`SELECT seq, kind, version, content FROM ${this.schema.tables.documentRevisions}
+-				WHERE document_id = ? AND seq > ? AND seq <= ? ORDER BY seq`, id, base.seq, upper);
+-        for (const revision of tail) {
+-            if (revision.kind !== "delta" || revision.version !== base.version) {
+-                throw new Error(`Document ${id} crosses a stored version boundary without a base`);
++        // Replay on the same transaction snapshot without retaining the entire
++        // serialized revision history. Keyset paging also avoids OFFSET scans.
++        let after = base.seq;
++        let deltasSinceBase = 0;
++        for (;;) {
++            const tail = await executor.all(`SELECT seq, kind, version, content FROM ${this.schema.tables.documentRevisions}
++                WHERE document_id = ? AND seq > ? AND seq <= ? ORDER BY seq LIMIT ?`, id, after, upper, 8);
++            if (tail.length === 0) break;
++            for (const revision of tail) {
++                if (revision.kind !== "delta" || revision.version !== base.version) {
++                    throw new Error(`Document ${id} crosses a stored version boundary without a base`);
++                }
++                value = apply(value, parseJson(revision.content));
++                after = revision.seq;
++                deltasSinceBase++;
+             }
+-            value = apply(value, parseJson(revision.content));
++            // SQLite calls are synchronous on Bun. Let health requests and
++            // cancellation run between pages, not only promise microtasks.
++            await new Promise(resolve => setTimeout(resolve, 0));
+         }
+-        return { record, version: base.version, value, deltasSinceBase: tail.length };
++        return { record, version: base.version, value, deltasSinceBase };
+     }
+     candidateNextId(writes) {
+         let nextId = this.nextId;

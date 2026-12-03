@@ -1,5 +1,5 @@
 diff --git a/dist/api/openai-completions.js b/dist/api/openai-completions.js
-index 433aa30..33e4005 100644
+index add29251fd9bef7ff0b15d151328905548f24f40..b6e158bf9e8739b919efbee7e8d5084b5f99db62 100644
 --- a/dist/api/openai-completions.js
 +++ b/dist/api/openai-completions.js
 @@ -144,6 +144,7 @@ export const stream = (model, context, options) => {
@@ -21,7 +21,7 @@ index 433aa30..33e4005 100644
                  if (choice.finish_reason) {
                      output.rawStopReason = choice.finish_reason;
                      const finishReasonResult = mapStopReason(choice.finish_reason);
-@@ -424,7 +429,18 @@ export const stream = (model, context, options) => {
+@@ -425,7 +430,18 @@ export const stream = (model, context, options) => {
                  flagOpenRouterEmptyStop(output, nativeFinishReason);
              }
              if (output.stopReason === "error") {
@@ -41,7 +41,7 @@ index 433aa30..33e4005 100644
              }
              if ((compat.supportsFinishReason && !hasFinishReason) || output.stopReason === "pending") {
                  throw new Error("Stream ended without finish_reason");
-@@ -1155,6 +1171,100 @@ rawUsage, model) {
+@@ -1156,6 +1172,100 @@ rawUsage, model) {
      }
      return usage;
  }
@@ -143,10 +143,10 @@ index 433aa30..33e4005 100644
      if (reason === null)
          return { stopReason: "stop" };
 diff --git a/dist/utils/overflow.js b/dist/utils/overflow.js
-index 9b7e262..3bb402f 100644
+index 505e404bc7e6a1d03dc7fd20a6f0f368eb0b6dba..8d57c147108a48d3a778260a278f35599a290fb9 100644
 --- a/dist/utils/overflow.js
 +++ b/dist/utils/overflow.js
-@@ -136,16 +136,27 @@ const NON_OVERFLOW_PATTERNS = [
+@@ -139,16 +139,27 @@ const NON_OVERFLOW_PATTERNS = [
   * @param contextWindow - Optional context window size for detecting silent overflow (z.ai)
   * @returns true if the message indicates a context overflow
   */
@@ -179,10 +179,10 @@ index 9b7e262..3bb402f 100644
              }
          }
 diff --git a/dist/utils/retry.js b/dist/utils/retry.js
-index a2b1fd3..88a9c2a 100644
+index 10ac5feffddd8868480fda78440995e11df5c8bc..4d0ef7799e44b5dc375a44b286e8d7930f7ff8ae 100644
 --- a/dist/utils/retry.js
 +++ b/dist/utils/retry.js
-@@ -251,10 +251,20 @@ export async function retryAssistantCall(produce, policy, signal, callbacks) {
+@@ -258,10 +258,20 @@ export async function retryAssistantCall(produce, policy, signal, callbacks) {
   * overflow separately, then apply their own retry budget, backoff, and reporting
   * before restarting the assistant turn.
   */

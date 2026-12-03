@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { createModels, fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
-import { createRegistry, defineDoc } from "@earendil-works/pi-durable";
+import { createRegistry, defineDoc, defineDocFamily } from "@earendil-works/pi-durable";
 import { registerStorageConformance } from "@earendil-works/pi-durable/testing";
 import { openDurableWorkspace } from "../../src/server/durable-workspace.ts";
 import { agentDatabase } from "../../src/server/agent-database.ts";
@@ -44,6 +44,50 @@ test("small/batched and large records deduplicate image bytes; provider/doc read
   try {for (const entry of entries) expect((await restored.entry(entry.id, context))!.entry).toEqual(entry);} finally {await restored.close(context);}
   const reader = await openReadOnlyDurableStorage(join(path, "agent.sqlite"));
   try {expect((await reader.entry(entries[0]!.id, context))!.entry).toEqual(entries[0]);} finally {await reader.close(context);}
+});
+test("schema 2 history stays readable without writes before and after the writer migrates it", async () => {
+  const directoryPath = await directory(), path = join(directoryPath, "agent.sqlite");
+  const models = createModels(), faux = fauxProvider({ tokensPerSecond: 100_000 });
+  models.setProvider(faux.provider);
+  faux.setResponses([fauxAssistantMessage("Done")]);
+  const workspace = await openDurableWorkspace(directoryPath, "fixture", { models, registry: createRegistry() });
+  cleanup.push(() => workspace.close());
+  const agent = await workspace.agent({ agentId: "one", title: "One", label: "One" }, { model: { provider: "faux", modelId: "faux-1" } });
+  const doc = defineDocFamily<{ text: string }, string>({ kind: "test.legacy-index", version: 1, scope: "session", family: true, initial: text => ({ text }), checkpointWhen: () => false });
+  const key = 'key "quoted" \\ ☀', requestId = 'request "quoted" \\ ☀';
+  await workspace.harness.commit(async tx => { await tx.doc(doc, key, "kept"); }, context);
+  const submission = await submitDurableInput(agent, "fixture", models, { requestId, text: "Retain this" }, context, async (_id, text) => text);
+  await submission.wait(context);
+  await workspace.close();
+
+  const db = await openBunSqliteDatabase(path);
+  cleanup.push(() => db.close());
+  const task = await db.get<{ id: number; kind: string }>("SELECT id,kind FROM timeline_tasks LIMIT 1");
+  expect(task).toBeDefined();
+  // Recreate the 1.7 indexed columns; migration 3 did not change records, tables, or IDs.
+  await db.exec(`UPDATE timeline_tasks SET kind=json_quote(kind);
+    UPDATE timeline_submissions SET request_id=json_quote(request_id) WHERE request_id IS NOT NULL;
+    UPDATE timeline_documents SET kind=json_quote(kind), key_value=json_quote(key_value);
+    UPDATE timeline_durable_schema SET version=2 WHERE singleton=1;`);
+  const reader = await openReadOnlyDurableStorage(path);
+  cleanup.push(() => reader.close(context));
+  const scope = { kind: "session" } as const;
+  async function checkHistory() {
+    const record = await reader.findDocument({ kind: doc.definition.kind, scope, key }, "current", context);
+    if (!record) throw new Error("Indexed document was not found");
+    const value = await reader.document(record.id, "current", context);
+    expect(value?.value).toEqual({ text: "kept" });
+    expect((await reader.scanDocuments({ kind: doc.definition.kind, scope, at: "current" }, 5, undefined, context)).items).toEqual([record]);
+    expect((await reader.scanTasks({ kind: task!.kind }, 10, undefined, context)).items.map(item => Number(item.id))).toContain(task!.id);
+    expect((await reader.submissionByRequest(agent.id, requestId, context))?.id).toBe(submission.id);
+  }
+  await checkHistory();
+  expect(await db.get("SELECT version FROM timeline_durable_schema")).toEqual({ version: 2 });
+  await expect(reader.commit([], () => undefined, context)).rejects.toThrow("read-only");
+  const writer = await openBunDurableStorage(path);
+  cleanup.push(() => writer.close(context));
+  expect(await db.get("SELECT version FROM timeline_durable_schema")).toEqual({ version: 3 });
+  await checkHistory();
 });
 test("binary/link writes rollback with their record, and storage-shaped user JSON remains literal", async () => {
   const path = join(await directory(), "agent.sqlite"), db = await openBunSqliteDatabase(path);cleanup.push(() => db.close());
