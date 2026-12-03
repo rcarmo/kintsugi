@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, open, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readdir, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
@@ -55,8 +55,8 @@ const containerSchema = Type.Object({
   Id: idSchema, Name: Type.String(), Image: Type.String(),
   Config: Type.Object({ Labels: Type.Record(Type.String(), Type.String()), Entrypoint: Type.Optional(Type.Union([Type.Array(Type.String()), Type.Null()])), Cmd: Type.Optional(Type.Union([Type.Array(Type.String()), Type.Null()])) }),
   State: Type.Object({ Running: Type.Boolean(), Paused: Type.Boolean(), Restarting: Type.Boolean() }),
-  HostConfig: Type.Object({ Privileged: Type.Boolean(), SecurityOpt: Type.Optional(Type.Union([Type.Array(Type.String()), Type.Null()])), MaskedPaths: Type.Optional(Type.Union([Type.Array(Type.String()), Type.Null()])), ReadonlyPaths: Type.Optional(Type.Union([Type.Array(Type.String()), Type.Null()])), CapAdd: Type.Optional(Type.Union([Type.Array(Type.String()), Type.Null()])), CapDrop: Type.Optional(Type.Union([Type.Array(Type.String()), Type.Null()])), CgroupnsMode: Type.Optional(Type.String()), PidMode: Type.Optional(Type.String()), IpcMode: Type.Optional(Type.String()), UTSMode: Type.Optional(Type.String()), UsernsMode: Type.Optional(Type.String()), NetworkMode: Type.Optional(Type.String()), Runtime: Type.Optional(Type.String()) }),
-  Mounts: Type.Array(Type.Object({ Type: Type.String(), Name: Type.Optional(Type.String()), Destination: Type.String(), RW: Type.Boolean() })),
+  HostConfig: Type.Object({ Privileged: Type.Boolean(), SecurityOpt: Type.Optional(Type.Union([Type.Array(Type.String()), Type.Null()])), MaskedPaths: Type.Optional(Type.Union([Type.Array(Type.String()), Type.Null()])), ReadonlyPaths: Type.Optional(Type.Union([Type.Array(Type.String()), Type.Null()])), CapAdd: Type.Optional(Type.Union([Type.Array(Type.String()), Type.Null()])), CapDrop: Type.Optional(Type.Union([Type.Array(Type.String()), Type.Null()])), CgroupnsMode: Type.Optional(Type.String()), PidMode: Type.Optional(Type.String()), IpcMode: Type.Optional(Type.String()), UTSMode: Type.Optional(Type.String()), UsernsMode: Type.Optional(Type.String()), NetworkMode: Type.Optional(Type.String()), Runtime: Type.Optional(Type.String()), IpcMode: Type.Optional(Type.String()), NetworkMode: Type.Optional(Type.String()), PidMode: Type.Optional(Type.String()), UTSMode: Type.Optional(Type.String()), UsernsMode: Type.Optional(Type.String()) }),
+  Mounts: Type.Array(Type.Object({ Type: Type.String(), Name: Type.Optional(Type.String()), Source: Type.Optional(Type.String()), Destination: Type.String(), RW: Type.Boolean() })),
   NetworkSettings: Type.Object({ Networks: Type.Record(Type.String(), Type.Object({})) }),
 });
 type Container = Static<typeof containerSchema>;
@@ -146,11 +146,27 @@ function configureReplacement(container: Container, id: string, replacement: Wor
       if (!standardStartup && !convertedMatch) throw new Error("This workspace uses an unsupported startup command; Docker support was not changed");
       const security = host.SecurityOpt === undefined || host.SecurityOpt === null ? [] : host.SecurityOpt;
       if (!Value.Check(Type.Array(Type.String()), security) || security.some(value => value !== "writable-cgroups=true" && value !== "label=disable")) throw new Error("This workspace has unsupported privilege-bearing security options");
-      if (Array.isArray(host.CapAdd) && host.CapAdd.length || Array.isArray(host.GroupAdd) && host.GroupAdd.length || Array.isArray(host.DeviceCgroupRules) && host.DeviceCgroupRules.length || isJsonObject(host.Sysctls) && Object.keys(host.Sysctls).length) throw new Error("This workspace has explicit capabilities, groups, sysctls or device cgroup rules that cannot be safely downgraded");
-      if (["host"].includes(String(host.PidMode)) || ["host"].includes(String(host.IpcMode)) || ["host"].includes(String(host.UTSMode)) || ["host"].includes(String(host.UsernsMode))) throw new Error("This workspace shares a host namespace and cannot be safely downgraded");
-      if (host.Runtime !== undefined && host.Runtime !== "" && host.Runtime !== "runc") throw new Error("This workspace uses an unsupported container runtime and cannot be safely downgraded");
-      if (host.CgroupnsMode !== undefined && host.CgroupnsMode !== "private") throw new Error("This workspace does not use an ordinary private cgroup namespace");
-      if (host.NetworkMode !== undefined && /^(?:host|container:)/.test(String(host.NetworkMode))) throw new Error("This workspace shares host/container networking");
+      for (const [name, value] of [["capability", host.CapAdd], ["group", host.GroupAdd], ["device cgroup rule", host.DeviceCgroupRules]] as const) {
+        if (value !== undefined && value !== null && (!Value.Check(Type.Array(Type.String()), value) || value.length)) throw new Error(`This workspace has explicit ${name} settings that cannot be safely downgraded`);
+      }
+      if (host.Sysctls !== undefined && host.Sysctls !== null && (!isJsonObject(host.Sysctls) || Object.keys(host.Sysctls).length)) throw new Error("This workspace has explicit sysctls that cannot be safely downgraded");
+      if (String(host.PidMode ?? "") !== "" || String(host.UTSMode ?? "") !== "" || String(host.UsernsMode ?? "") !== "") throw new Error("This workspace shares a process, UTS or user namespace and cannot be safely downgraded");
+      if (String(host.IpcMode ?? "private") !== "private") throw new Error("This workspace uses a shared IPC namespace and cannot be safely downgraded");
+      if (String(host.CgroupnsMode ?? "") !== "private") throw new Error("This workspace uses a non-private cgroup namespace and cannot be safely downgraded");
+      if (String(host.Runtime ?? "") !== "runc") throw new Error("This workspace uses an unsupported container runtime and cannot be safely downgraded");
+      if (!/^kintsugi-workspace-[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(String(host.NetworkMode ?? ""))) throw new Error("This workspace does not use its dedicated Kintsugi network");
+      for (const mount of container.Mounts) {
+        if (mount.Type !== "bind") continue;
+        if (mount.Source === undefined || !mount.Source.startsWith("/data/")) throw new Error(`This workspace has an unsupported host bind: ${mount.Destination}`);
+        const target = mount.Destination;
+        const supported = target === "/data" || target === "/persistent" || target === "/work" || target === "/kintsugi/session-share"
+          || target === "/home/agent" || target.startsWith("/home/agent/")
+          || target === "/opt/kintsugi/bin" || target === "/opt/kintsugi/docs"
+          || target.startsWith("/opt/kintsugi/gpu/") || target.startsWith("/usr/share/vulkan/icd.d/")
+          || target === "/run/kintsugi-helper" || target === "/run/kintsugi-mitm-ca.crt" || target === "/run/kintsugi-parent" || target === "/run/kintsugi-ssh-agent"
+          || target === "/data/erofs-cache";
+        if (!supported) throw new Error(`This workspace has an unsupported host bind destination: ${target}`);
+      }
       containerConfig.Entrypoint = [startup];
       containerConfig.Cmd = [startup];
       host.Privileged = false;
@@ -262,12 +278,27 @@ export function createWorkspaceDeviceReplacer(options: { directory?: string; mar
   const socket = options.socket ?? "/var/run/docker.sock";
   const copy = options.copy ?? ((source: string, containerPath: string) => command(["docker", "--host", `unix://${socket}`, "cp", source, containerPath]));
   const readContainerFile = options.readContainerFile ?? (async (container: string, path: string) => {
-    const staging = await mkdtemp(join(tmpdir(), "kintsugi-container-file-"));
-    const destination = join(staging, "file");
-    try {
-      await command(["docker", "--host", `unix://${socket}`, "cp", `${container}:${path}`, destination]);
-      return await readFile(destination, "utf8");
-    } finally { await rm(staging, { force: true, recursive: true }); }
+    const stat = await containerPathStat(container, path);
+    if (!stat || dockerArchivePathKind(stat.mode) !== "regular" || statHasLinkTarget(stat.linkTarget) || (stat.mode & 0o111) === 0) throw new Error(`Refusing non-regular or non-executable Docker bootstrap file: ${path}`);
+    const archive = await request("GET", `/containers/${container}/archive?${new URLSearchParams({ path })}`);
+    if (!archive.ok || !archive.body) throw new Error(`Could not read Docker bootstrap file: ${path}`);
+    const bytes = Buffer.from(await archive.arrayBuffer());
+    if (bytes.byteLength > 256 * 1024) throw new Error(`Docker bootstrap archive is too large: ${path}`);
+    for (let offset = 0; offset + 512 <= bytes.byteLength;) {
+      const header = bytes.subarray(offset, offset + 512);
+      if (header.every(value => value === 0)) break;
+      const type = header[156];
+      const sizeText = header.subarray(124, 136).toString("ascii").replace(/\0.*$/, "").trim();
+      const size = Number.parseInt(sizeText || "0", 8);
+      if (!Number.isSafeInteger(size) || size < 0 || offset + 512 + size > bytes.byteLength) throw new Error(`Invalid Docker bootstrap archive: ${path}`);
+      if (type === 0 || type === 48) {
+        const contents = bytes.subarray(offset + 512, offset + 512 + size);
+        if (contents.byteLength > 128 * 1024) throw new Error(`Docker bootstrap file is too large: ${path}`);
+        return contents.toString("utf8");
+      }
+      offset += 512 + Math.ceil(size / 512) * 512;
+    }
+    throw new Error(`Docker bootstrap archive did not contain one regular file: ${path}`);
   });
   const journalPath = (id: string) => join(directory, `${id}.json`);
   const markerPath = (id: string) => join(markers, `${id}.json`);
@@ -418,15 +449,14 @@ export function createWorkspaceDeviceReplacer(options: { directory?: string; mar
     const changeKind = replacement.kind === "docker" ? `${replacement.enabled ? "enable" : "disable"} Docker support` : "change devices";
     if (!source || source.Name !== `/kintsugi-${id}` || !owned(source, id) || !stopped(source)) throw new Error(`Park the workspace before you ${changeKind}`);
     if (replacement.kind === "devices" && source.HostConfig.Privileged) throw new Error("Docker-support workspaces already have broad host device access");
-    if (replacement.kind === "docker" && !replacement.enabled && source.Config.Entrypoint !== undefined) {
+    if (replacement.kind === "docker" && !replacement.enabled) {
+      const bootstrap = await readContainerFile(source.Id, "/usr/local/bin/kintsugi-workspace-init");
+      if (createHash("sha256").update(bootstrap).digest("hex") !== workspaceInitSha256) throw new Error("This workspace uses a modified workspace bootstrap; Docker support was not changed");
       const entrypoint = source.Config.Entrypoint;
       if (Array.isArray(entrypoint) && entrypoint.length === 1) {
         const path = String(entrypoint[0]);
         const helper = /^\/usr\/local\/bin\/\.kintsugi-enable-docker-([a-f0-9]{32})$/.exec(path);
-        if (path === "/usr/local/bin/kintsugi-workspace-init") {
-          const actual = await readContainerFile(source.Id, path);
-          if (createHash("sha256").update(actual).digest("hex") !== workspaceInitSha256) throw new Error("This workspace uses a modified workspace bootstrap; Docker support was not changed");
-        } else if (helper) {
+        if (helper) {
           const expected = dockerMigrationEntrypointScript(`/etc/kintsugi/.kintsugi-docker-migration-${helper[1]}`);
           const actual = await readContainerFile(source.Id, path);
           if (actual !== expected) throw new Error("This workspace uses a modified Docker transition bootstrap; Docker support was not changed");
@@ -473,10 +503,11 @@ export function createWorkspaceDeviceReplacer(options: { directory?: string; mar
         } finally { await rm(staging, { force: true, recursive: true }); }
       } else if (replacement.kind === "docker") {
         if (target.HostConfig.Privileged) throw new Error("Docker did not disable privileged workspace mode");
-        const sameStrings = (actual: string[] | null | undefined, expected: string[]) => Array.isArray(actual) && actual.length === expected.length && expected.every(value => actual.includes(value));
+        const containsRequiredPaths = (actual: string[] | null | undefined, required: string[]) => Array.isArray(actual) && required.every(value => actual.includes(value));
         if (!Array.isArray(target.HostConfig.SecurityOpt) || target.HostConfig.SecurityOpt.length !== 1 || target.HostConfig.SecurityOpt[0] !== "writable-cgroups=true") throw new Error("Docker did not restore the ordinary workspace cgroup policy");
-        if (!sameStrings(target.HostConfig.MaskedPaths, ordinaryMaskedPaths) || !sameStrings(target.HostConfig.ReadonlyPaths, ordinaryReadonlyPaths)) throw new Error("Docker did not restore ordinary proc and sys masked/read-only paths");
-        if (target.HostConfig.Runtime && target.HostConfig.Runtime !== "runc" || target.HostConfig.CgroupnsMode && target.HostConfig.CgroupnsMode !== "private") throw new Error("Docker did not restore the ordinary runtime and cgroup namespace");
+        if (!containsRequiredPaths(target.HostConfig.MaskedPaths, ordinaryMaskedPaths) || !containsRequiredPaths(target.HostConfig.ReadonlyPaths, ordinaryReadonlyPaths)) throw new Error("Docker did not restore ordinary proc and sys masked/read-only paths");
+        if (target.HostConfig.Runtime !== "runc" || target.HostConfig.CgroupnsMode !== "private" || target.HostConfig.IpcMode !== "private" || target.HostConfig.PidMode !== "" || target.HostConfig.UTSMode !== "" || target.HostConfig.UsernsMode !== "") throw new Error("Docker did not restore the ordinary runtime and namespace policy");
+        if (!/^kintsugi-workspace-[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(target.HostConfig.NetworkMode ?? "")) throw new Error("Docker did not restore the dedicated workspace network");
         await requireSafeDockerDestinations(target.Id, journal.nonce, false);
         const staging = await mkdtemp(join(tmpdir(), "kintsugi-docker-disable-"));
         try {

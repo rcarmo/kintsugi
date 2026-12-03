@@ -21,10 +21,14 @@ async function setup() {
   const directory = await mkdtemp(join(tmpdir(), "kintsugi-resource-control-")); const file = join(directory, "state.json");
   const containers = [container("a"),container("b"),container("c"),container("d")];
   let time = 1000; let failUpdate=false; const kills = new Map<string,number>(); const failStops = new Set<string>(); const parked: string[] = []; const calls: string[][] = [];
+  let inspectionGate: Promise<void> | undefined, inspectionEntered: ReturnType<typeof Promise.withResolvers<void>> | undefined;
   async function docker(...args: string[]) {
     calls.push(args);
     if (args[0] === "ps") return containers.map(c => c.Id).join("\n");
-    if (args[0] === "inspect") return JSON.stringify(containers);
+    if (args[0] === "inspect") {
+      if (inspectionGate) { inspectionEntered?.resolve(); const gate = inspectionGate; inspectionGate = undefined; await gate; }
+      return JSON.stringify(containers);
+    }
     const c = containers.find(c => c.Id === args.at(-1))!;
     if (args[0] === "stop") { if (failStops.has(c.Id)) throw Error("Fixture Docker stop refused"); c.State.Running = false; return c.Id; }
     if(args[0]==="update"&&args.includes("--memory")&&failUpdate)throw Error("Fixture Docker update refused");
@@ -32,7 +36,9 @@ async function setup() {
     throw Error("Unexpected Docker operation");
   }
   const create = (swap = 0, swapSupported = true, usbGrantCurrent?: Parameters<typeof createWorkspaceResourceControl>[0]["usbGrantCurrent"], prepareUsbGrant?: Parameters<typeof createWorkspaceResourceControl>[0]["prepareUsbGrant"], replaceDevices?: Parameters<typeof createWorkspaceResourceControl>[0]["replaceDevices"], swapControl?: WorkspaceSwapControl, enableDocker?: Parameters<typeof createWorkspaceResourceControl>[0]["enableDocker"], deviceReplacementPending?: Parameters<typeof createWorkspaceResourceControl>[0]["deviceReplacementPending"], recoverDeviceReplacement?: Parameters<typeof createWorkspaceResourceControl>[0]["recoverDeviceReplacement"], pendingDeviceReplacements?: Parameters<typeof createWorkspaceResourceControl>[0]["pendingDeviceReplacements"], admitDocker: Parameters<typeof createWorkspaceResourceControl>[0]["admitDocker"] = async () => {}, continueDocker: Parameters<typeof createWorkspaceResourceControl>[0]["continueDocker"] = enableDocker) => createWorkspaceResourceControl({ usbGrantCurrent, prepareUsbGrant, replaceDevices, admitDocker, continueDocker, enableDocker, deviceReplacementPending, pendingDeviceReplacements, recoverDeviceReplacement, swapControl, appData:join(directory,"app"), pids:4096, policyFile: swapControl ? join(directory, "app", "workspace-resource-policy.json") : join(directory, "global-policy.json"), swap, swapSupported, memory: 8*GiB, cpus: 6, cgroupParent: "/fixture/workloads", file, docker, now: () => time, readOom: async c => kills.get(c.Id) ?? 0, sample: async c => c.State.Running ? {tasks:64,memory: 128*1024**2,memoryPeak:256*1024**2,swap:0,cpuCores:.5,effectiveMemory:c.HostConfig.Memory,effectiveAdditionalSwap:0,effectiveCpus:c.HostConfig.NanoCpus/1e9}: {}, park: async id => { parked.push(id); } });
-  return { directory, file, containers, calls, kills, failStops, parked, create, refuseUpdate: (value:boolean) => { failUpdate=value; }, advance: (ms: number) => { time += ms; } };
+  return { directory, file, containers, calls, kills, failStops, parked, create,
+    pauseNextInspection(gate: Promise<void>) { inspectionGate = gate; inspectionEntered = Promise.withResolvers<void>(); return inspectionEntered.promise; },
+    refuseUpdate: (value:boolean) => { failUpdate=value; }, advance: (ms: number) => { time += ms; } };
 }
 test("workspace defaults bound memory, CPU and processes on small and large installations", () => {
   expect(workspaceResourceDefaults(2*GiB,1)).toEqual({ memory: GiB, cpus: 1, pids: 1024 });
@@ -752,6 +758,31 @@ test("background Docker enablement acknowledges after admission and exposes pend
   }
   expect((await control.inspect("a"))).toMatchObject({ dockerSupport: "enabled" });
   expect(conversions).toBe(1);
+}));
+
+test("an inspect that spans terminal settlement returns authoritative state instead of stale pending", () => fixture(async f => {
+  const source = f.containers[0]!;
+  source.Id = "a".repeat(64);
+  await controlPark(f, "a");
+  const converting = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const control = f.create(0, true, undefined, undefined, undefined, undefined, async () => {
+    converting.resolve();
+    await release.promise;
+    source.HostConfig.Privileged = true;
+  });
+  await control.beginEnableDocker("a", "host", { containerId: source.Id, confirm: "enable-docker-support" });
+  await converting.promise;
+  const inspectionGate = Promise.withResolvers<void>();
+  const entered = f.pauseNextInspection(inspectionGate.promise);
+  const inspecting = control.inspect("a");
+  await entered;
+  release.resolve();
+  await Bun.sleep(5);
+  inspectionGate.resolve();
+  const result = await inspecting;
+  expect(result.dockerSupport).toBe("enabled");
+  expect(result.containerChange).toBeUndefined();
 }));
 
 test("failed background Docker enablement is reported without an automatic retry", () => fixture(async f => {

@@ -466,6 +466,7 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
           const authoritativeNamespace = current?.Config.Labels?.["com.kintsugi.namespace"] ?? activeNamespace;
           if (activeNamespace !== undefined && current && current.Config.Labels?.["com.kintsugi.namespace"] !== activeNamespace) throw new Error("Workspace ownership changed during container replacement");
           if (authoritativeNamespace === undefined || namespace !== undefined && namespace !== authoritativeNamespace || await identityRetired(authoritativeNamespace, workspaceId)) throw new Error("Workspace identity is no longer active in the requested namespace");
+          if (deviceChanges.get(workspaceId)?.token !== reservation.token) return readCurrent();
           if (active && !current) return { ...active, containerChange: { direction, pending: true as const } };
           if (!current) throw new Error("Workspace container replacement is in progress");
           return { ...await snapshot(current, all), containerChange: { direction, pending: true as const } };

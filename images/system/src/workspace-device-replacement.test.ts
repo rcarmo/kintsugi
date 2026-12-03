@@ -17,8 +17,8 @@ const fixture = () => ({
   Id: "a".repeat(64), Name: `/${id}`, Image: "sha256:original",
   Config: { Labels: { "com.kintsugi.type": "workspace", "com.kintsugi.workspace-id": id, "keep": "metadata" }, Env: ["USER=agent"], Entrypoint: ["/usr/local/bin/kintsugi-workspace-init"], Cmd: ["/usr/local/bin/kintsugi-workspace-init"] },
   State: { Running: false, Paused: false, Restarting: false },
-  HostConfig: { Privileged: false, Memory: 123456, PidsLimit: 512, NetworkMode: "original", SecurityOpt: ["writable-cgroups=true"], Mounts: [{ Type: "volume", Target: "/data" }, { Type: "bind", Source: "/host/work", Target: "/work", BindOptions: { Propagation: "rslave" } }], Devices: [], DeviceRequests: [] },
-  Mounts: [{ Type: "volume", Name: anonymous, Destination: "/data", RW: true }, { Type: "volume", Name: "implicit-image-volume", Destination: "/config", RW: false }],
+  HostConfig: { Privileged: false, Memory: 123456, PidsLimit: 512, NetworkMode: `kintsugi-workspace-${id}`, SecurityOpt: ["writable-cgroups=true"], Runtime: "runc", CgroupnsMode: "private", PidMode: "", IpcMode: "private", UTSMode: "", UsernsMode: "", MaskedPaths: ["/proc/acpi", "/proc/asound", "/proc/interrupts", "/proc/kcore", "/proc/keys", "/proc/latency_stats", "/proc/sched_debug", "/proc/scsi", "/proc/timer_list", "/proc/timer_stats", "/sys/devices/virtual/powercap", "/sys/firmware"], ReadonlyPaths: ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"], Mounts: [{ Type: "volume", Target: "/data" }, { Type: "bind", Source: `/data/app/workspaces/${id}/work`, Target: "/work", BindOptions: { Propagation: "rslave" } }], Devices: [], DeviceRequests: [] },
+  Mounts: [{ Type: "volume", Name: anonymous, Destination: "/data", RW: true }, { Type: "bind", Source: `/data/app/workspaces/${id}/work`, Destination: "/work", RW: true }, { Type: "volume", Name: "implicit-image-volume", Destination: "/config", RW: false }],
   NetworkSettings: { Networks: { original: { Aliases: ["alias"], IPAddress: "192.0.2.4", Gateway: "192.0.2.1" } } },
 });
 const usb = { id: "cable", label: "USB cable", port: "2-1", address: "/dev/bus/usb/002/003", minor: 130, fingerprint: "a".repeat(64), access: "read-only" as const };
@@ -30,7 +30,7 @@ test("attaching to an existing ordinary workspace preserves Docker configuration
   expect(result.body.NetworkingConfig.EndpointsConfig.original).toEqual({ Aliases: ["alias"] });
   expect(result.body.HostConfig.Mounts).toEqual([
     { Type: "volume", Source: anonymous, Target: "/data", VolumeOptions: { NoCopy: true } },
-    { Type: "bind", Source: "/host/work", Target: "/work", BindOptions: { Propagation: "rslave" } },
+    { Type: "bind", Source: "/data/app/workspaces/existing/work", Target: "/work", BindOptions: { Propagation: "rslave" } },
     { Type: "volume", Source: "implicit-image-volume", Target: "/config", ReadOnly: true, VolumeOptions: { NoCopy: true } },
   ]);
   expect(original.HostConfig.Mounts[0]).toEqual({ Type: "volume", Target: "/data" });
@@ -83,12 +83,12 @@ test("enabling Docker preserves the active container configuration and privilege
     Image: "private-snapshot",
     Env: ["USER=agent"], Entrypoint: [`/usr/local/bin/.kintsugi-enable-docker-${nonce}`], Cmd: [],
     Labels: { keep: "metadata", [workspaceBaseImageLabel]: "sha256:original", [workspaceDeviceVolumesLabel]: `${anonymous},implicit-image-volume` },
-    HostConfig: { Privileged: true, Memory: 123456, PidsLimit: 512, SecurityOpt: [], NetworkMode: "original" },
+    HostConfig: { Privileged: true, Memory: 123456, PidsLimit: 512, SecurityOpt: [], NetworkMode: `kintsugi-workspace-${id}` },
     NetworkingConfig: { EndpointsConfig: { original: { Aliases: ["alias"] } } },
   });
   expect(result.body.HostConfig.Mounts).toEqual([
     { Type: "volume", Source: anonymous, Target: "/data", VolumeOptions: { NoCopy: true } },
-    { Type: "bind", Source: "/host/work", Target: "/work", BindOptions: { Propagation: "rslave" } },
+    { Type: "bind", Source: "/data/app/workspaces/existing/work", Target: "/work", BindOptions: { Propagation: "rslave" } },
     { Type: "volume", Source: "implicit-image-volume", Target: "/config", ReadOnly: true, VolumeOptions: { NoCopy: true } },
   ]);
   expect(original.HostConfig.Privileged).toBe(false);
@@ -101,11 +101,11 @@ test("disabling Docker restores the ordinary unprivileged runtime without changi
   const result = dockerDisableReplacementConfiguration(enabled, id, nonce, "private-snapshot");
   expect(result.body).toMatchObject({
     Entrypoint: ["/usr/local/bin/kintsugi-workspace-init"], Cmd: ["/usr/local/bin/kintsugi-workspace-init"],
-    HostConfig: { Privileged: false, SecurityOpt: ["writable-cgroups=true"], Memory: 123456, PidsLimit: 512, NetworkMode: "original" },
+    HostConfig: { Privileged: false, SecurityOpt: ["writable-cgroups=true"], Memory: 123456, PidsLimit: 512, NetworkMode: `kintsugi-workspace-${id}` },
   });
   expect(result.body.HostConfig.Mounts).toEqual([
     { Type: "volume", Source: anonymous, Target: "/data", VolumeOptions: { NoCopy: true } },
-    { Type: "bind", Source: "/host/work", Target: "/work", BindOptions: { Propagation: "rslave" } },
+    { Type: "bind", Source: "/data/app/workspaces/existing/work", Target: "/work", BindOptions: { Propagation: "rslave" } },
     { Type: "volume", Source: "implicit-image-volume", Target: "/config", ReadOnly: true, VolumeOptions: { NoCopy: true } },
   ]);
   expect(enabled.HostConfig.Privileged).toBe(true);
@@ -119,6 +119,56 @@ test("disabling Docker restores the ordinary unprivileged runtime without changi
   expect(reenabled.body.HostConfig.Mounts).toEqual(result.body.HostConfig.Mounts);
 });
 
+function tarFile(contents: string, mode = 0o755) {
+  const data = Buffer.from(contents);
+  const header = Buffer.alloc(512);
+  header.write("kintsugi-workspace-init", 0, "ascii");
+  header.write(String(mode).padStart(7, "0") + "\0", 100, "ascii");
+  header.write(data.byteLength.toString(8).padStart(11, "0") + "\0", 124, "ascii");
+  header[156] = 48;
+  header.write("        ", 148, "ascii");
+  const checksum = header.reduce((sum, value) => sum + value, 0);
+  header.write(checksum.toString(8).padStart(6, "0") + "\0 ", 148, "ascii");
+  return Buffer.concat([header, data, Buffer.alloc(Math.ceil(data.byteLength / 512) * 512 - data.byteLength), Buffer.alloc(1024)]);
+}
+
+test("disable admission reads only a bounded regular executable bootstrap archive", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "kintsugi-docker-bootstrap-archive-"));
+  const socket = join(directory, "docker.sock");
+  const source = { ...fixture(), Name: `/kintsugi-${id}`, HostConfig: { ...fixture().HostConfig, Privileged: true, SecurityOpt: ["label=disable"] } };
+  const standard = await readFile(join(process.cwd(), "packages/workspace-image/rootfs/usr/local/bin/kintsugi-workspace-init"), "utf8");
+  let mode = 33261;
+  const engine = Bun.serve({ unix: socket, fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname === `/containers/${source.Id}/json`) return Response.json(source);
+    if (request.method === "HEAD" && url.pathname.endsWith("/archive")) return new Response(null, { headers: { "X-Docker-Container-Path-Stat": btoa(JSON.stringify({ name: "kintsugi-workspace-init", mode })) } });
+    if (url.pathname.endsWith("/archive")) return new Response(tarFile(standard));
+    return new Response(null, { status: 404 });
+  } });
+  try {
+    const replacement = createWorkspaceDeviceReplacer({ directory, socket });
+    await replacement.admitDocker(id, source.Id, false);
+    await replacement.recover(id);
+    mode = 134218239;
+    await expect(replacement.admitDocker(id, source.Id, false)).rejects.toThrow("non-regular or non-executable");
+  } finally { await engine.stop(true); await rm(directory, { recursive: true, force: true }); }
+});
+
+test("disable admission refuses a modified standard bootstrap", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "kintsugi-standard-bootstrap-"));
+  const socket = join(directory, "docker.sock");
+  const source = { ...fixture(), Name: `/kintsugi-${id}`, HostConfig: { ...fixture().HostConfig, Privileged: true, SecurityOpt: ["label=disable"] } };
+  const engine = Bun.serve({ unix: socket, fetch(request) {
+    if (new URL(request.url).pathname === `/containers/${source.Id}/json`) return Response.json(source);
+    return new Response(null, { status: 404 });
+  } });
+  try {
+    const replacement = createWorkspaceDeviceReplacer({ directory, socket, readContainerFile: async () => "#!/bin/sh\nexec /bin/sh\n" });
+    await expect(replacement.admitDocker(id, source.Id, false)).rejects.toThrow("modified workspace bootstrap");
+    expect(await replacement.pending(id)).toBe(false);
+  } finally { await engine.stop(true); await rm(directory, { recursive: true, force: true }); }
+});
+
 test("disable admission refuses a modified converted bootstrap instead of trusting its filename", async () => {
   const directory = await mkdtemp(join(tmpdir(), "kintsugi-docker-bootstrap-"));
   const socket = join(directory, "docker.sock");
@@ -128,7 +178,8 @@ test("disable admission refuses a modified converted bootstrap instead of trusti
     return new Response(null, { status: 404 });
   } });
   try {
-    const replacement = createWorkspaceDeviceReplacer({ directory, socket, readContainerFile: async () => "#!/bin/sh\nexec /bin/sh\n" });
+    const standardBootstrap = await readFile(join(process.cwd(), "packages/workspace-image/rootfs/usr/local/bin/kintsugi-workspace-init"), "utf8");
+    const replacement = createWorkspaceDeviceReplacer({ directory, socket, readContainerFile: async (_container, path) => path === "/usr/local/bin/kintsugi-workspace-init" ? standardBootstrap : "#!/bin/sh\nexec /bin/sh\n" });
     await expect(replacement.admitDocker(id, source.Id, false)).rejects.toThrow("modified Docker transition bootstrap");
     expect(await replacement.pending(id)).toBe(false);
   } finally { await engine.stop(true); await rm(directory, { recursive: true, force: true }); }
@@ -150,8 +201,13 @@ test("disabling Docker accepts an originally privileged workspace but refuses un
     { Sysctls: { "kernel.shm_rmid_forced": "1" } },
     { DeviceCgroupRules: ["c 189:* rw"] },
     { PidMode: "host" },
+    { PidMode: "container:peer" },
+    { IpcMode: "container:peer" },
+    { Runtime: "custom" },
   ]) expect(() => dockerDisableReplacementConfiguration({ ...original, HostConfig: { ...original.HostConfig, ...change } }, id, nonce, "snapshot")).toThrow(/privilege|namespace|capabilit|group|sysctl|downgrade/i);
   expect(() => dockerDisableReplacementConfiguration({ ...original, Config: { ...original.Config, Entrypoint: ["/custom/init"] } }, id, nonce, "snapshot")).toThrow("unsupported startup");
+  expect(() => dockerDisableReplacementConfiguration({ ...original, Mounts: [...original.Mounts, { Type: "bind", Source: "/host/root", Destination: "/work", RW: true }] }, id, nonce, "snapshot")).toThrow("unsupported host bind");
+  expect(() => dockerDisableReplacementConfiguration({ ...original, Mounts: [...original.Mounts, { Type: "bind", Source: "/data/app/unknown", Destination: "/host", RW: true }] }, id, nonce, "snapshot")).toThrow("unsupported host bind destination");
 });
 
 test("Docker enablement refuses existing limited grants and cannot be applied twice", () => {
@@ -317,7 +373,7 @@ test("Docker replacement copies disabled support onto an unprivileged target and
     if (url.pathname === "/containers/create") {
       // SAFETY: This fixture accepts only the replacement body from this unit test.
       const body = await request.json() as ReturnType<typeof fixture>["HostConfig"] & { Image: string; Labels: Record<string, string>; Entrypoint: string[]; Cmd: string[]; HostConfig: ReturnType<typeof fixture>["HostConfig"]; };
-      const target = { ...source, Id: "b".repeat(64), Name: `/${url.searchParams.get("name")}`, Image: body.Image, Config: { ...source.Config, Labels: body.Labels, Entrypoint: body.Entrypoint, Cmd: body.Cmd }, HostConfig: body.HostConfig.Privileged ? body.HostConfig : { ...body.HostConfig, MaskedPaths: ["/proc/acpi", "/proc/asound", "/proc/interrupts", "/proc/kcore", "/proc/keys", "/proc/latency_stats", "/proc/sched_debug", "/proc/scsi", "/proc/timer_list", "/proc/timer_stats", "/sys/devices/virtual/powercap", "/sys/firmware"], ReadonlyPaths: ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"] } };
+      const target = { ...source, Id: "b".repeat(64), Name: `/${url.searchParams.get("name")}`, Image: body.Image, Config: { ...source.Config, Labels: body.Labels, Entrypoint: body.Entrypoint, Cmd: body.Cmd }, HostConfig: body.HostConfig.Privileged ? body.HostConfig : { ...body.HostConfig, MaskedPaths: ["/proc/acpi", "/proc/asound", "/proc/interrupts", "/proc/kcore", "/proc/keys", "/proc/latency_stats", "/proc/sched_debug", "/proc/scsi", "/proc/timer_list", "/proc/timer_stats", "/sys/devices/virtual/powercap", "/sys/firmware", "/sys/devices/system/cpu/cpu0/thermal_throttle"], ReadonlyPaths: ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"] } };
       containers.set(target.Id, target);
       return Response.json({ Id: target.Id }, { status: 201 });
     }
@@ -335,7 +391,7 @@ test("Docker replacement copies disabled support onto an unprivileged target and
     await replacement.disableDocker(id, source.Id);
     expect(copies).toEqual([["disabled\n\n", `${"b".repeat(64)}:/etc/kintsugi/docker-support`]]);
     const target = [...containers.values()][0];
-    expect(target?.HostConfig).toMatchObject({ Privileged: false, SecurityOpt: ["writable-cgroups=true"], MaskedPaths: ["/proc/acpi", "/proc/asound", "/proc/interrupts", "/proc/kcore", "/proc/keys", "/proc/latency_stats", "/proc/sched_debug", "/proc/scsi", "/proc/timer_list", "/proc/timer_stats", "/sys/devices/virtual/powercap", "/sys/firmware"], ReadonlyPaths: ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"] });
+    expect(target?.HostConfig).toMatchObject({ Privileged: false, SecurityOpt: ["writable-cgroups=true"], MaskedPaths: ["/proc/acpi", "/proc/asound", "/proc/interrupts", "/proc/kcore", "/proc/keys", "/proc/latency_stats", "/proc/sched_debug", "/proc/scsi", "/proc/timer_list", "/proc/timer_stats", "/sys/devices/virtual/powercap", "/sys/firmware", "/sys/devices/system/cpu/cpu0/thermal_throttle"], ReadonlyPaths: ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"] });
     expect(target?.Name).toBe(`/kintsugi-${id}`);
     expect(target?.Config.Entrypoint).toEqual(["/usr/local/bin/kintsugi-workspace-init"]);
   } finally { await engine.stop(true); await rm(directory, { recursive: true, force: true }); }
@@ -362,7 +418,7 @@ for (const collision of ["parent", "helper", "unit"] as const) test(`Docker repl
       candidate.Config = { ...source.Config, Labels: body.Labels, Entrypoint: body.Entrypoint, Cmd: body.Cmd };
       candidate.HostConfig = body.HostConfig.Privileged ? body.HostConfig : {
         ...body.HostConfig,
-        MaskedPaths: ["/proc/acpi", "/proc/asound", "/proc/interrupts", "/proc/kcore", "/proc/keys", "/proc/latency_stats", "/proc/sched_debug", "/proc/scsi", "/proc/timer_list", "/proc/timer_stats", "/sys/devices/virtual/powercap", "/sys/firmware"],
+        MaskedPaths: ["/proc/acpi", "/proc/asound", "/proc/interrupts", "/proc/kcore", "/proc/keys", "/proc/latency_stats", "/proc/sched_debug", "/proc/scsi", "/proc/timer_list", "/proc/timer_stats", "/sys/devices/virtual/powercap", "/sys/firmware", "/sys/devices/system/cpu/cpu0/thermal_throttle"],
         ReadonlyPaths: ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"],
       };
       containers.set(candidate.Id, candidate);
@@ -392,7 +448,8 @@ for (const collision of ["parent", "helper", "unit"] as const) test(`Docker repl
     return new Response(null, { status: 400 });
   } });
   try {
-    const replacement = createWorkspaceDeviceReplacer({ directory, socket, copy: async () => { copied = true; }, readContainerFile: collision === "unit" ? async () => dockerMigrationEntrypointScript(`/etc/kintsugi/.kintsugi-docker-migration-${nonce}`) : undefined });
+    const standardBootstrap = await readFile(join(process.cwd(), "packages/workspace-image/rootfs/usr/local/bin/kintsugi-workspace-init"), "utf8");
+    const replacement = createWorkspaceDeviceReplacer({ directory, socket, copy: async () => { copied = true; }, readContainerFile: collision === "unit" ? async (_container, path) => path === "/usr/local/bin/kintsugi-workspace-init" ? standardBootstrap : dockerMigrationEntrypointScript(`/etc/kintsugi/.kintsugi-docker-migration-${nonce}`) : async (_container, path) => path === "/usr/local/bin/kintsugi-workspace-init" ? standardBootstrap : "" });
     const operation = collision === "unit" ? replacement.disableDocker(id, source.Id) : replacement.enableDocker(id, source.Id);
     await expect(operation).rejects.toThrow(collision === "parent" ? "Unsafe replacement destination parent" : collision === "unit" ? "custom unit" : "already exists");
     expect(copied).toBe(false);
