@@ -16,6 +16,9 @@ To enable it:
   2. Open Workspace Properties → Docker support.
   3. Confirm “Enable privileged Docker”, then Unpark.
 
+Enabling or disabling Docker rebuilds this workspace container and can take
+some time. Your files, tools and settings stay in place.
+
 Enable it only for code and Agents you trust.
 
 MESSAGE

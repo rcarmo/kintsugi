@@ -656,9 +656,9 @@ test("background Docker enablement waits for durable admission before acknowledg
   admissionRelease.resolve();
   await continuationEntered.promise;
   expect(await request).toBeNull();
-  expect((await control.inspect("a")).containerChange).toEqual({ pending: true });
+  expect((await control.inspect("a")).containerChange).toEqual({ direction: "enable", pending: true });
   await expect(control.beginEnableDocker("a", "host", { containerId: source.Id, confirm: "enable-docker-support" })).rejects.toThrow("already in progress");
-  expect((await control.inspect("a")).containerChange).toEqual({ pending: true });
+  expect((await control.inspect("a")).containerChange).toEqual({ direction: "enable", pending: true });
   expect(continuations).toBe(1);
   const successor = control.beginEnableDocker("a", "host", { containerId: source.Id, confirm: "enable-docker-support" });
   continuationRelease.resolve();
@@ -703,6 +703,26 @@ test("durable admission persists parked restart intent before continuation", () 
   continuation.resolve();
 }));
 
+test("background Docker disable reports disable direction while the unprivileged replacement is pending", () => fixture(async f => {
+  const source = f.containers[0]!;
+  source.Id = "a".repeat(64);
+  source.HostConfig.Privileged = true;
+  await controlPark(f, "a");
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const control = f.create(0, true, undefined, undefined, undefined, undefined, async () => {}, undefined, undefined, undefined,
+    async () => {}, async () => { entered.resolve(); await release.promise; source.HostConfig.Privileged = false; });
+  await control.beginDockerChange("a", "host", { containerId: source.Id, confirm: "disable-docker-support" });
+  await entered.promise;
+  expect((await control.inspect("a")).containerChange).toEqual({ direction: "disable", pending: true });
+  release.resolve();
+  for (let attempt = 0; attempt < 50; attempt++) {
+    if (!(await control.inspect("a")).containerChange) break;
+    await Bun.sleep(2);
+  }
+  expect((await control.inspect("a"))).toMatchObject({ dockerSupport: "available" });
+}));
+
 test("background Docker enablement acknowledges after admission and exposes pending then authoritative outcome", () => fixture(async f => {
   const source = f.containers[0]!;
   source.Id = "a".repeat(64);
@@ -719,7 +739,7 @@ test("background Docker enablement acknowledges after admission and exposes pend
   const request = { containerId: source.Id, confirm: "enable-docker-support" as const };
   await expect(control.beginEnableDocker("a", "host", request)).resolves.toBeNull();
   await entered.promise;
-  expect((await control.inspect("a")).containerChange).toEqual({ pending: true });
+  expect((await control.inspect("a")).containerChange).toEqual({ direction: "enable", pending: true });
   source.Config.Labels["com.kintsugi.namespace"] = "other";
   await expect(control.inspect("a", "host")).rejects.toThrow("ownership changed");
   source.Config.Labels["com.kintsugi.namespace"] = "host";
@@ -745,8 +765,41 @@ test("failed background Docker enablement is reported without an automatic retry
     if (snapshot.containerChange?.pending === false) break;
     await Bun.sleep(2);
   }
-  expect((await control.inspect("a")).containerChange).toEqual({ pending: false, failure: "fixture replacement refused" });
+  expect((await control.inspect("a")).containerChange).toEqual({ direction: "enable", pending: false, failure: "fixture replacement refused" });
   expect(conversions).toBe(1);
+}));
+
+test("disable and re-enable pass explicit direction through durable admission and continuation", () => fixture(async f => {
+  const source = f.containers[0]!;
+  source.Id = "a".repeat(64);
+  source.HostConfig.Privileged = true;
+  await controlPark(f, "a");
+  const admissions: boolean[] = [];
+  const continuations: boolean[] = [];
+  const control = f.create(0, true, undefined, undefined, undefined, undefined, async () => {}, undefined, undefined, undefined,
+    async (_id, _container, enabled) => { admissions.push(enabled); },
+    async (_id, _container, enabled) => { continuations.push(enabled); },
+  );
+  await control.beginDockerChange("a", "host", { containerId: source.Id, confirm: "disable-docker-support" });
+  expect(admissions).toEqual([false]);
+  expect(continuations).toEqual([false]);
+  expect(JSON.parse(await readFile(f.file, "utf8")).a.desiredRunning).toBe(false);
+  source.HostConfig.Privileged = false;
+  await control.beginDockerChange("a", "host", { containerId: source.Id, confirm: "enable-docker-support" });
+  expect(admissions).toEqual([false, true]);
+  expect(continuations).toEqual([false, true]);
+}));
+
+test("disable refuses an already-unprivileged source and stale container identity", () => fixture(async f => {
+  const source = f.containers[0]!;
+  source.Id = "a".repeat(64);
+  await controlPark(f, "a");
+  const control = f.create(0, true, undefined, undefined, undefined, undefined, async () => {}, undefined, undefined, undefined,
+    async () => {}, async () => {},
+  );
+  await expect(control.beginDockerChange("a", "host", { containerId: source.Id, confirm: "disable-docker-support" })).rejects.toThrow("already disabled");
+  source.HostConfig.Privileged = true;
+  await expect(control.beginDockerChange("a", "host", { containerId: "b".repeat(64), confirm: "disable-docker-support" })).rejects.toThrow("container changed");
 }));
 
 test("Docker enablement snapshots only advertise the capability from supporting Systems", () => fixture(async f => {

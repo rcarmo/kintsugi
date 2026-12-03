@@ -1,10 +1,10 @@
 import { workspaceDeviceChangeSchema, type WorkspaceDeviceChange } from "@kintsugi/shared/workspace-devices";
 import { hostAvailable, hostRequest, readSystemVersion } from "@kintsugi/host/control";
-import { workspaceDockerSystemVersion } from "@kintsugi/shared/system-version";
+import { workspaceDockerSystemVersion, workspaceDockerToggleSystemVersion } from "@kintsugi/shared/system-version";
 import { Value } from "typebox/value";
 import { readJsonObject, type JsonObject } from "@kintsugi/core";
 import { domId, escapeHtml, errorMessage, workspaceModuleModalFrameId } from "@kintsugi/shared";
-import { workspaceDockerEnableSchema, workspaceResourceChangeSchema, type WorkspaceDockerEnable, type WorkspaceResourceChange, type WorkspaceResourceSnapshot } from "@kintsugi/shared/workspace-resources";
+import { workspaceDockerChangeSchema, workspaceResourceChangeSchema, type WorkspaceDockerChange, type WorkspaceResourceChange, type WorkspaceResourceSnapshot } from "@kintsugi/shared/workspace-resources";
 import { GiB, workspaceDiskSizeSchema, type WorkspaceDiskSnapshot } from "@kintsugi/shared/workspace-disk";
 import { networkModeSchema, parseNetworkConfiguration } from "@kintsugi/shared/network-policy";
 import { inspectWorkspaceDisk, growWorkspaceDisk, inspectWorkspaceResources, configureWorkspaceResources, getWorkspaceNetworkMode, getAppliedWorkspaceNetwork, workspaceNetworkRestartRequired, setWorkspaceNetworkMode, getNetworkConfiguration, setNetworkConfiguration, workspaceActiveContainerIdentity, workspaceGpuProfiles, workspaceUsbProfiles } from "@kintsugi/workspace";
@@ -20,11 +20,11 @@ export interface WorkspaceResourceBackend {
   inspect(id: string): Promise<WorkspaceResourceSnapshot>;
   configure(id: string, changes: WorkspaceResourceChange): Promise<WorkspaceResourceSnapshot>;
   changeDevices?(id: string, change: WorkspaceDeviceChange): Promise<void>;
-  enableDocker?(id: string, change: WorkspaceDockerEnable): Promise<void>;
+  enableDocker?(id: string, change: WorkspaceDockerChange): Promise<void>;
   inspectDisk?(id: string): Promise<WorkspaceDiskSnapshot | null>;
   growDisk?(id: string, limitGiB: number): Promise<WorkspaceDiskSnapshot>;
 }
-export const defaultWorkspaceResourceBackend: WorkspaceResourceBackend = { inspect: inspectWorkspaceResources, configure: configureWorkspaceResources, inspectDisk: inspectWorkspaceDisk, growDisk: growWorkspaceDisk, async changeDevices(id, change) { await hostRequest({ operation: "resources", action: "devices", workspaceId: id, change }); }, async enableDocker(id, change) { if (!hostAvailable() || await readSystemVersion() < workspaceDockerSystemVersion) throw new Error("Update Kintsugi System before enabling Docker in an existing workspace."); const identity = await workspaceActiveContainerIdentity(id); if (identity.containerId !== change.containerId) throw new Error("The workspace container changed. Reopen Workspace Properties and confirm again."); await hostRequest({ operation: "resources", action: "docker", workspaceId: id, namespace: identity.namespace, change }); } };
+export const defaultWorkspaceResourceBackend: WorkspaceResourceBackend = { inspect: inspectWorkspaceResources, configure: configureWorkspaceResources, inspectDisk: inspectWorkspaceDisk, growDisk: growWorkspaceDisk, async changeDevices(id, change) { await hostRequest({ operation: "resources", action: "devices", workspaceId: id, change }); }, async enableDocker(id, change) { const minimum = change.confirm === "disable-docker-support" ? workspaceDockerToggleSystemVersion : workspaceDockerSystemVersion; if (!hostAvailable() || await readSystemVersion() < minimum) throw new Error("Update Kintsugi System before changing Docker support in an existing workspace."); const identity = await workspaceActiveContainerIdentity(id); if (identity.containerId !== change.containerId) throw new Error("The workspace container changed. Reopen Workspace Properties and confirm again."); await hostRequest({ operation: "resources", action: "docker", workspaceId: id, namespace: identity.namespace, change }); } };
 const MiB=1024**2;
 const e=escapeHtml;
 const bytes=(n:number|undefined)=>n===undefined?"Unavailable":`${(n/MiB).toLocaleString(undefined,{maximumFractionDigits:1})} MiB`;
@@ -78,14 +78,14 @@ export async function deviceInput(request: Request, allowKeepOnly = false): Prom
   return choice;
 }
 
-export async function dockerEnableInput(request: Request): Promise<WorkspaceDockerEnable> {
+export async function dockerEnableInput(request: Request): Promise<WorkspaceDockerChange> {
   let input: JsonObject;
   if (request.headers.get("content-type")?.includes("application/json")) input = await readJsonObject(request);
   else {
     const form = await request.formData();
     input = { containerId: String(form.get("containerId") ?? ""), confirm: String(form.get("confirm") ?? "") };
   }
-  if (!Value.Check(workspaceDockerEnableSchema, input)) throw new Error("Reopen Workspace Properties and confirm that this workspace should gain privileged Docker access.");
+  if (!Value.Check(workspaceDockerChangeSchema, input)) throw new Error("Reopen Workspace Properties and confirm the Docker support change.");
   return input;
 }
 
@@ -128,10 +128,21 @@ function dockerSection(id: string, base: string, snapshot: WorkspaceResourceSnap
   if (!snapshot) return "";
   const title = '<section><h3>Docker support</h3>';
   if (!ready) return `${title}<p>Finish the workspace setup or retry its failed preparation before enabling Docker support.</p></section>`;
-  if (snapshot.containerChange?.pending) return `${title}<p role="status">Docker support is being enabled. You can close this dialog; the workspace remains parked while System replaces its container. Refresh to check progress.</p></section>`;
-  if (snapshot.dockerSupport === "enabled") return `${title}<p>Docker support is on. This workspace runs in privileged mode and Docker persists across park, unpark and app or System restarts.</p></section>`;
-  if (snapshot.dockerSupport === undefined) return `${title}<p>Update Kintsugi System to enable Docker in an existing workspace.</p></section>`;
-  const failure = snapshot.containerChange?.pending === false ? `<p class="settings-error" role="alert">${e(snapshot.containerChange.failure)}</p><p>The workspace was not enabled. Review the problem, then confirm again.</p>` : "";
+  const direction = snapshot.containerChange?.direction;
+  if (snapshot.containerChange?.pending) return `${title}<p role="status">Docker support is being ${direction === "disable" ? "disabled" : "enabled"}. You can close this dialog; the workspace remains parked while System rebuilds its container. Refresh to check progress.</p></section>`;
+  if (snapshot.dockerSupport === undefined) return `${title}<p>Update Kintsugi System to change Docker support for an existing workspace.</p></section>`;
+  const failure = snapshot.containerChange?.pending === false ? `<p class="settings-error" role="alert">${e(snapshot.containerChange.failure)}</p><p>The Docker support change did not finish. Review the problem, then confirm again.</p>` : "";
+  if (snapshot.dockerSupport === "enabled") {
+    if (snapshot.dockerSupportEditing !== "toggle") return `${title}${failure}<p>Update Kintsugi System to disable Docker support for an existing workspace.</p></section>`;
+    if (snapshot.state.running || !snapshot.state.parked) return `${title}${failure}<p>Docker support is on. Park this workspace before disabling it. Kintsugi will rebuild the workspace container; this can take some time.</p></section>`;
+    const confirmation = destructiveConfirmationHtml({
+      id: domId("properties_disable_docker", id),
+      trigger: { type: "button", variant: "danger", content: { kind: "caption", caption: "Disable Docker support" } },
+      confirmCaption: "Disable privileged Docker",
+      cancelCaption: "Cancel",
+    });
+    return `${title}${failure}<p>Docker support gives this workspace privileged host access. Disabling it keeps the workspace parked and restores the ordinary unprivileged container runtime.</p><p>Kintsugi will rebuild this workspace container; this can take some time. Files, installed tools, disks, local Docker data, mounts, network and resource limits stay in place. The workspace remains parked until you choose Unpark.</p><form method="post" action="${base}/docker" data-turbo="true" class="form-stack"><input type="hidden" name="containerId" value="${e(snapshot.containerId)}"><input type="hidden" name="confirm" value="disable-docker-support">${confirmation}</form></section>`;
+  }
   if (snapshot.hardware?.gpuProfile || snapshot.hardware?.usbProfile) return `${title}<p>Remove limited GPU and USB grants before enabling Docker support. Privileged Docker access is not combined with those grants.</p></section>`;
   if (snapshot.state.running || !snapshot.state.parked) return `${title}<p>Park this workspace before enabling Docker support. Parking closes running terminal and VS Code views, but keeps workspace files and installed tools.</p></section>`;
   const confirmation = destructiveConfirmationHtml({
@@ -140,7 +151,7 @@ function dockerSection(id: string, base: string, snapshot: WorkspaceResourceSnap
     confirmCaption: "Enable privileged Docker",
     cancelCaption: "Cancel",
   });
-  return `${title}${failure}<p>Docker in this workspace uses privileged mode. Agents and commands in the workspace can access more host devices and data, and may affect services outside the workspace. Enable it only for code and Agents you trust.</p><p>Kintsugi will replace only this workspace container. Its files, installed tools, disks, Docker data, resource limits and network stay in place. The workspace remains parked until you choose Unpark.</p><form method="post" action="${base}/docker" data-turbo="true" class="form-stack"><input type="hidden" name="containerId" value="${e(snapshot.containerId)}"><input type="hidden" name="confirm" value="enable-docker-support">${confirmation}</form></section>`;
+  return `${title}${failure}<p>Docker in this workspace uses privileged mode. Agents and commands in the workspace can access more host devices and data, and may affect services outside the workspace. Enable it only for code and Agents you trust.</p><p>Kintsugi will rebuild this workspace container; this can take some time. Its files, installed tools, disks, Docker data, resource limits and network stay in place. The workspace remains parked until you choose Unpark.</p><form method="post" action="${base}/docker" data-turbo="true" class="form-stack"><input type="hidden" name="containerId" value="${e(snapshot.containerId)}"><input type="hidden" name="confirm" value="enable-docker-support">${confirmation}</form></section>`;
 }
 
 async function renderProperties(id:string,title:string,backend:WorkspaceResourceBackend,catalogues:DeviceCatalogues,error="",notice="",proposal?:WorkspaceResourceChange,resetAgentsToken?:string,dockerReady=true):Promise<string>{
@@ -245,9 +256,10 @@ export async function handleWorkspaceProperties(request:Request,url:URL,id:strin
     else if (url.pathname.endsWith("/docker")) {
       if (!dockerReady) throw new Error("Finish or retry workspace setup before enabling Docker support.");
       if (!backend.enableDocker) throw new Error("Docker support changes require a newer Kintsugi System");
-      await backend.enableDocker(id, await dockerEnableInput(request));
+      const change = await dockerEnableInput(request);
+      await backend.enableDocker(id, change);
       status = 202;
-      notice = "Docker support is being enabled. The workspace remains parked; refresh Properties to follow progress, then choose Unpark when it finishes.";
+      notice = `Docker support is being ${change.confirm === "disable-docker-support" ? "disabled" : "enabled"}. The workspace remains parked; refresh Properties to follow progress, then choose Unpark when it finishes.`;
     }
     else if (url.pathname.endsWith("/devices")) {
       if (!backend.changeDevices) throw new Error("Device changes require a newer Kintsugi System");

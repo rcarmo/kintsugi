@@ -792,7 +792,7 @@ async function initialize() {
   const network = await createWorkspaceNetworkControl(resources.buildClientsCgroupParent);
   const usb = createWorkspaceUsbController(log);
   const deviceReplacer = createWorkspaceDeviceReplacer({ log });
-  workspaceResources = createWorkspaceResourceControl({ replaceDevices: deviceReplacer.replace, admitDocker: deviceReplacer.admitDocker, continueDocker: deviceReplacer.continueDocker, enableDocker: deviceReplacer.enableDocker, deviceReplacementPending: deviceReplacer.pending, pendingDeviceReplacements: deviceReplacer.pendingIds, recoverDeviceReplacement: deviceReplacer.recover, usbGrantCurrent: usb.current, prepareUsbGrant: usb.admit, releaseUsbGrant: usb.release, pruneUsbGrants: usb.prune, pids: resources.policy.pids, memory: resources.policy.memory, cpus: resources.effectiveCpus, swap: resources.swapBudget, swapControl: resources.swapControl, swapSupported: resources.swapSupported, systemMemory: resources.effectiveMemory, cgroupParent: resources.workloadsCgroupParent, meterDocker: (signal, ...args) => command(["docker", ...args], undefined, 10_000, signal), docker: (...args) => command(["docker", ...args], undefined, 10_000) });
+  workspaceResources = createWorkspaceResourceControl({ replaceDevices: deviceReplacer.replace, admitDocker: deviceReplacer.admitDocker, continueDocker: deviceReplacer.continueDocker, enableDocker: deviceReplacer.enableDocker, disableDocker: deviceReplacer.disableDocker, deviceReplacementPending: deviceReplacer.pending, pendingDeviceReplacements: deviceReplacer.pendingIds, recoverDeviceReplacement: deviceReplacer.recover, usbGrantCurrent: usb.current, prepareUsbGrant: usb.admit, releaseUsbGrant: usb.release, pruneUsbGrants: usb.prune, pids: resources.policy.pids, memory: resources.policy.memory, cpus: resources.effectiveCpus, swap: resources.swapBudget, swapControl: resources.swapControl, swapSupported: resources.swapSupported, systemMemory: resources.effectiveMemory, cgroupParent: resources.workloadsCgroupParent, meterDocker: (signal, ...args) => command(["docker", ...args], undefined, 10_000, signal), docker: (...args) => command(["docker", ...args], undefined, 10_000) });
   // Prepare private mounts before Docker restores containers or the app sees their bind paths.
   if (!existsSync("/dev/loop-control")) await command(["mknod", "-m", "0660", "/dev/loop-control", "c", "10", "237"]);
   const disks = createWorkspaceDisks({ command: args => command(args, undefined, 60_000),
@@ -811,7 +811,7 @@ async function initialize() {
     if (request.action === "park") return workspaceResources!.park(request.workspaceId);
     if (request.action === "recover") return workspaceResources!.recoverPending(request.workspaceId);
     if (request.action === "devices") return workspaceResources!.changeDevices(request.workspaceId, request.change);
-    if (request.action === "docker") return workspaceResources!.beginEnableDocker(request.workspaceId, request.namespace, request.change);
+    if (request.action === "docker") return workspaceResources!.beginDockerChange(request.workspaceId, request.namespace, request.change);
     return workspaceResources!.admit(request.workspaceId, request.recover ?? false);
   }, root: dirname(dirname(resources.commandsCgroup)), effectiveMemory: resources.effectiveMemory, network });
   await chown(hostSocketPath, 1000, 1000);

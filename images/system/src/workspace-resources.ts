@@ -13,7 +13,7 @@ import { createKeyedOperationQueue, readTextIfExists, writeJsonAtomic } from "..
 import { resourcePolicyVersion } from "../../../packages/shared/src/system-version.ts";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
-import { workspaceDockerEnableSchema, workspaceResourceLimitsSchema, workspaceResourceChangeSchema, workspaceMemoryPolicyChangeSchema, workspaceMemoryPolicySchema, workspaceSharedSwapChangeSchema, type WorkspaceDockerEnable, type WorkspaceSharedSwapChange, type WorkspaceMemoryPolicyChange, type WorkspaceMemoryPolicySnapshot, type WorkspaceResourceChange, type WorkspaceResourceSnapshot, type WorkspaceResourceUsage, type WorkspaceResourceLimits } from "../../../packages/shared/src/workspace-resources.ts";
+import { workspaceDockerChangeSchema, workspaceResourceLimitsSchema, workspaceResourceChangeSchema, workspaceMemoryPolicyChangeSchema, workspaceMemoryPolicySchema, workspaceSharedSwapChangeSchema, type WorkspaceDockerChange, type WorkspaceSharedSwapChange, type WorkspaceMemoryPolicyChange, type WorkspaceMemoryPolicySnapshot, type WorkspaceResourceChange, type WorkspaceResourceSnapshot, type WorkspaceResourceUsage, type WorkspaceResourceLimits } from "../../../packages/shared/src/workspace-resources.ts";
 
 const GiB = 1024 ** 3;
 export function workspaceResourceDefaults(memory: number, cpus: number) {
@@ -28,12 +28,12 @@ const deviceRequestSchema = Type.Object({ Driver: Type.Optional(Type.Union([Type
 const deviceSchema = Type.Object({ PathInContainer: Type.Optional(Type.Union([Type.String(), Type.Null()])), PathOnHost: Type.Optional(Type.Union([Type.String(), Type.Null()])) });
 const inspectSchema = Type.Array(Type.Object({ Id: Type.String(), Name: Type.String(), Config: Type.Object({ Image: Type.Optional(Type.String()), ExposedPorts: Type.Optional(Type.Union([Type.Null(), Type.Record(Type.String(), Type.Unknown())])), Labels: Type.Union([Type.Null(), Type.Record(Type.String(), Type.String())]) }), State: Type.Object({ Running: Type.Boolean(), OOMKilled: Type.Boolean(), Pid: Type.Integer(), ExitCode: Type.Integer(), FinishedAt: Type.String(), StartedAt: Type.Optional(Type.String()), Status: Type.Optional(Type.String()) }), NetworkSettings: Type.Optional(Type.Object({ Networks: Type.Optional(Type.Record(Type.String(), Type.Object({ IPAddress: Type.Optional(Type.String()), GlobalIPv6Address: Type.Optional(Type.String()) }))), Ports: Type.Optional(Type.Union([Type.Null(), Type.Record(Type.String(), Type.Union([Type.Null(), Type.Array(Type.Object({ HostIp: Type.String(), HostPort: Type.String() }))]))])) })), RestartCount: Type.Integer(), HostConfig: Type.Object({ Privileged: Type.Optional(Type.Boolean()), Devices: Type.Optional(Type.Union([Type.Array(deviceSchema), Type.Null()])), DeviceRequests: Type.Optional(Type.Union([Type.Array(deviceRequestSchema), Type.Null()])), CpusetCpus: Type.Optional(Type.String()), RestartPolicy: Type.Optional(Type.Object({ Name: Type.String() })), Memory: Type.Number(), MemorySwap: Type.Number(), NanoCpus: Type.Number(), PidsLimit: Type.Union([Type.Null(), Type.Number()]) }) }));
 type Container = Static<typeof inspectSchema>[number];
-export function createWorkspaceResourceControl(options: { memory: number; cpus: number; replaceDevices?: (id: string, containerId: string, change: WorkspaceDeviceChange) => Promise<void>; admitDocker?: (id: string, containerId: string) => Promise<void>; continueDocker?: (id: string, containerId: string) => Promise<void>; enableDocker?: (id: string, containerId: string) => Promise<void>; deviceReplacementPending?: (id: string) => Promise<boolean>; pendingDeviceReplacements?: () => Promise<string[]>; recoverDeviceReplacement?: (id: string) => Promise<void>; usbGrantCurrent?: (id: string, labels: Record<string, string>, running: boolean) => Promise<boolean>; prepareUsbGrant?: (input: UsbAdmission) => Promise<boolean | undefined>; releaseUsbGrant?: (id: string, stillRunning?: boolean) => Promise<void>; pruneUsbGrants?: (ids: string[]) => Promise<void>; pids?: number; swap?: number; swapControl?: WorkspaceSwapControl; swapSupported?: boolean; systemMemory?: number; sample?: (container: Container) => Promise<WorkspaceResourceUsage>; cgroupParent: string; docker(...args: string[]): Promise<string>; meterDocker?(signal: AbortSignal, ...args: string[]): Promise<string>; file?: string; appData?: string; policyFile?: string; park?: (id: string) => Promise<void>; readOom?: (container: Container) => Promise<number>; now?: () => number }) {
+export function createWorkspaceResourceControl(options: { memory: number; cpus: number; replaceDevices?: (id: string, containerId: string, change: WorkspaceDeviceChange) => Promise<void>; admitDocker?: (id: string, containerId: string, enabled: boolean) => Promise<void>; continueDocker?: (id: string, containerId: string, enabled: boolean) => Promise<void>; enableDocker?: (id: string, containerId: string) => Promise<void>; disableDocker?: (id: string, containerId: string) => Promise<void>; deviceReplacementPending?: (id: string) => Promise<boolean>; pendingDeviceReplacements?: () => Promise<string[]>; recoverDeviceReplacement?: (id: string) => Promise<void>; usbGrantCurrent?: (id: string, labels: Record<string, string>, running: boolean) => Promise<boolean>; prepareUsbGrant?: (input: UsbAdmission) => Promise<boolean | undefined>; releaseUsbGrant?: (id: string, stillRunning?: boolean) => Promise<void>; pruneUsbGrants?: (ids: string[]) => Promise<void>; pids?: number; swap?: number; swapControl?: WorkspaceSwapControl; swapSupported?: boolean; systemMemory?: number; sample?: (container: Container) => Promise<WorkspaceResourceUsage>; cgroupParent: string; docker(...args: string[]): Promise<string>; meterDocker?(signal: AbortSignal, ...args: string[]): Promise<string>; file?: string; appData?: string; policyFile?: string; park?: (id: string) => Promise<void>; readOom?: (container: Container) => Promise<number>; now?: () => number }) {
   const deviceChanges = new Map<string, { token: symbol; done: Promise<void>; resolve: () => void }>();
   const dockerTransitionOwners = new Map<string, symbol>();
   const activeSnapshots = new Map<string, WorkspaceResourceSnapshot>();
   const activeIdentities = new Map<string, string>();
-  const dockerChangeStates = new Map<string, { pending: true } | { pending: false; failure: string }>();
+  const dockerChangeStates = new Map<string, { direction: "enable" | "disable"; pending: true } | { direction: "enable" | "disable"; pending: false; failure: string }>();
   let transitionHandoff = false;
   let handoffDrain: Promise<void> | undefined;
   const deviceChangePending = async (id: string) => deviceChanges.has(id) || await options.deviceReplacementPending?.(id) === true;
@@ -328,7 +328,7 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
     const gpuProfile = c.Config.Labels?.["com.kintsugi.gpu"];
     const usbProfile = c.Config.Labels?.[workspaceUsbLabel];
     const hardware = gpuProfile || usbProfile ? { gpuProfile, usbProfile, usbDetached: usbProfile ? e.usbDetached === true : undefined } : undefined;
-    return { workspaceId:id,containerId:c.Id,image:c.Config.Labels?.[workspaceBaseImageLabel] ?? c.Config.Image ?? "",hardware,deviceEditing:options.replaceDevices ? (c.HostConfig.Privileged ? "privileged" : "available") : undefined,dockerSupport:options.enableDocker ? (c.HostConfig.Privileged ? "enabled" : "available") : undefined,containerChange:dockerChangeStates.get(id),state:{running:c.State.Running,parked:await persistedParked(id),status:c.State.Status ?? (c.State.Running?"running":"stopped"),oomKilled:c.State.OOMKilled,exitCode:c.State.ExitCode,restartCount:c.RestartCount,restartPolicy:c.HostConfig.RestartPolicy?.Name ?? "",finishedAt:c.State.FinishedAt,startedAt:c.State.StartedAt ?? ""},desired:e.limits,applied:actual(c),usage:sample,
+    return { workspaceId:id,containerId:c.Id,image:c.Config.Labels?.[workspaceBaseImageLabel] ?? c.Config.Image ?? "",hardware,deviceEditing:options.replaceDevices ? (c.HostConfig.Privileged ? "privileged" : "available") : undefined,dockerSupport:options.enableDocker ? (c.HostConfig.Privileged ? "enabled" : "available") : undefined,dockerSupportEditing:options.disableDocker ? "toggle" : options.enableDocker ? "enable-only" : undefined,containerChange:dockerChangeStates.get(id),state:{running:c.State.Running,parked:await persistedParked(id),status:c.State.Status ?? (c.State.Running?"running":"stopped"),oomKilled:c.State.OOMKilled,exitCode:c.State.ExitCode,restartCount:c.RestartCount,restartPolicy:c.HostConfig.RestartPolicy?.Name ?? "",finishedAt:c.State.FinishedAt,startedAt:c.State.StartedAt ?? ""},desired:e.limits,applied:actual(c),usage:sample,
       capacity:{hostMemory:Number(meminfo.match(/^MemTotal:\s+(\d+)/m)![1])*1024,hostAvailable:Number(meminfo.match(/^MemAvailable:\s+(\d+)/m)![1])*1024,systemMemory:options.systemMemory ?? options.memory,workspaceBudget:budget,pidsBudget:pidsCapacity,otherCpus:all.filter(v=>idOf(v)!==id&&(v.State.Running||pending.has(idOf(v)!))).reduce((n,v)=>n+entry(v).limits.cpus,0),otherMemory:other.memory,swapSupported:options.swapSupported !== false,additionalSwapBudget:swapBudget,otherAdditionalSwap:other.swap,cpus:options.cpus},
       lastExit:e.lastExitAt?{code:e.lastExitCode??0,finishedAt:e.lastExitAt,reason:e.source??`Container exit ${e.lastExitCode??0}`}:undefined,oomKills:e.oomKills,restartSource:e.source,blockedAt:e.blockedAt,failure:e.applyError ?? (e.managed&&!withinCapacity(e.limits)?"Saved limits exceed the current installation capacity. Reduce them before retrying.":e.reason) ?? metricsError,inSync:sameLimits(actual(c),e.limits)&&!e.pending&&(!e.managed||withinCapacity(e.limits)),pending:(e.pending ?? false)||(!!e.managed&&!withinCapacity(e.limits)),affinity:c.HostConfig.CpusetCpus ?? "",
       addresses:Object.entries(c.NetworkSettings?.Networks ?? {}).slice(0,64).map(([network,v])=>({network,ipv4:v.IPAddress ?? "",ipv6:v.GlobalIPv6Address ?? ""})),
@@ -444,9 +444,10 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
           if (activeNamespace !== undefined && current && current.Config.Labels?.["com.kintsugi.namespace"] !== activeNamespace) throw new Error("Workspace ownership changed during container replacement");
           if (authoritativeNamespace === undefined || namespace !== undefined && namespace !== authoritativeNamespace || await identityRetired(authoritativeNamespace, workspaceId)) throw new Error("Workspace identity is no longer active in the requested namespace");
           const active = activeSnapshots.get(workspaceId);
-          if (active && !current) return { ...active, containerChange: { pending: true as const } };
+          const change = dockerChangeStates.get(workspaceId);
+          if (active && !current) return { ...active, containerChange: { direction: change?.direction ?? "enable", pending: true as const } };
           if (!current) throw new Error("Workspace container replacement is in progress");
-          return { ...await snapshot(current, all), containerChange: { pending: true as const } };
+          return { ...await snapshot(current, all), containerChange: { direction: change?.direction ?? "enable", pending: true as const } };
         });
       }
       return workspaceTransition(workspaceId, async () => serialize("resources",async()=>{ await load(); await recoverPendingContainerChange(workspaceId); const all=await containers(),c=all.find(c=>idOf(c)===workspaceId);if(!c)throw Error("Workspace resource target not found");if(namespace !== undefined && (c.Config.Labels?.["com.kintsugi.namespace"] !== namespace || await identityRetired(namespace,workspaceId))) throw Error("Workspace identity is no longer active in the requested namespace");return snapshot(c,all); }));
@@ -545,7 +546,9 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
       if (e.blockedAt === undefined) e.reason = "Workspace is parked; explicit unpark is required.";
       pending.delete(workspaceId); await save(); await markParked(workspaceId); return null;
     })); },
-    async enableDocker(workspaceId: string, namespace: string, input: WorkspaceDockerEnable, background = false) {
+    async changeDocker(workspaceId: string, namespace: string, input: WorkspaceDockerChange, background = true) {
+      const direction = input.confirm === "enable-docker-support" ? "enable" : "disable";
+      const enabled = direction === "enable";
       const admission = Promise.withResolvers<void>();
       const priorState = background ? dockerChangeStates.get(workspaceId) : undefined;
       let owner: symbol | undefined;
@@ -556,20 +559,21 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
         const admit = options.admitDocker;
         const continueAccepted = options.continueDocker;
         if (!admit || !continueAccepted) throw new Error("Docker support changes require a newer Kintsugi System");
-        const change = Value.Parse(workspaceDockerEnableSchema, input);
+        const change = Value.Parse(workspaceDockerChangeSchema, input);
         const containerId = await serialize("resources", async () => {
           await load();
           if (await recoverPendingContainerChange(workspaceId)) throw new Error("The interrupted container change was recovered. Reopen Workspace Properties, review the current container, and confirm again.");
           const all = await containers();
           const container = all.find(c => idOf(c) === workspaceId);
-          if (!container || container.State.Running || pending.has(workspaceId) || !await persistedParked(workspaceId)) throw new Error("Park the workspace before enabling Docker support");
+          if (!container || container.State.Running || pending.has(workspaceId) || !await persistedParked(workspaceId)) throw new Error(`Park the workspace before ${enabled ? "enabling" : "disabling"} Docker support`);
           const labels = container.Config.Labels ?? {};
           if (labels["com.kintsugi.namespace"] !== namespace || await identityRetired(namespace, workspaceId)) throw new Error("This workspace no longer belongs to the current Kintsugi namespace");
           if (container.Id !== change.containerId) throw new Error("The workspace container changed. Reopen Workspace Properties and confirm again.");
-          if (container.HostConfig.Privileged) throw new Error("Docker support is already enabled");
+          if (enabled && container.HostConfig.Privileged) throw new Error("Docker support is already enabled");
+          if (!enabled && !container.HostConfig.Privileged) throw new Error("Docker support is already disabled");
           await requireWorkspaceConfigurationCheckpoint(join(options.appData ?? "/data/app", "workspaces", workspaceId, "configuration"), labels[workspaceConfigurationLabel] === "1");
           const conflict = deviceEvidence(container, entry(container));
-          if (conflict) throw new Error(`Remove the existing ${conflict} before enabling Docker support`);
+          if (conflict) throw new Error(`Remove the existing ${conflict} before changing Docker support`);
           const savedSnapshot = background ? await snapshot(container, all) : undefined;
           entry(container).desiredRunning = false;
           await saveDurable();
@@ -577,12 +581,12 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
           if (background) activeIdentities.set(workspaceId, namespace);
           return container.Id;
         });
-        await admit(workspaceId, containerId);
+        await admit(workspaceId, containerId, enabled);
         admitted = true;
-        if (background) dockerChangeStates.set(workspaceId, { pending: true });
+        if (background) dockerChangeStates.set(workspaceId, { direction, pending: true });
         admission.resolve();
         try {
-          await continueAccepted(workspaceId, containerId);
+          await continueAccepted(workspaceId, containerId, enabled);
           if (owner && dockerTransitionOwners.get(workspaceId) === owner) {
             activeSnapshots.delete(workspaceId);
             activeIdentities.delete(workspaceId);
@@ -595,7 +599,7 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
             activeSnapshots.delete(workspaceId);
             activeIdentities.delete(workspaceId);
             dockerTransitionOwners.delete(workspaceId);
-            dockerChangeStates.set(workspaceId, { pending: false, failure: error instanceof Error ? error.message : String(error) });
+            dockerChangeStates.set(workspaceId, { direction, pending: false, failure: error instanceof Error ? error.message : String(error) });
           }
           throw error;
         }
@@ -619,8 +623,16 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
       void operation.catch(() => undefined);
       return null;
     },
-    async beginEnableDocker(workspaceId: string, namespace: string, input: WorkspaceDockerEnable) {
-      return this.enableDocker(workspaceId, namespace, input, true);
+    async beginDockerChange(workspaceId: string, namespace: string, input: WorkspaceDockerChange) {
+      return this.changeDocker(workspaceId, namespace, input, true);
+    },
+    async beginEnableDocker(workspaceId: string, namespace: string, input: WorkspaceDockerChange) {
+      if (input.confirm !== "enable-docker-support") throw new Error("Expected Docker enable confirmation");
+      return this.changeDocker(workspaceId, namespace, input, true);
+    },
+    async enableDocker(workspaceId: string, namespace: string, input: WorkspaceDockerChange) {
+      if (input.confirm !== "enable-docker-support") throw new Error("Expected Docker enable confirmation");
+      return this.changeDocker(workspaceId, namespace, input, false);
     },
     async changeDevices(workspaceId: string, change: WorkspaceDeviceChange) {
       return workspaceTransition(workspaceId, async () => {
