@@ -69,8 +69,19 @@ change is pending, update and rollback checks require compatible recovery reader
 Wait for the change to finish before selecting an older App or System that cannot
 recover it.
 
-Token telemetry is app-owned and opt-in. It introduces no new System operation or compatibility-counter change. Updating source does not enable an
-exporter or deploy an installation. Its private configuration/checkpoints live in
+Kintsugi's Pi Durable 1.8 writer keeps Builtin Agent SQLite journals on schema 2,
+including new stores and imports of older JSONL journals. App-only and paired
+image rollback to the retained App using Pi Durable 1.7 can still read and write
+those journals. This adds no System requirement. A store already opened with
+schema 3 is an exception: Kintsugi 1.8-based Apps still read and write it, but a
+1.7-based App cannot open it. Do not roll back an App with a schema-3 store without
+a compatible backup. Image rollback does not convert or restore journal data.
+See [model catalogue changes](model-update-sync.md#removed-in-pi-ai-180) before
+upgrading saved model selections.
+
+Token telemetry is app-owned and opt-in. It introduces no new System operation or
+compatibility-counter change. Updating source does not enable an exporter or
+deploy an installation. Its private configuration/checkpoints live in
 app data and survive app replacement. An app that predates this feature does not export telemetry;
 image rollback is not a settings/checkpoint restore. Provider caching defaults,
 custom release sources and pins remain authoritative. The native Pi adapters must

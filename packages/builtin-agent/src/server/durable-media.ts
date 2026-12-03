@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import type { JsonValue } from "@earendil-works/chord/json";
-import type { SqliteDatabase, SqliteExecutor, SqliteValue } from "@earendil-works/chord/sqlite";
+import { BOUND_LIMIT, type SqliteDatabase, type SqliteExecutor, type SqliteValue } from "@earendil-works/chord/sqlite";
 
 const imageSchema = Type.Object({ type: Type.Literal("image"), mimeType: Type.String(), data: Type.String() });
 const attachmentSchema = Type.Object({ type: Type.Literal("attachment"), filename: Type.String(), mimeType: Type.String(), data: Type.String() });
@@ -116,7 +116,8 @@ function mediaExecutor(executor: SqliteExecutor): SqliteExecutor {
     },
     async all<T extends object>(sql: string, ...params: SqliteValue[]) {
       const mode = optimizerHistoryRead.getStore();
-      if (mode && /^SELECT record FROM timeline_entries WHERE .+ ORDER BY id (?:ASC|DESC) LIMIT \?$/.test(sql)) {
+      const limit = ` ${BOUND_LIMIT}`;
+      if (mode && sql.endsWith(limit) && /^SELECT record FROM timeline_entries WHERE .+ ORDER BY id (?:ASC|DESC)$/.test(sql.slice(0, -limit.length))) {
         // octet_length on the column uses SQLite's record metadata without reading the
         // payload. Keep cursor IDs and don't hydrate image bytes for text-only analysis.
         const omitted = `json_object('id',id,'conversationId',conversation_id,'kind','${optimizerOversizedEntry}')`;

@@ -191,6 +191,7 @@ export class WorkspaceFileSystem implements ExecutionEnv {
   readonly appendFile: ExecutionEnv["appendFile"] = async (path) => unsupported(path);
   readonly truncateFile: ExecutionEnv["truncateFile"] = async (path) => unsupported(path);
   readonly flushFile: ExecutionEnv["flushFile"] = async (path) => unsupported(path);
+  readonly flushDir: ExecutionEnv["flushDir"] = async (path) => unsupported(path);
   readonly renameFile: ExecutionEnv["renameFile"] = async (path) => unsupported(path);
   readonly listDir: ExecutionEnv["listDir"] = async (path) => unsupported(path);
   readonly openDirReader: ExecutionEnv["openDirReader"] = async (path) => unsupported(path);

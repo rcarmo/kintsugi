@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { createModels, fauxProvider, fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { createRegistry, defineDoc, Harness } from "@earendil-works/pi-durable";
+import { openBunSqliteDatabase } from "@kintsugi/core/bun-sqlite";
 import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/node";
 import { openBunDurableStorage } from "../../src/server/durable-sqlite.ts";
 import { importDurableJsonl } from "../../src/server/durable-jsonl-import.ts";
@@ -120,6 +121,9 @@ test("startup cuts over once, archives verified sources, and reopens without rep
   const { openDurableWorkspace } = await import("../../src/server/durable-workspace.ts");
   const workspace = await openDurableWorkspace(f.directory, "fixture", { models: f.models, registry: f.registry });
   cleanup.push(() => workspace.close());
+  const db = await openBunSqliteDatabase(join(f.directory, "agent.sqlite"), { mode: "read-only" });
+  try { expect(await db.get("SELECT version FROM timeline_durable_schema")).toEqual({ version: 2 }); }
+  finally { await db.close(); }
   for (const [index, file] of f.files.entries()) {
     expect(await Bun.file(join(f.directory, file)).exists()).toBe(false);
     expect(await readFile(join(f.directory, "jsonl-backup", file))).toEqual(f.bytes[index]);
@@ -153,7 +157,6 @@ test("changed sources refuse archiving and existing non-timeline SQLite is never
   await expect(prepareDurableSqlite(f.directory)).rejects.toThrow("backup changed");
   for (const file of f.files) expect(await Bun.file(join(f.directory, file)).exists()).toBe(true);
   const second = await fixture();
-  const { openBunSqliteDatabase } = await import("@kintsugi/core/bun-sqlite");
   const database = await openBunSqliteDatabase(join(second.directory, "agent.sqlite"));await database.exec("CREATE TABLE precious(x); INSERT INTO precious VALUES(42)");await database.close();
   await expect(prepareDurableSqlite(second.directory)).rejects.toThrow("no durable timeline");
   const read = await openBunSqliteDatabase(join(second.directory, "agent.sqlite"), { mode: "read-only" });

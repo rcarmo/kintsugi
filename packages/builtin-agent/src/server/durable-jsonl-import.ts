@@ -9,9 +9,9 @@ import { Type } from "typebox";
 import { Compile } from "typebox/compile";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { StorageWrite } from "@earendil-works/pi-durable";
-import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
+import type { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { openBunSqliteDatabase } from "@kintsugi/core/bun-sqlite";
-import { durableSqlitePrefix } from "./durable-sqlite.ts";
+import { openWritableDurableStorage } from "./durable-sqlite.ts";
 
 const integer = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
 const storedRecord = Type.Object({id:integer},{additionalProperties:true});
@@ -90,7 +90,7 @@ export async function importDurableJsonlInline(directory: string, destination: s
   try {
     await initializeDurableMedia(db);
     const mediaDb = durableMediaDatabase(db);
-    storage = await SqliteStorage.open(mediaDb, { prefix: durableSqlitePrefix });
+    storage = await openWritableDurableStorage(mediaDb);
     await db.exec(`CREATE TABLE import_sidecars(file TEXT,seq INTEGER,ordinal INTEGER,payload TEXT,confirmed INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(file,seq,ordinal));
       CREATE TABLE import_documents(id INTEGER PRIMARY KEY,currentOnly INTEGER NOT NULL,retired INTEGER NOT NULL DEFAULT 0,baseSeq INTEGER,baseOrdinal INTEGER);
       CREATE TABLE import_tasks(id INTEGER PRIMARY KEY,live INTEGER NOT NULL);

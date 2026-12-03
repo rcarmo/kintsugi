@@ -44,3 +44,97 @@ bun run check
 ```
 
 Report the final ordered recommendations and confirm that the known-model baseline was refreshed in the same change.
+
+## Removed in Pi AI 1.8.0
+
+The bundled Pi AI 1.8.0 catalogue dropped 77 provider/model IDs compared with
+1.7.0. This list describes the bundled catalogue, not what a live provider or a
+custom catalogue may still offer. Saved selections are not remapped. If an
+Agent's model is unavailable, choose an available model below its prompt and
+resend the draft. You do not need to recreate the Agent. For example,
+`anthropic/claude-sonnet-4-6` remains in the catalogue if your connection offers it.
+
+<details>
+<summary>Removed bundled provider/model IDs</summary>
+
+```text
+anthropic/claude-sonnet-4-5
+anthropic/claude-sonnet-4-5-20250929
+baseten/deepseek-ai/DeepSeek-V4-Flash-0731
+baseten/deepseek-ai/DeepSeek-V4.1-Flash
+baseten/deepseek-ai/DeepSeek-V4.1-Flash-Fast
+baseten/nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B
+baseten/openai/gpt-oss-120b
+baseten/zai-org/GLM-5.2-Fast
+google-vertex/gemini-2.5-flash
+google-vertex/gemini-2.5-flash-lite
+google-vertex/gemini-2.5-pro
+huggingface/deepseek-ai/DeepSeek-R1
+huggingface/deepseek-ai/DeepSeek-V3-0324
+huggingface/inclusionAI/Ling-3.0-flash-Fin
+huggingface/inclusionAI/Ling-3.1-flash
+huggingface/meta-llama/Llama-3.2-1B-Instruct
+huggingface/MiniMaxAI/MiniMax-M2
+huggingface/MiniMaxAI/MiniMax-M2.1
+huggingface/moonshotai/Kimi-K2-Instruct
+huggingface/moonshotai/Kimi-K2-Instruct-0905
+huggingface/moonshotai/Kimi-K2-Thinking
+huggingface/NousResearch/Hermes-3-Llama-3.1-70B
+huggingface/nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-NVFP4
+huggingface/Qwen/Qwen3-235B-A22B-Thinking-2507
+huggingface/Qwen/Qwen3-8B
+huggingface/Qwen/Qwen3.5-122B-A10B
+huggingface/Qwen/Qwen3.8-Flash-Next-FP8
+huggingface/stepfun-ai/Step-3.5-Flash
+huggingface/stepfun-ai/Step-3.7-Flash
+huggingface/tencent/Hy3
+huggingface/tencent/Hy4-preview
+huggingface/XiaomiMiMo/MiMo-V2.5
+huggingface/XiaomiMiMo/MiMo-V2.5-Pro
+huggingface/zai-org/GLM-4.5
+huggingface/zai-org/GLM-4.5-Air
+huggingface/zai-org/GLM-4.5V
+huggingface/zai-org/GLM-4.6V
+huggingface/zai-org/GLM-4.6V-Flash
+huggingface/zai-org/GLM-5.1
+mistral/glm-5-2
+mistral/zai-glm-5-2
+nvidia/google/gemma-3-12b-it
+nvidia/google/gemma-3-4b-it
+nvidia/nvidia/cosmos-reason2-8b
+opencode/beam-free
+opencode/kimi-k2.7-code
+opencode-go/beam-free
+opencode-go/hungerg-free
+opencode-go/hy4-flash-free
+opencode-go/kimi-k2.7-code
+opencode-go/step-5-preview
+openrouter/anthropic/claude-sonnet-4.5:batch
+openrouter/google/gemini-2.5-flash
+openrouter/google/gemini-2.5-pro
+openrouter/inclusionai/ling-3.0-tiny
+openrouter/inclusionai/ling-3.2-flash
+openrouter/moonshotai/kimi-k2
+openrouter/moonshotai/kimi-k2-0905
+openrouter/nex-agi/nex-n2.5-pro
+openrouter/nex-agi/nex-n2.6
+openrouter/openai/gpt-4-turbo:batch
+openrouter/openai/gpt-4.1-nano:batch
+openrouter/openai/o3-mini:batch
+openrouter/openai/o4-mini:batch
+openrouter/qwen/qwen3-235b-a22b-thinking-2507
+openrouter/recursive/flint-v1.0:free
+openrouter/stepfun/step-5-preview
+openrouter/upstage/solar-mini4
+openrouter/z-ai/glm-5.2:batch
+radius/claude-sonnet-4-5
+together/Prism-ML/Ternary-Bonsai-27B
+vercel-ai-gateway/google/gemini-2.5-flash-batch
+vercel-ai-gateway/google/gemini-2.5-pro-batch
+vercel-ai-gateway/recursive/flint-v1.0
+vercel-ai-gateway/reflection/beam-free
+zai-coding-cn/glm-4.6v
+zai-coding-cn/glm-5.3-highspeed
+```
+
+</details>

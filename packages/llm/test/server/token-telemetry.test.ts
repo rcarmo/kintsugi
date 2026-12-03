@@ -1,4 +1,4 @@
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
 import { isJsonObject, type JsonObject } from "@kintsugi/core";
 import { afterEach, expect, test } from "bun:test";
 import { appendFile, mkdtemp, mkdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
@@ -7,7 +7,6 @@ import { join } from "node:path";
 import { createServer } from "node:net";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
-import { createPiModelRuntime } from "../../src/server/pi-config-models.ts";
 import { parseTelemetryConfig, graphiteSegment, metricPoints, counterDelta, type TelemetryConfig, type TelemetryCounter, type TokenUsage } from "../../src/server/token-telemetry-types.ts";
 import { TokenTelemetryStore, maxTelemetrySpoolAgeMs, maxTelemetrySpoolBytes } from "../../src/server/token-telemetry-store.ts";
 import { baselineNativeUsage, collectNativeUsage, nativeUsageRecords, discoverNativeUsageFiles, type NativeUsageState } from "../../src/server/token-telemetry-native.ts";
@@ -86,9 +85,13 @@ test("rejects malformed native counts and omits unknown cost instead of making i
   expect(nativeUsageRecords("pi", row, state(), cutoff, "file")).toEqual([]);
   const record = { id: "x", provider: "missing", model: "missing", usage: { input: 1, output: 2, total: 3 } };
   estimateTelemetryCost(record, undefined); expect("cost" in record.usage).toBe(false);
-  const known = { id: "x", provider: "anthropic", model: "claude-sonnet-4-5", usage: { input: 1000, output: 100, cache_read: 0, cache_write: 0, total: 1100 } };
-  estimateTelemetryCost(known, (await createPiModelRuntime()).getModel("anthropic", "claude-sonnet-4-5"));
-  expect(Value.Check(Type.Object({ cost: Type.Number({ exclusiveMinimum: 0 }) }), known.usage)).toBe(true);
+  const dir = await directory();
+  const runtime = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: join(dir, "models.json") });
+  expect(runtime.getModel("anthropic", "claude-sonnet-4-5")).toBeUndefined();
+  const known = { id: "x", provider: "anthropic", model: "claude-sonnet-4-6", usage: { input: 1000, output: 100, cache_read: 0, cache_write: 0, total: 1100 } };
+  const model = runtime.getModel(known.provider, known.model);
+  estimateTelemetryCost(known, model);
+  expect(known.usage).toMatchObject({ cost: expect.closeTo(0.0045, 8) });
 });
 
 

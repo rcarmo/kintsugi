@@ -2,7 +2,8 @@ import type { StagedAttachments } from "./durable-upload-store.ts";
 import type { Context } from "@earendil-works/chord/context";
 import type { ImageContent, Models, TextContent } from "@earendil-works/pi-ai";
 import { formatDimensionNote, resizeImage } from "@earendil-works/pi-coding-agent";
-import type { Conversation, InputSubmissionDraft, EntryRecord, Submission } from "@earendil-works/pi-durable";
+import type { AgentChange, Conversation, InputSubmissionDraft, EntryRecord, Submission } from "@earendil-works/pi-durable";
+import { KintsugiCoreError } from "@kintsugi/core";
 import { expandWorkspaceSkillCommand } from "@kintsugi/agent/server/skills";
 import { listPromptTemplates } from "@kintsugi/agent/server/prompt-templates";
 import { assertNoTemplateAttachments } from "./durable-codemode-templates.ts";
@@ -18,6 +19,12 @@ export type DurableInput = {
   files?: readonly DurableAttachment[];
   whenBusy?: InputSubmissionDraft["whenBusy"];
 };
+
+export function unavailableDurableModel(ref: NonNullable<AgentChange["model"]>, reason?: string) {
+  const id = `${ref.provider}/${ref.modelId}`;
+  const detail = reason ? `Model unavailable: ${id} (${reason})` : `Model not found: ${id}`;
+  return new KintsugiCoreError("invalid_arguments", `${detail}. Choose an available model below the prompt, then retry.`);
+}
 
 /** Prepare outside journal transactions; Durable owns admission and steering deduplication. */
 export async function submitDurableInput(
@@ -38,7 +45,7 @@ export async function submitDurableInput(
   if (input.images?.length || input.attachmentNotes?.length || input.files?.length) assertNoTemplateAttachments(input.text, await listPromptTemplates(workspaceId));
   const agent = await conversation.agent(context);
   const model = agent.model ? models.getModel(agent.model.provider, agent.model.modelId) : undefined;
-  if (agent.model && !model) throw new Error(`Model not found: ${agent.model.provider}/${agent.model.modelId}`);
+  if (agent.model && !model) throw unavailableDurableModel(agent.model);
   const content: (TextContent | ImageContent)[] = [];
   if (text) content.push({ type: "text", text: await expand(workspaceId, text) });
   for (const image of input.images ?? []) {
