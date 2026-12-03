@@ -385,7 +385,7 @@ const server = Bun.serve<SocketData>({
     const staticResponse = await serveStatic(url.pathname, request);
     if (staticResponse) return staticResponse;
 
-    if (request.method === "POST" && /^\/workspaces\/[^/]+\/(?:(?:properties\/)?devices|reset-agents)$/.test(url.pathname)) server.timeout(request, 0);
+    if (request.method === "POST" && /^\/workspaces\/[^/]+\/(?:(?:properties\/)?devices|properties\/docker|reset-agents)$/.test(url.pathname)) server.timeout(request, 0);
     return await compressDynamicResponse(request, await app.fetch(request));
   },
   websocket: {

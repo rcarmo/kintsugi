@@ -1,7 +1,7 @@
 import { workspaceDeviceChangeSchema } from "@kintsugi/shared/workspace-devices";
 import type { ResourceSnapshot } from "@kintsugi/core/resource-metrics";
 import type { HostMetricId } from "./diagnostics.ts";
-import { workspaceResourceChangeSchema, workspaceMemoryPolicyChangeSchema, workspaceSharedSwapChangeSchema, type WorkspaceMemoryPolicySnapshot, type WorkspaceResourceSnapshot } from "@kintsugi/shared/workspace-resources";
+import { workspaceDockerChangeSchema, workspaceResourceChangeSchema, workspaceMemoryPolicyChangeSchema, workspaceSharedSwapChangeSchema, type WorkspaceMemoryPolicySnapshot, type WorkspaceResourceSnapshot } from "@kintsugi/shared/workspace-resources";
 import { workspaceDiskIdPattern, workspaceDiskSizeSchema, type WorkspaceDiskSnapshot } from "@kintsugi/shared/workspace-disk";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
@@ -33,8 +33,10 @@ const requestSchema = Type.Union([
   Type.Object({ operation: Type.Literal("resource-policy"), action: Type.Literal("configure-swap"), changes: workspaceSharedSwapChangeSchema }, { additionalProperties: false }),
   Type.Object({ operation: Type.Literal("resource-policy"), action: Type.Literal("configure"), changes: workspaceMemoryPolicyChangeSchema }, { additionalProperties: false }),
   Type.Object({ operation: Type.Literal("resources"), action: Type.Optional(Type.Union([Type.Literal("admit"), Type.Literal("park")])), workspaceId: Type.String({ pattern: "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$" }), recover: Type.Optional(Type.Boolean()) }, { additionalProperties: false }),
+  Type.Object({ operation: Type.Literal("resources"), action: Type.Literal("recover"), workspaceId: Type.String({ pattern: "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$" }) }, { additionalProperties: false }),
   Type.Object({ operation: Type.Literal("resources"), action: Type.Literal("devices"), workspaceId: Type.String({ pattern: "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$" }), change: workspaceDeviceChangeSchema }, { additionalProperties: false }),
-  Type.Object({ operation: Type.Literal("resources"), action: Type.Literal("inspect"), workspaceId: Type.String({ pattern: "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$" }) }, { additionalProperties: false }),
+  Type.Object({ operation: Type.Literal("resources"), action: Type.Literal("docker"), workspaceId: Type.String({ pattern: "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$" }), namespace: Type.String({ minLength: 1, maxLength: 255, pattern: "^[^\\0]+$" }), change: workspaceDockerChangeSchema }, { additionalProperties: false }),
+  Type.Object({ operation: Type.Literal("resources"), action: Type.Literal("inspect"), workspaceId: Type.String({ pattern: "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$" }), namespace: Type.Optional(Type.String({ minLength: 1, maxLength: 255, pattern: "^[^\\0]+$" })) }, { additionalProperties: false }),
   Type.Object({ operation: Type.Literal("resources"), action: Type.Literal("configure"), workspaceId: Type.String({ pattern: "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$" }), changes: workspaceResourceChangeSchema }, { additionalProperties: false }),
   Type.Object({ operation: Type.Literal("network"), destinations: Type.Optional(Type.Array(Type.Object({ host: Type.String({ maxLength: 253 }), port: Type.Integer({ minimum: 1, maximum: 65535 }) }, { additionalProperties: false }), { maxItems: 256 })), workspaceId: Type.String({ pattern: "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$" }), mode: networkModeSchema, configuration: networkConfigurationSchema }),
   Type.Object({ operation: Type.Literal("list") }),

@@ -4,7 +4,7 @@ import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { isNotFoundError } from "@kintsugi/core";
 import { workspaceDiskIdPattern, workspaceDiskImageDirectory, workspaceDiskImageSuffix } from "./workspace-disk.ts";
-import { parseSystemVersion, resourcePolicyVersionLabel, resourceControlSystemVersion, workspaceMemoryPolicySystemVersion, workspaceTaskLimitsSystemVersion, workspaceDiskSystemVersion, workspaceDiskResourceVersion, workspaceSwapResourceVersion, workspaceSwapSystemVersion, workspaceResourceDefaultsResourceVersion, workspaceResourceDefaultsSystemVersion, systemVersionLabel } from "./system-version.ts";
+import { parseSystemVersion, resourcePolicyVersionLabel, resourceControlSystemVersion, workspaceMemoryPolicySystemVersion, workspaceTaskLimitsSystemVersion, workspaceDiskSystemVersion, workspaceDiskResourceVersion, workspaceSwapResourceVersion, workspaceSwapSystemVersion, workspaceResourceDefaultsResourceVersion, workspaceResourceDefaultsSystemVersion, workspaceReplacementRecoverySystemVersion, workspaceReplacementRecoveryAppVersion, workspaceReplacementRecoveryAppVersionLabel, systemVersionLabel } from "./system-version.ts";
 
 const markerSchema=Type.Object({version:Type.Integer({minimum:1,maximum:2147483647})},{additionalProperties:false});
 export async function requiredAppResourceStateVersion(appData:string):Promise<number>{
@@ -30,6 +30,24 @@ export async function requiredResourceStateVersion(systemData: string): Promise<
   } catch (error) { if (!isNotFoundError(error)) throw error; }
   return required;
 }
+export async function requiredWorkspaceReplacementSystemVersion(systemData: string): Promise<number> {
+  let entries;
+  try { entries = await readdir(join(systemData, "supervisor", "device-replacements"), { withFileTypes: true }); }
+  catch (error) { if (isNotFoundError(error)) return 0; throw error; }
+  const journals = entries.filter(entry => entry.isFile() && entry.name.endsWith(".json"));
+  if (!journals.length) return 0;
+  for (const journal of journals) {
+    const value = JSON.parse(await readFile(join(systemData, "supervisor", "device-replacements", journal.name), "utf8"));
+    Value.Parse(Type.Object({ source: Type.String({ pattern: "^[0-9a-f]{64}$" }), target: Type.Optional(Type.String({ pattern: "^[0-9a-f]{64}$" })), nonce: Type.String({ pattern: "^[0-9a-f]{32}$" }), previousSnapshot: Type.Optional(Type.String()) }), value);
+  }
+  return workspaceReplacementRecoverySystemVersion;
+}
+
+export function assertWorkspaceReplacementStateCompatible(required: number, appLabels: Readonly<Record<string, string>> | null | undefined, systemLabels: Readonly<Record<string, string>> | null | undefined): void {
+  if (!required) return;
+  if (parseSystemVersion(systemLabels?.[systemVersionLabel]) < required || parseSystemVersion(appLabels?.[workspaceReplacementRecoveryAppVersionLabel]) < workspaceReplacementRecoveryAppVersion) throw Error(`A workspace container replacement is unfinished. Select an App with replacement recovery version ${workspaceReplacementRecoveryAppVersion} and System version ${required}; retry after recovery or keep a compatible pair. No images were replaced.`);
+}
+
 export function assertResourceStateCompatible(required:number,appLabels:Readonly<Record<string,string>>|null|undefined,systemLabels?:Readonly<Record<string,string>>|null):void{
   if(required===0)return;
   const minimumSystem = required >= workspaceResourceDefaultsResourceVersion ? workspaceResourceDefaultsSystemVersion

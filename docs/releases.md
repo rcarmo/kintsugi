@@ -51,17 +51,25 @@ version 0. Version 1 provides the compatibility foundation; version 2 adds optio
 listed-host policies; version 3 adds persistent resource admission and OOM
 containment; version 4 adds the optional installation-wide workspace RAM cap.
 The app minimum stays at 0, with explicit capability-2, capability-3 and capability-4
-gates for listed-host mode, resource controls and the global RAM cap. Version 5 adds editable task defaults and per-workspace process/thread limits. The
-network-policy reader stays at 2; the resource-policy reader is now 3. Configured
+checks for listed-host mode, resource controls and the global RAM cap. Version 5
+adds editable task defaults and per-workspace process/thread limits. Configured
 inspector allocations require reader 1 and System 3; a saved global RAM cap
-requires reader 2 and System 4. Configured task defaults or per-workspace task overrides require reader 3 and System 5. App-only and paired preparation/activation/rollback
-and installer checks reject incompatible targets without resetting configuration.
-Saved custom sources, pins and the retained image-pair protocol are unchanged.
+requires reader 2 and System 4. Configured task defaults or per-workspace task
+overrides require reader 3 and System 5. See `packages/shared/src/system-version.ts`
+for the current feature capabilities and policy reader versions. App-only and
+paired preparation, activation, rollback and installer checks reject incompatible
+targets without resetting configuration. Saved custom sources, pins and the
+retained image-pair protocol are unchanged.
 
-Token telemetry is app-owned and opt-in. It introduces no new System operation or
-compatibility-counter change of its own. The current counters, including the RAM
-policy and task support above, are System 5, app minimum 0, network-policy reader 2 and
-resource-policy reader 3. Updating source does not enable an
+System capability 11 can enable Docker support on a parked workspace. Capability
+12 adds disabling; it does not raise the App minimum. The App checks the required
+capability for the requested direction. Both actions use the same recoverable
+container replacement journal and retain the workspace's parked intent. While a
+change is pending, update and rollback checks require compatible recovery readers.
+Wait for the change to finish before selecting an older App or System that cannot
+recover it.
+
+Token telemetry is app-owned and opt-in. It introduces no new System operation or compatibility-counter change. Updating source does not enable an
 exporter or deploy an installation. Its private configuration/checkpoints live in
 app data and survive app replacement. An app that predates this feature does not export telemetry;
 image rollback is not a settings/checkpoint restore. Provider caching defaults,

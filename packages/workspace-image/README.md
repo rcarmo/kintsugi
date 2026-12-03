@@ -15,7 +15,7 @@ packages/vscode/workspace-image.json
 
 ## Default image
 
-The default workspace image is built from Kintsugi's package `workspace-image.json` files. It includes Docker CLI/daemon packages, Compose, Buildx, and `fuse-overlayfs`. Every workspace starts its own private nested Docker daemon automatically, without repository configuration. Without a shared runtime, the daemon uses `fuse-overlayfs` so inner image builds do not depend on kernel OverlayFS mounts inside the outer container's filesystem. Owned Linux installations use the shared-runtime startup described below. It stops with the workspace container and starts again when the workspace resumes.
+The default workspace image is built from Kintsugi's package `workspace-image.json` files. It includes the Docker CLI and daemon, Compose, Buildx, and `fuse-overlayfs`. Only workspaces with **Docker support** on run a private nested Docker daemon.
 
 In local development, `bun run web` writes a temporary Docker build context under `/tmp`, ensures the deterministic local image tag exists before starting the dev server, and only builds when that image tag is missing from Docker (unless the existing explicit no-cache setting is enabled). This also applies to shared runtimes: an already-cached default is reused by both the dev launcher and its server without another build, publication or pull. Repository Dockerfiles still re-solve their current context. After Kintsugi builds a default or repository image, it starts a non-blocking Docker prune for older unused Kintsugi images of the same kind. Images created after that build began are excluded, and Docker retains images referenced by containers.
 
@@ -27,50 +27,13 @@ ghcr.io/rcarmo/kintsugi-workspace:<hash>
 
 The Kintsugi app image is built with that exact default workspace image reference baked into `/app/.kintsugi-default-workspace-image`.
 
-## Shared-runtime workspace startup
+## Workspace Docker startup and storage
 
-In an installation with a shared Docker connection, new workspaces automatically
-register a private runtime and use the supervised local snapshotter/containerd/
-Docker startup command in the default image. The default image compiles
-`kintsugi-snapshotter` in a separate Go build stage; its source is part of the
-image's content identity. The local listener starts before containerd without
-waiting for its callback socket. Containerd's snapshot proxy points locally;
-content and diff proxies still point to the installation's client socket. Docker becomes ready before workspace startup continues. A
-missing or invalid declared runtime fails visibly; it does not fall back to FUSE.
-Installations without a shared connection retain the original startup path.
+The default init reads `/etc/kintsugi/docker-support`. When support is on, it enables the private `docker.socket`. When support is off, it masks the Docker socket, Docker service and containerd service. Disabling also restores the ordinary unprivileged container runtime. The workspace uses the storage driver selected by its installation.
 
-Each workspace receives a fresh client identity and passes the same installation
-connection to nested Kintsugi processes. Kintsugi running from source inside a
-workspace inherits that connection instead of starting a second adapter. Nesting uses distinct network ranges, with a current limit of 11
-private-runtime levels.
+The private engine stores Docker data in `/data/docker` and containerd data in `/data/containerd` on the workspace's `/data` mount. Parking stops the daemon. Both directions of the [Docker support change](../../docs/deploy-in-workspace/kintsugi.md#change-docker-support-on-an-existing-workspace) rebuild the parked container and reattach this mount. The store is inactive with support off. Re-enabling uses the same store. Deleting the workspace removes its store.
 
-The creator daemon attaches an anonymous volume at
-`/var/lib/kintsugi-private-docker`. Docker's data root, containerd metadata and local
-snapshot backing are all inside it, so nested volumes have disk-backed storage
-rather than being placed in the outer container's writable filesystem. The local
-snapshotter composes private writable/init layers with installation-owned immutable
-image directories, which are mounted read-only at the same absolute path.
-
-Parking preserves the registration and private Docker volume. Deletion removes the
-container with `docker rm --volumes` before retiring its shared client subtree.
-Nested descriptors carry their creator's client identity; descendant aliases and
-unfinished shared uploads are retired too. Failed provisioning uses the same
-cleanup; if it fails, ownership records are retained for a later forced deletion
-rather than discarded. Existing workspace stores are not converted. Recreate old
-workspaces to receive the private volume and nested ownership descriptor.
-
-When the runtime generates a default image, it now uses the same shared builder
-and registry as repository images, while retaining the generated default tag. Already-baked default image references are still pulled normally. The
-standalone `image:build` / `image:publish` release pipeline remains unchanged.
-No new environment variable is required.
-
-Shared installations build repository Dockerfiles with their shared BuildKit worker
-and publish/pull the result by digest. The current build context is always solved,
-so changing COPY inputs cannot be hidden by an existing image tag. Both the context
-`.dockerignore` and Dockerfile-specific ignore files are respected. The selected
-`kintsugi-workspace` base is published once from the creator's Docker store; local
-image names are not assumed to exist in the standalone builder. Native nested
-creators need the `buildctl` client included in new default workspace images.
+The repository image builder has a separate Docker store. Workspace Docker support does not control repository image builds.
 
 ## Repository Dockerfile
 

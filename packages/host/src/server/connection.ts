@@ -23,7 +23,7 @@ export function hostRequest<Command extends HostCommand>(request: Command, socke
       socket.destroy();
     };
     options.signal?.addEventListener("abort", abort, { once: true });
-    socket.setTimeout(request.operation === "resources" && request.action === "devices" ? 770_000 : request.operation === "disk" && request.action !== "inspect" ? 90_000 : 15_000, () => socket.destroy(new Error("Host request timed out")));
+    socket.setTimeout(request.operation === "resources" && (request.action === "devices" || request.action === "docker") ? 770_000 : request.operation === "disk" && request.action !== "inspect" ? 90_000 : 15_000, () => socket.destroy(new Error("Host request timed out")));
     socket.on("connect", () => socket.write(`${JSON.stringify(request)}\n`));
     socket.on("close", () => { options.signal?.removeEventListener("abort", abort); if (!settled) reject(new Error("Host disconnected before responding")); });
     lines.once("line", line => {

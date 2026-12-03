@@ -32,6 +32,30 @@ test("local routing preserves HTTP cookies and WebSocket traffic", async () => {
   } finally { proxy.stop(true); backend.stop(true); }
 });
 
+test("accepted long work returns promptly through the real local ingress while the backend continues", async () => {
+  const completed = Promise.withResolvers<void>();
+  let finishes = 0;
+  const backend = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() {
+    void Bun.sleep(500).then(() => { finishes++; completed.resolve(); });
+    return new Response(null, { status: 202, headers: { location: "/properties/docker" } });
+  } });
+  const proxy = await startLocalIngressForTest(() => backend.port!);
+  const started = performance.now();
+  try {
+    const response = await fetch(`http://127.0.0.1:${proxy.port}/properties/docker`, { method: "POST", headers: { host: `kintsugi.localhost:${proxy.port}` } });
+    expect(response.status).toBe(202);
+    expect(performance.now() - started).toBeLessThan(300);
+    expect(finishes).toBe(0);
+    await completed.promise;
+    expect(finishes).toBe(1);
+  } finally { proxy.stop(true); backend.stop(true); }
+});
+
+async function startLocalIngressForTest(appPort: () => number) {
+  const { startLocalIngress } = await import("./local-ingress.ts");
+  return startLocalIngress(appPort, 0);
+}
+
 test("proxy access exposes only the public UI origin and isolated preview ports", async () => {
   const { proxyTarget } = await import("./local-ingress.ts");
   const config = { origin: "https://agent-host.local", previewPorts: { start: 41000, end: 41009 } };

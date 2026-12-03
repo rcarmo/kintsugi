@@ -35,7 +35,7 @@ test("verification requires both architectures and matching revision labels", as
   const run: Run = async (args) => {
     if (args.includes("{{json .Manifest}}")) return ok(JSON.stringify(manifest));
     const index = manifest.manifests.findIndex((entry) => args.some((arg) => arg.endsWith(entry.digest)));
-    return ok(JSON.stringify({ os: "linux", architecture: architectures[index], config: { Labels: { "org.opencontainers.image.revision": commit, "org.kintsugi.required-system-version": "0", "org.kintsugi.system-version": "0", "eagerly-preload": JSON.stringify([`ghcr.io/rcarmo/kintsugi-workspace:signature@${digest}`]) } } }));
+    return ok(JSON.stringify({ os: "linux", architecture: architectures[index], config: { Labels: { "org.opencontainers.image.revision": commit, "org.kintsugi.required-system-version": "0", "org.kintsugi.system-version": "0", "org.kintsugi.workspace-replacement-recovery-version": "1", "eagerly-preload": JSON.stringify([`ghcr.io/rcarmo/kintsugi-workspace:signature@${digest}`]) } } }));
   };
   expect(await verifyRevision(run, "ref", commit)).toBe(digest);
   await expect(verifyRevision(run, "ref", "wrong-sha")).rejects.toThrow("does not match revision");
@@ -102,7 +102,7 @@ async function scenario(options: { appRequirement?: string; systemVersion?: stri
       }
       if (args.includes("{{json .Image}}")) {
         const index = manifest.manifests.findIndex((entry) => args.some((arg) => arg.endsWith(entry.digest)));
-        return ok(JSON.stringify({ os: "linux", architecture: architectures[index], config: { Labels: { "org.opencontainers.image.revision": commit, "org.kintsugi.required-system-version": options.appRequirement ?? "0", "org.kintsugi.system-version": options.systemVersion ?? "0", "eagerly-preload": JSON.stringify([`ghcr.io/rcarmo/kintsugi-workspace:signature@${digest}`]) } } }));
+        return ok(JSON.stringify({ os: "linux", architecture: architectures[index], config: { Labels: { "org.opencontainers.image.revision": commit, "org.kintsugi.required-system-version": options.appRequirement ?? "0", "org.kintsugi.system-version": options.systemVersion ?? "0", "org.kintsugi.workspace-replacement-recovery-version": "1", "eagerly-preload": JSON.stringify([`ghcr.io/rcarmo/kintsugi-workspace:signature@${digest}`]) } } }));
       }
       if (args[0] === "bun") {
         if (options.buildFailure) throw new Error("build failed");

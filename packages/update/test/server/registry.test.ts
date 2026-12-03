@@ -156,8 +156,8 @@ test("registry planning preserves required and provided compatibility without pu
   const calls: string[] = [];
   const plan = await resolveImage("ghcr.io/example/app:test", async (input) => {
     const url = String(input); calls.push(url);
-    return url.includes("/manifests/") ? Response.json({ config: { digest: "sha256:config" }, layers: [] }, { headers: { "docker-content-digest": imageDigest } }) : Response.json({ os: "linux", architecture: "amd64", config: { Labels: { "org.kintsugi.required-system-version": "2", "org.kintsugi.system-version": "3" } } });
+    return url.includes("/manifests/") ? Response.json({ config: { digest: "sha256:config" }, layers: [] }, { headers: { "docker-content-digest": imageDigest } }) : Response.json({ os: "linux", architecture: "amd64", config: { Labels: { "org.kintsugi.required-system-version": "2", "org.kintsugi.system-version": "3", "org.kintsugi.workspace-replacement-recovery-version": "1" } } });
   }, { os: "linux", architecture: "amd64" });
-  expect(plan).toMatchObject({ reference: `ghcr.io/example/app@${imageDigest}`, requiredSystemVersion: 2, systemVersion: 3 });
+  expect(plan).toMatchObject({ reference: `ghcr.io/example/app@${imageDigest}`, requiredSystemVersion: 2, systemVersion: 3, workspaceReplacementRecoveryVersion: 1 });
   expect(calls).toHaveLength(2);
 });

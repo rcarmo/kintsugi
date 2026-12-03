@@ -74,9 +74,9 @@ Kintsugi container -> 127.0.0.1:<published-port> -> workspace container
 
 Do not run the Kintsugi container on Docker's default bridge network for this model. In that case `127.0.0.1` would be the Kintsugi container itself, not the Docker host.
 
-### Kintsugi in an Kintsugi workspace
+### Kintsugi in a Kintsugi workspace
 
-An Kintsugi development server in a workspace uses that workspace's nested Docker daemon. Its inner workspace gateway ports are still published on the surrounding workspace's loopback interface, so the inner server can reach them normally.
+A Kintsugi development server in a workspace uses that workspace's nested Docker daemon. The workspace needs [Docker support](deploy-in-workspace/kintsugi.md#change-docker-support-on-an-existing-workspace) on. Inner workspace gateway ports are published on the surrounding workspace's loopback interface, so the inner server can reach them.
 
 Browser-facing app identity is independent from an active listener. A stable canonical app link retains a logical browser-origin assignment while listeners and external publication are leased only while the app is active. Origin assignments are never transferred to another app, preventing stale addresses and browser storage from crossing app identities. In a nested Kintsugi, the inner ingress leases a local origin reachable through the surrounding workspace’s gateway and redirects through that workspace's canonical app route. The outer ingress then supplies the browser-reachable origin. This preserves root-relative URLs and WebSockets without keeping inactive listeners or externally published resources alive.
 

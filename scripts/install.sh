@@ -817,6 +817,18 @@ if (operation === 'auth-check') {
     if (images.some(entry => entry.isFile() && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}\.ext4$/.test(entry.name))) version = 4;
   }
   process.stdout.write(String(version)+"\n");
+} else if (operation === 'replacement-data-version') {
+  let journals;
+  try { journals = await fs.readdir('/data/supervisor/device-replacements', {withFileTypes:true}); }
+  catch(error) { if(error.code === 'ENOENT') { process.stdout.write("0\n"); } else throw error; }
+  if (journals) {
+    const files = journals.filter(entry => entry.isFile() && entry.name.endsWith('.json'));
+    for (const file of files) {
+      const value = await read('/data/supervisor/device-replacements/'+file.name);
+      if (!value || !/^[0-9a-f]{64}$/.test(value.source ?? '') || !/^[0-9a-f]{32}$/.test(value.nonce ?? '') || (value.target !== undefined && !/^[0-9a-f]{64}$/.test(value.target))) throw Error('Invalid pending workspace replacement journal');
+    }
+    process.stdout.write(files.length ? "10\n" : "0\n");
+  }
 } else if (operation === 'network-data-version') {
   const policies = await read('/data/supervisor/workspace-networks.json');
   let required = Object.values(policies).some(policy => policy && typeof policy === 'object' && policy.mode === 'hosts') ? 2 : 0;
@@ -944,6 +956,8 @@ case "$action" in
       case "$network_data_version" in 0|2) ;; *) fail "Invalid network policy compatibility state; nothing was replaced" ;; esac
       resource_data_version="$(release_plan "$old_system_image" resource-data-version 2>>"$log_file")" || fail "Cannot verify resource policy compatibility; nothing was replaced"
       case "$resource_data_version" in 0|1|2|3|4|5|6) ;; *) fail "Resource settings require a newer installer; nothing was replaced" ;; esac
+      replacement_data_version="$(release_plan "$old_system_image" replacement-data-version 2>>"$log_file")" || fail "Cannot verify pending workspace replacement compatibility; nothing was replaced"
+      case "$replacement_data_version" in 0|10) ;; *) fail "Pending workspace replacement state requires a newer installer; nothing was replaced" ;; esac
       plan_operation=plan; if [ "$action" = rollback ]; then plan_operation=rollback-plan; fi
       plan="$(release_plan "$old_system_image" "$plan_operation" 2>>"$log_file")" || fail "Cannot read the saved release source; nothing was replaced"
       plan_fields=(); while IFS= read -r field; do plan_fields+=("$field"); done <<<"$plan"
@@ -1110,6 +1124,7 @@ UPDATER_TMPFILES
       fi
       if [ "$action" = rollback ]; then
         pinned_app="$app_image"
+        if [ "${replacement_data_version:-0}" -gt 0 ] && [ "$(docker inspect --format '{{.State.Running}}' "$system_name")" != true ]; then run_quiet "Starting System to validate pending workspace replacement" docker start "$system_name"; fi
         if [ "$storage_driver" = overlayfs ]; then
           [ "$(docker inspect --format '{{.State.Running}}' "$system_name")" = true ] || run_quiet "Starting System to validate rollback images" docker start "$system_name"
           pinned_app="$(prepare_installed_app 2>>"$log_file")" || fail "Previous images do not support overlayfs; nothing was replaced"
@@ -1133,6 +1148,12 @@ UPDATER_TMPFILES
       fi
       # Offline recovery is allowed only with a compatible System; it validates app/data before activation.
     fi
+    if [ "$installed" -eq 1 ] && [ "${replacement_data_version:-0}" -gt 0 ]; then
+      replacement_system_version="$(docker image inspect --format '{{index .Config.Labels "org.kintsugi.system-version"}}' "$system_image")"
+      [[ "$replacement_system_version" =~ ^[0-9]+$ ]] && [ "$replacement_system_version" -ge "$replacement_data_version" ] || fail "An unfinished workspace replacement requires a System that can recover replacement journals; nothing was replaced"
+      replacement_app_version="$(docker exec "$system_name" docker image inspect --format '{{index .Config.Labels "org.kintsugi.workspace-replacement-recovery-version"}}' "$pinned_app")" || fail "Cannot inspect App replacement-recovery compatibility; nothing was replaced"
+      [[ "$replacement_app_version" =~ ^[0-9]+$ ]] && [ "$replacement_app_version" -ge 1 ] || fail "An unfinished workspace replacement requires an App that can recover and rediscover staged containers; nothing was replaced"
+    fi
     if [ "$installed" -eq 1 ] && [ "${resource_data_version:-0}" -gt 0 ]; then
       resource_system_version="$(docker image inspect --format '{{index .Config.Labels "org.kintsugi.system-version"}}' "$system_image")"
       required_resource_system=3
@@ -1149,7 +1170,11 @@ UPDATER_TMPFILES
     if [ "$installed" -eq 1 ]; then
       was_running="$(docker inspect --format '{{.State.Running}}' "$system_name")"
       run_quiet "Stopping Kintsugi services" docker stop --time 120 "$system_name"
-      # Confirm the preflight against quiesced data, before removing the old container.
+      # Confirm both preflights against quiesced data, before removing the old container.
+      if ! final_replacement_version="$(release_plan "$old_system_image" replacement-data-version 2>>"$log_file")" || [ "$final_replacement_version" != "$replacement_data_version" ]; then
+        if [ "$was_running" = true ]; then run_quiet "Restarting the unchanged Kintsugi services" docker start "$system_name"; fi
+        fail "Pending workspace replacement state changed during the update. No images were replaced; retry the operation."
+      fi
       if ! final_resource_version="$(release_plan "$old_system_image" resource-data-version 2>>"$log_file")" || [ "$final_resource_version" != "$resource_data_version" ]; then
         if [ "$was_running" = true ]; then run_quiet "Restarting the unchanged Kintsugi services" docker start "$system_name"; fi
         fail "Workspace resource settings changed or could not be verified during the update. No images were replaced; retry the operation."
