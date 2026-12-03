@@ -138,6 +138,11 @@ test("disabling Docker accepts an originally privileged workspace but refuses un
   const security: string[] = [];
   const original = { ...fixture(), HostConfig: { ...fixture().HostConfig, Privileged: true, SecurityOpt: security } };
   expect(dockerDisableReplacementConfiguration(original, id, nonce, "private-snapshot").body.HostConfig).toMatchObject({ Privileged: false, SecurityOpt: ["writable-cgroups=true"] });
+  const enginePrivileged = { ...original, HostConfig: { ...original.HostConfig, SecurityOpt: ["label=disable"], MaskedPaths: null, ReadonlyPaths: null } };
+  const stock = dockerDisableReplacementConfiguration(enginePrivileged, id, nonce, "private-snapshot");
+  expect(stock.body.HostConfig).toMatchObject({ Privileged: false, SecurityOpt: ["writable-cgroups=true"] });
+  expect(stock.body.HostConfig.MaskedPaths).toBeUndefined();
+  expect(stock.body.HostConfig.ReadonlyPaths).toBeUndefined();
   for (const change of [
     { SecurityOpt: ["seccomp=unconfined"] },
     { CapAdd: ["ALL"] },
@@ -207,7 +212,7 @@ for (const enabled of [true, false]) test(`Docker ${enabled ? "enable" : "disabl
     return new Response(null, { status: 404 });
   } });
   try {
-    const replacement = createWorkspaceDeviceReplacer({ directory, socket });
+    const replacement = createWorkspaceDeviceReplacer({ directory, socket, readContainerFile: async () => readFile(join(process.cwd(), "packages/workspace-image/rootfs/usr/local/bin/kintsugi-workspace-init"), "utf8") });
     if (!enabled) source.HostConfig.Privileged = true;
     await replacement.admitDocker(id, source.Id, enabled);
     const journal = JSON.parse(await readFile(join(directory, `${id}.json`), "utf8"));
@@ -312,7 +317,7 @@ test("Docker replacement copies disabled support onto an unprivileged target and
     if (url.pathname === "/containers/create") {
       // SAFETY: This fixture accepts only the replacement body from this unit test.
       const body = await request.json() as ReturnType<typeof fixture>["HostConfig"] & { Image: string; Labels: Record<string, string>; Entrypoint: string[]; Cmd: string[]; HostConfig: ReturnType<typeof fixture>["HostConfig"]; };
-      const target = { ...source, Id: "b".repeat(64), Name: `/${url.searchParams.get("name")}`, Image: body.Image, Config: { ...source.Config, Labels: body.Labels, Entrypoint: body.Entrypoint, Cmd: body.Cmd }, HostConfig: body.HostConfig };
+      const target = { ...source, Id: "b".repeat(64), Name: `/${url.searchParams.get("name")}`, Image: body.Image, Config: { ...source.Config, Labels: body.Labels, Entrypoint: body.Entrypoint, Cmd: body.Cmd }, HostConfig: body.HostConfig.Privileged ? body.HostConfig : { ...body.HostConfig, MaskedPaths: ["/proc/acpi", "/proc/asound", "/proc/interrupts", "/proc/kcore", "/proc/keys", "/proc/latency_stats", "/proc/sched_debug", "/proc/scsi", "/proc/timer_list", "/proc/timer_stats", "/sys/devices/virtual/powercap", "/sys/firmware"], ReadonlyPaths: ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"] } };
       containers.set(target.Id, target);
       return Response.json({ Id: target.Id }, { status: 201 });
     }
@@ -326,11 +331,11 @@ test("Docker replacement copies disabled support onto an unprivileged target and
     return new Response(null, { status: 204 });
   } });
   try {
-    const replacement = createWorkspaceDeviceReplacer({ directory, socket, copy: async (input, destination) => { copies.push([await Bun.file(input).text(), destination]); } });
+    const replacement = createWorkspaceDeviceReplacer({ directory, socket, readContainerFile: async () => readFile(join(process.cwd(), "packages/workspace-image/rootfs/usr/local/bin/kintsugi-workspace-init"), "utf8"), copy: async (input, destination) => { copies.push([await Bun.file(input).text(), destination]); } });
     await replacement.disableDocker(id, source.Id);
     expect(copies).toEqual([["disabled\n\n", `${"b".repeat(64)}:/etc/kintsugi/docker-support`]]);
     const target = [...containers.values()][0];
-    expect(target?.HostConfig).toMatchObject({ Privileged: false, SecurityOpt: ["writable-cgroups=true"] });
+    expect(target?.HostConfig).toMatchObject({ Privileged: false, SecurityOpt: ["writable-cgroups=true"], MaskedPaths: ["/proc/acpi", "/proc/asound", "/proc/interrupts", "/proc/kcore", "/proc/keys", "/proc/latency_stats", "/proc/sched_debug", "/proc/scsi", "/proc/timer_list", "/proc/timer_stats", "/sys/devices/virtual/powercap", "/sys/firmware"], ReadonlyPaths: ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"] });
     expect(target?.Name).toBe(`/kintsugi-${id}`);
     expect(target?.Config.Entrypoint).toEqual(["/usr/local/bin/kintsugi-workspace-init"]);
   } finally { await engine.stop(true); await rm(directory, { recursive: true, force: true }); }
@@ -355,7 +360,11 @@ for (const collision of ["parent", "helper", "unit"] as const) test(`Docker repl
       candidate.Name = `/${url.searchParams.get("name")}`;
       candidate.Image = body.Image;
       candidate.Config = { ...source.Config, Labels: body.Labels, Entrypoint: body.Entrypoint, Cmd: body.Cmd };
-      candidate.HostConfig = body.HostConfig;
+      candidate.HostConfig = body.HostConfig.Privileged ? body.HostConfig : {
+        ...body.HostConfig,
+        MaskedPaths: ["/proc/acpi", "/proc/asound", "/proc/interrupts", "/proc/kcore", "/proc/keys", "/proc/latency_stats", "/proc/sched_debug", "/proc/scsi", "/proc/timer_list", "/proc/timer_stats", "/sys/devices/virtual/powercap", "/sys/firmware"],
+        ReadonlyPaths: ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"],
+      };
       containers.set(candidate.Id, candidate);
       return Response.json({ Id: candidate.Id }, { status: 201 });
     }

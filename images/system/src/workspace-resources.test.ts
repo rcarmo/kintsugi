@@ -651,6 +651,7 @@ test("background Docker enablement waits for durable admission before acknowledg
   await admissionEntered.promise;
   await Bun.sleep(5);
   expect(acknowledged).toBe(false);
+  expect((await control.inspect("a")).containerChange).toEqual({ direction: "enable", pending: true });
   expect(admissions).toBe(1);
   expect(continuations).toBe(0);
   admissionRelease.resolve();
@@ -757,8 +758,11 @@ test("failed background Docker enablement is reported without an automatic retry
   const source = f.containers[0]!;
   source.Id = "a".repeat(64);
   await controlPark(f, "a");
-  let conversions = 0;
-  const control = f.create(0, true, undefined, undefined, undefined, undefined, async () => { conversions++; throw new Error("fixture replacement refused"); });
+  let conversions = 0, pending = false;
+  const control = f.create(0, true, undefined, undefined, undefined, undefined, undefined,
+    async () => pending, async () => { pending = false; }, async () => pending ? ["a"] : [],
+    async () => {}, async () => { conversions++; throw new Error("fixture replacement refused"); },
+  );
   await control.beginEnableDocker("a", "host", { containerId: source.Id, confirm: "enable-docker-support" });
   for (let attempt = 0; attempt < 50; attempt++) {
     const snapshot = await control.inspect("a");
@@ -767,6 +771,8 @@ test("failed background Docker enablement is reported without an automatic retry
   }
   expect((await control.inspect("a")).containerChange).toEqual({ direction: "enable", pending: false, failure: "fixture replacement refused" });
   expect(conversions).toBe(1);
+  pending = true;
+  expect((await control.inspect("a")).containerChange).toBeUndefined();
 }));
 
 test("disable and re-enable pass explicit direction through durable admission and continuation", () => fixture(async f => {
