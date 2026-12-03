@@ -437,11 +437,12 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
       if (deviceChanges.has(workspaceId)) {
         return serialize("resources", async () => {
           const activeNamespace = activeIdentities.get(workspaceId);
-          if (activeNamespace === undefined || namespace !== undefined && namespace !== activeNamespace || await identityRetired(activeNamespace, workspaceId)) throw new Error("Workspace identity is no longer active in the requested namespace");
           await load();
           const all = await containers();
           const current = all.find(container => idOf(container) === workspaceId);
-          if (current && current.Config.Labels?.["com.kintsugi.namespace"] !== activeNamespace) throw new Error("Workspace ownership changed during container replacement");
+          const authoritativeNamespace = current?.Config.Labels?.["com.kintsugi.namespace"] ?? activeNamespace;
+          if (activeNamespace !== undefined && current && current.Config.Labels?.["com.kintsugi.namespace"] !== activeNamespace) throw new Error("Workspace ownership changed during container replacement");
+          if (authoritativeNamespace === undefined || namespace !== undefined && namespace !== authoritativeNamespace || await identityRetired(authoritativeNamespace, workspaceId)) throw new Error("Workspace identity is no longer active in the requested namespace");
           const active = activeSnapshots.get(workspaceId);
           if (active && !current) return { ...active, containerChange: { pending: true as const } };
           if (!current) throw new Error("Workspace container replacement is in progress");
@@ -580,8 +581,24 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
         admitted = true;
         if (background) dockerChangeStates.set(workspaceId, { pending: true });
         admission.resolve();
-        await continueAccepted(workspaceId, containerId);
-        return containerId;
+        try {
+          await continueAccepted(workspaceId, containerId);
+          if (owner && dockerTransitionOwners.get(workspaceId) === owner) {
+            activeSnapshots.delete(workspaceId);
+            activeIdentities.delete(workspaceId);
+            dockerTransitionOwners.delete(workspaceId);
+            dockerChangeStates.delete(workspaceId);
+          }
+          return containerId;
+        } catch (error) {
+          if (owner && dockerTransitionOwners.get(workspaceId) === owner) {
+            activeSnapshots.delete(workspaceId);
+            activeIdentities.delete(workspaceId);
+            dockerTransitionOwners.delete(workspaceId);
+            dockerChangeStates.set(workspaceId, { pending: false, failure: error instanceof Error ? error.message : String(error) });
+          }
+          throw error;
+        }
       }).catch(error => {
         if (background && !admitted) {
           if (owner && dockerTransitionOwners.get(workspaceId) === owner) {
@@ -599,21 +616,7 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
       // Validation and durable journal/marker fsync finish before this resolves.
       try { await admission.promise; }
       catch (error) { await operation.catch(() => undefined); throw error; }
-      void operation.then(() => {
-        if (owner && dockerTransitionOwners.get(workspaceId) === owner) {
-          activeSnapshots.delete(workspaceId);
-          activeIdentities.delete(workspaceId);
-          dockerTransitionOwners.delete(workspaceId);
-          dockerChangeStates.delete(workspaceId);
-        }
-      }, error => {
-        if (owner && dockerTransitionOwners.get(workspaceId) === owner) {
-          activeSnapshots.delete(workspaceId);
-          activeIdentities.delete(workspaceId);
-          dockerTransitionOwners.delete(workspaceId);
-          dockerChangeStates.set(workspaceId, { pending: false, failure: error instanceof Error ? error.message : String(error) });
-        }
-      });
+      void operation.catch(() => undefined);
       return null;
     },
     async beginEnableDocker(workspaceId: string, namespace: string, input: WorkspaceDockerEnable) {

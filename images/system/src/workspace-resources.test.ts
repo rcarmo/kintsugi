@@ -660,8 +660,11 @@ test("background Docker enablement waits for durable admission before acknowledg
   await expect(control.beginEnableDocker("a", "host", { containerId: source.Id, confirm: "enable-docker-support" })).rejects.toThrow("already in progress");
   expect((await control.inspect("a")).containerChange).toEqual({ pending: true });
   expect(continuations).toBe(1);
+  const successor = control.beginEnableDocker("a", "host", { containerId: source.Id, confirm: "enable-docker-support" });
   continuationRelease.resolve();
+  await expect(successor).rejects.toThrow("already in progress");
   await Bun.sleep(5);
+  expect((await control.inspect("a")).containerChange).toBeUndefined();
 
   source.State.Running = true;
   const invalid = f.create(0, true, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
