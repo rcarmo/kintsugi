@@ -411,11 +411,14 @@ test("Docker replacement copies disabled support onto an unprivileged target and
   } finally { await engine.stop(true); await rm(directory, { recursive: true, force: true }); }
 });
 
-for (const collision of ["parent", "helper", "unit"] as const) test(`Docker replacement refuses a ${collision} destination collision before retirement`, async () => {
+for (const collision of ["parent", "helper", "unit", "historical-helper", "tmpfs-helper"] as const) test(`Docker replacement refuses a ${collision} destination collision before retirement`, async () => {
   const directory = await mkdtemp(join(tmpdir(), "kintsugi-docker-destination-collision-"));
   const socket = join(directory, "docker.sock");
-  const source = { ...fixture(), Name: `/kintsugi-${id}`, HostConfig: { ...fixture().HostConfig, Privileged: collision === "unit" }, Config: { ...fixture().Config, Entrypoint: collision === "unit" ? [`/usr/local/bin/.kintsugi-enable-docker-${nonce}`] : fixture().Config.Entrypoint, Cmd: collision === "unit" ? [] : fixture().Config.Cmd } };
-  const candidate = { ...source, Id: "b".repeat(64), Name: "", HostConfig: { ...source.HostConfig, Privileged: collision !== "unit" }, Config: { ...source.Config, Labels: {} } };
+  const convertedDisable = ["unit", "historical-helper", "tmpfs-helper"].includes(collision);
+  const source = { ...fixture(), Name: `/kintsugi-${id}`, HostConfig: { ...fixture().HostConfig, Privileged: convertedDisable }, Config: { ...fixture().Config, Entrypoint: convertedDisable ? [`/usr/local/bin/.kintsugi-enable-docker-${nonce}`] : fixture().Config.Entrypoint, Cmd: convertedDisable ? [] : fixture().Config.Cmd } };
+  const candidate = { ...source, Id: "b".repeat(64), Name: "", HostConfig: { ...source.HostConfig, Privileged: !["unit", "historical-helper", "tmpfs-helper"].includes(collision) }, Config: { ...source.Config, Labels: {} } };
+  if (collision === "historical-helper") source.Mounts.push({ Type: "volume", Destination: `/usr/local/bin/.kintsugi-enable-docker-${nonce}`, Name: "mounted-helper", RW: true });
+  if (collision === "tmpfs-helper") source.HostConfig.Tmpfs = { [`/usr/local/bin/.kintsugi-enable-docker-${nonce}`]: "" };
   const containers = new Map([[source.Id, source]]);
   let copied = false;
   const engine = Bun.serve({ unix: socket, async fetch(request) {
@@ -463,9 +466,9 @@ for (const collision of ["parent", "helper", "unit"] as const) test(`Docker repl
   } });
   try {
     const standardBootstrap = await readFile(join(process.cwd(), "packages/workspace-image/rootfs/usr/local/bin/kintsugi-workspace-init"), "utf8");
-    const replacement = createWorkspaceDeviceReplacer({ directory, socket, copy: async () => { copied = true; }, readContainerFile: collision === "unit" ? async (_container, path) => path === "/usr/local/bin/kintsugi-workspace-init" ? standardBootstrap : dockerMigrationEntrypointScript(`/etc/kintsugi/.kintsugi-docker-migration-${nonce}`) : async (_container, path) => path === "/usr/local/bin/kintsugi-workspace-init" ? standardBootstrap : "" });
-    const operation = collision === "unit" ? replacement.disableDocker(id, source.Id) : replacement.enableDocker(id, source.Id);
-    await expect(operation).rejects.toThrow(collision === "parent" ? "Unsafe replacement destination parent" : collision === "unit" ? "custom unit" : "already exists");
+    const replacement = createWorkspaceDeviceReplacer({ directory, socket, copy: async () => { copied = true; }, readContainerFile: convertedDisable ? async (_container, path) => path === "/usr/local/bin/kintsugi-workspace-init" ? standardBootstrap : dockerMigrationEntrypointScript(`/etc/kintsugi/.kintsugi-docker-migration-${nonce}`) : undefined });
+    const operation = convertedDisable ? replacement.disableDocker(id, source.Id) : replacement.enableDocker(id, source.Id);
+    await expect(operation).rejects.toThrow(collision === "parent" ? "Unsafe replacement destination parent" : collision === "unit" ? "custom unit" : collision === "historical-helper" || collision === "tmpfs-helper" ? "mount overlaps" : "already exists");
     expect(copied).toBe(false);
     expect([...containers.values()].map(container => container.Id)).toEqual([source.Id]);
     expect(await replacement.pending(id)).toBe(false);

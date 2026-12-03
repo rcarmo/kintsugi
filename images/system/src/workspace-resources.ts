@@ -469,7 +469,9 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
           if (deviceChanges.get(workspaceId)?.token !== reservation.token) return readCurrent();
           if (active && !current) return { ...active, containerChange: { direction, pending: true as const } };
           if (!current) throw new Error("Workspace container replacement is in progress");
-          return { ...await snapshot(current, all), containerChange: { direction, pending: true as const } };
+          const sampled = await snapshot(current, all);
+          if (deviceChanges.get(workspaceId)?.token !== reservation.token) return readCurrent();
+          return { ...sampled, containerChange: { direction, pending: true as const } };
         });
       }
       return workspaceTransition(workspaceId, async () => serialize("resources",async()=>{ await load(); await recoverPendingContainerChange(workspaceId); const all=await containers(),c=all.find(c=>idOf(c)===workspaceId);if(!c)throw Error("Workspace resource target not found");if(namespace !== undefined && (c.Config.Labels?.["com.kintsugi.namespace"] !== namespace || await identityRetired(namespace,workspaceId))) throw Error("Workspace identity is no longer active in the requested namespace");return snapshot(c,all); }));

@@ -124,7 +124,6 @@ function configureReplacement(container: Container, id: string, replacement: Wor
       || objectList(host.Devices).length > 0;
     if (hasGrant) throw new Error("Remove limited GPU and USB grants before changing Docker support");
     const migrationPaths = ["/usr/local/bin/kintsugi-workspace-init", "/etc/kintsugi/docker-support", `/etc/kintsugi/.kintsugi-docker-migration-${nonce}`, `/usr/local/bin/.kintsugi-enable-docker-${nonce}`, "/etc/systemd/system/docker.socket", "/etc/systemd/system/docker.service", "/etc/systemd/system/containerd.service"];
-    if (container.Mounts.some(({ Destination: mounted }) => migrationPaths.some(path => mounted === "/" || path === mounted || path.startsWith(`${mounted}/`)))) throw new Error("A workspace mount overlaps the Docker support transition files");
     const startup = "/usr/local/bin/kintsugi-workspace-init";
     const convertedStartup = `/usr/local/bin/.kintsugi-enable-docker-${nonce}`;
     const entrypoint = containerConfig.Entrypoint;
@@ -135,6 +134,8 @@ function configureReplacement(container: Container, id: string, replacement: Wor
       && /^\/usr\/local\/bin\/\.kintsugi-enable-docker-[a-f0-9]{32}$/.test(String(entrypoint[0]))
       && Array.isArray(command) && command.length === 0;
     if (!replacement.enabled && convertedMatch && Array.isArray(entrypoint)) migrationPaths.push(String(entrypoint[0]));
+    const mountedDestinations = [...container.Mounts.map(({ Destination }) => Destination), ...(isJsonObject(host.Tmpfs) ? Object.keys(host.Tmpfs) : [])];
+    if (mountedDestinations.some(mounted => migrationPaths.some(path => mounted === "/" || path === mounted || path.startsWith(`${mounted}/`)))) throw new Error("A workspace mount overlaps the Docker support transition files");
     if (replacement.enabled) {
       if (container.HostConfig.Privileged) throw new Error("Docker support is already enabled");
       if (!standardStartup) throw new Error("This workspace uses an unsupported startup command; Docker support was not changed");

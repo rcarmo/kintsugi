@@ -778,6 +778,31 @@ test("background Docker enablement acknowledges after admission and exposes pend
   expect(conversions).toBe(1);
 }));
 
+test("an inspect that settles during sampled snapshot returns authoritative state instead of stale pending", () => fixture(async f => {
+  const source = f.containers[0]!;
+  source.Id = "a".repeat(64);
+  await controlPark(f, "a");
+  const converting = Promise.withResolvers<void>();
+  const releaseConversion = Promise.withResolvers<void>();
+  const sampleGate = Promise.withResolvers<void>();
+  const control = f.create(0, true, undefined, undefined, undefined, undefined, async () => {
+    converting.resolve();
+    await releaseConversion.promise;
+    source.HostConfig.Privileged = true;
+  });
+  await control.beginEnableDocker("a", "host", { containerId: source.Id, confirm: "enable-docker-support" });
+  await converting.promise;
+  const sampleEntered = f.pauseNextSample(sampleGate.promise);
+  const inspecting = control.inspect("a");
+  await sampleEntered;
+  releaseConversion.resolve();
+  await Bun.sleep(5);
+  sampleGate.resolve();
+  const result = await inspecting;
+  expect(result.dockerSupport).toBe("enabled");
+  expect(result.containerChange).toBeUndefined();
+}));
+
 test("an inspect that spans terminal settlement returns authoritative state instead of stale pending", () => fixture(async f => {
   const source = f.containers[0]!;
   source.Id = "a".repeat(64);
