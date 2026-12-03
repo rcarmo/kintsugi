@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { workspaceBaseImageLabel, workspaceDeviceAuthorizationLabel, workspaceDeviceBackupPrefix, workspaceDeviceCandidatePrefix, workspaceDeviceVolumesLabel, workspaceGpuCdiLabel, workspaceGpuLabel } from "../../../packages/shared/src/workspace-devices.ts";
@@ -34,6 +35,11 @@ test("attaching to an existing ordinary workspace preserves Docker configuration
     { Type: "volume", Source: "implicit-image-volume", Target: "/config", ReadOnly: true, VolumeOptions: { NoCopy: true } },
   ]);
   expect(original.HostConfig.Mounts[0]).toEqual({ Type: "volume", Target: "/data" });
+});
+
+test("the packaged standard workspace bootstrap hash matches the downgrade invariant", async () => {
+  const standard = await readFile(join(process.cwd(), "packages/workspace-image/rootfs/usr/local/bin/kintsugi-workspace-init"));
+  expect(createHash("sha256").update(standard).digest("hex")).toBe("e8a417350ec633a6c00f294b52ac33f05add9f4a82e91c7a2dbf8fafdac642b3");
 });
 
 test("Docker archive stat values use Go mode bits, including the pinned Engine receipt", () => {
@@ -137,12 +143,17 @@ test("disable admission reads only a bounded regular executable bootstrap archiv
   const socket = join(directory, "docker.sock");
   const source = { ...fixture(), Name: `/kintsugi-${id}`, HostConfig: { ...fixture().HostConfig, Privileged: true, SecurityOpt: ["label=disable"] } };
   const standard = await readFile(join(process.cwd(), "packages/workspace-image/rootfs/usr/local/bin/kintsugi-workspace-init"), "utf8");
-  let mode = 33261;
+  let mode = 33261, oversized = false;
   const engine = Bun.serve({ unix: socket, fetch(request) {
     const url = new URL(request.url);
     if (url.pathname === `/containers/${source.Id}/json`) return Response.json(source);
     if (request.method === "HEAD" && url.pathname.endsWith("/archive")) return new Response(null, { headers: { "X-Docker-Container-Path-Stat": btoa(JSON.stringify({ name: "kintsugi-workspace-init", mode })) } });
-    if (url.pathname.endsWith("/archive")) return new Response(tarFile(standard));
+    if (url.pathname.endsWith("/archive")) {
+      if (!oversized) return new Response(tarFile(standard));
+      return new Response(new ReadableStream({
+        pull(controller) { controller.enqueue(new Uint8Array(160 * 1024)); },
+      }));
+    }
     return new Response(null, { status: 404 });
   } });
   try {
@@ -151,6 +162,8 @@ test("disable admission reads only a bounded regular executable bootstrap archiv
     await replacement.recover(id);
     mode = 134218239;
     await expect(replacement.admitDocker(id, source.Id, false)).rejects.toThrow("non-regular or non-executable");
+    mode = 33261; oversized = true;
+    await expect(replacement.admitDocker(id, source.Id, false)).rejects.toThrow("too large");
   } finally { await engine.stop(true); await rm(directory, { recursive: true, force: true }); }
 });
 
@@ -204,7 +217,8 @@ test("disabling Docker accepts an originally privileged workspace but refuses un
     { PidMode: "container:peer" },
     { IpcMode: "container:peer" },
     { Runtime: "custom" },
-  ]) expect(() => dockerDisableReplacementConfiguration({ ...original, HostConfig: { ...original.HostConfig, ...change } }, id, nonce, "snapshot")).toThrow(/privilege|namespace|capabilit|group|sysctl|downgrade/i);
+    { NetworkMode: "kintsugi-workspace-peer" },
+  ]) expect(() => dockerDisableReplacementConfiguration({ ...original, HostConfig: { ...original.HostConfig, ...change } }, id, nonce, "snapshot")).toThrow(/privilege|namespace|network|capabilit|group|sysctl|downgrade/i);
   expect(() => dockerDisableReplacementConfiguration({ ...original, Config: { ...original.Config, Entrypoint: ["/custom/init"] } }, id, nonce, "snapshot")).toThrow("unsupported startup");
   expect(() => dockerDisableReplacementConfiguration({ ...original, Mounts: [...original.Mounts, { Type: "bind", Source: "/host/root", Destination: "/work", RW: true }] }, id, nonce, "snapshot")).toThrow("unsupported host bind");
   expect(() => dockerDisableReplacementConfiguration({ ...original, Mounts: [...original.Mounts, { Type: "bind", Source: "/data/app/unknown", Destination: "/host", RW: true }] }, id, nonce, "snapshot")).toThrow("unsupported host bind destination");

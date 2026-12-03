@@ -602,6 +602,10 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
           const conflict = deviceEvidence(container, entry(container));
           if (conflict) throw new Error(`Remove the existing ${conflict} before changing Docker support`);
           const savedSnapshot = background ? await snapshot(container, all) : undefined;
+          const reservation = deviceChanges.get(workspaceId);
+          if (!reservation || reservation.token !== token) throw new Error("The workspace container change changed owners before admission");
+          const authoritative = (await containers()).find(candidate => idOf(candidate) === workspaceId);
+          if (!authoritative || authoritative.Id !== container.Id || authoritative.Config.Labels?.["com.kintsugi.namespace"] !== namespace || authoritative.HostConfig.Privileged !== container.HostConfig.Privileged || authoritative.State.Running || await identityRetired(namespace, workspaceId)) throw new Error("The workspace container changed before Docker admission");
           entry(container).desiredRunning = false;
           await saveDurable();
           if (savedSnapshot) activeSnapshots.set(workspaceId, savedSnapshot);

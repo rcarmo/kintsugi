@@ -21,6 +21,7 @@ async function setup() {
   const directory = await mkdtemp(join(tmpdir(), "kintsugi-resource-control-")); const file = join(directory, "state.json");
   const containers = [container("a"),container("b"),container("c"),container("d")];
   let time = 1000; let failUpdate=false; const kills = new Map<string,number>(); const failStops = new Set<string>(); const parked: string[] = []; const calls: string[][] = [];
+  let sampleGate: Promise<void> | undefined, sampleEntered: ReturnType<typeof Promise.withResolvers<void>> | undefined;
   let inspectionGate: Promise<void> | undefined, inspectionEntered: ReturnType<typeof Promise.withResolvers<void>> | undefined;
   async function docker(...args: string[]) {
     calls.push(args);
@@ -35,8 +36,9 @@ async function setup() {
     if (args[0] === "update") { if(args.includes("--memory")) c.HostConfig.Memory = Number(args[args.indexOf("--memory")+1]); if(args.includes("--memory-swap")) c.HostConfig.MemorySwap = Number(args[args.indexOf("--memory-swap")+1]); if(args.includes("--cpus")) c.HostConfig.NanoCpus = Number(args[args.indexOf("--cpus")+1])*1e9; if(args.includes("--pids-limit")) c.HostConfig.PidsLimit = Number(args[args.indexOf("--pids-limit")+1]); return c.Id; }
     throw Error("Unexpected Docker operation");
   }
-  const create = (swap = 0, swapSupported = true, usbGrantCurrent?: Parameters<typeof createWorkspaceResourceControl>[0]["usbGrantCurrent"], prepareUsbGrant?: Parameters<typeof createWorkspaceResourceControl>[0]["prepareUsbGrant"], replaceDevices?: Parameters<typeof createWorkspaceResourceControl>[0]["replaceDevices"], swapControl?: WorkspaceSwapControl, enableDocker?: Parameters<typeof createWorkspaceResourceControl>[0]["enableDocker"], deviceReplacementPending?: Parameters<typeof createWorkspaceResourceControl>[0]["deviceReplacementPending"], recoverDeviceReplacement?: Parameters<typeof createWorkspaceResourceControl>[0]["recoverDeviceReplacement"], pendingDeviceReplacements?: Parameters<typeof createWorkspaceResourceControl>[0]["pendingDeviceReplacements"], admitDocker: Parameters<typeof createWorkspaceResourceControl>[0]["admitDocker"] = async () => {}, continueDocker: Parameters<typeof createWorkspaceResourceControl>[0]["continueDocker"] = enableDocker) => createWorkspaceResourceControl({ usbGrantCurrent, prepareUsbGrant, replaceDevices, admitDocker, continueDocker, enableDocker, deviceReplacementPending, pendingDeviceReplacements, recoverDeviceReplacement, swapControl, appData:join(directory,"app"), pids:4096, policyFile: swapControl ? join(directory, "app", "workspace-resource-policy.json") : join(directory, "global-policy.json"), swap, swapSupported, memory: 8*GiB, cpus: 6, cgroupParent: "/fixture/workloads", file, docker, now: () => time, readOom: async c => kills.get(c.Id) ?? 0, sample: async c => c.State.Running ? {tasks:64,memory: 128*1024**2,memoryPeak:256*1024**2,swap:0,cpuCores:.5,effectiveMemory:c.HostConfig.Memory,effectiveAdditionalSwap:0,effectiveCpus:c.HostConfig.NanoCpus/1e9}: {}, park: async id => { parked.push(id); } });
+  const create = (swap = 0, swapSupported = true, usbGrantCurrent?: Parameters<typeof createWorkspaceResourceControl>[0]["usbGrantCurrent"], prepareUsbGrant?: Parameters<typeof createWorkspaceResourceControl>[0]["prepareUsbGrant"], replaceDevices?: Parameters<typeof createWorkspaceResourceControl>[0]["replaceDevices"], swapControl?: WorkspaceSwapControl, enableDocker?: Parameters<typeof createWorkspaceResourceControl>[0]["enableDocker"], deviceReplacementPending?: Parameters<typeof createWorkspaceResourceControl>[0]["deviceReplacementPending"], recoverDeviceReplacement?: Parameters<typeof createWorkspaceResourceControl>[0]["recoverDeviceReplacement"], pendingDeviceReplacements?: Parameters<typeof createWorkspaceResourceControl>[0]["pendingDeviceReplacements"], admitDocker: Parameters<typeof createWorkspaceResourceControl>[0]["admitDocker"] = async () => {}, continueDocker: Parameters<typeof createWorkspaceResourceControl>[0]["continueDocker"] = enableDocker) => createWorkspaceResourceControl({ usbGrantCurrent, prepareUsbGrant, replaceDevices, admitDocker, continueDocker, enableDocker, deviceReplacementPending, pendingDeviceReplacements, recoverDeviceReplacement, swapControl, appData:join(directory,"app"), pids:4096, policyFile: swapControl ? join(directory, "app", "workspace-resource-policy.json") : join(directory, "global-policy.json"), swap, swapSupported, memory: 8*GiB, cpus: 6, cgroupParent: "/fixture/workloads", file, docker, now: () => time, readOom: async c => kills.get(c.Id) ?? 0, sample: async c => { if (sampleGate) { sampleEntered?.resolve(); const gate = sampleGate; sampleGate = undefined; await gate; } return c.State.Running ? {tasks:64,memory: 128*1024**2,memoryPeak:256*1024**2,swap:0,cpuCores:.5,effectiveMemory:c.HostConfig.Memory,effectiveAdditionalSwap:0,effectiveCpus:c.HostConfig.NanoCpus/1e9}: {}; }, park: async id => { parked.push(id); } });
   return { directory, file, containers, calls, kills, failStops, parked, create,
+    pauseNextSample(gate: Promise<void>) { sampleGate = gate; sampleEntered = Promise.withResolvers<void>(); return sampleEntered.promise; },
     pauseNextInspection(gate: Promise<void>) { inspectionGate = gate; inspectionEntered = Promise.withResolvers<void>(); return inspectionEntered.promise; },
     refuseUpdate: (value:boolean) => { failUpdate=value; }, advance: (ms: number) => { time += ms; } };
 }
@@ -688,6 +690,22 @@ test("background Docker enablement waits for durable admission before acknowledg
     async () => {}, async () => { retried = true; });
   await retry.beginEnableDocker("a", "host", { containerId: source.Id, confirm: "enable-docker-support" });
   expect(retried).toBe(true);
+}));
+
+test("snapshot cannot outlive the reserved ownership and container identity", () => fixture(async f => {
+  const source = f.containers[0]!;
+  source.Id = "a".repeat(64);
+  await controlPark(f, "a");
+  const sample = Promise.withResolvers<void>();
+  const entered = f.pauseNextSample(sample.promise);
+  const control = f.create(0, true, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    async () => {}, async () => {},
+  );
+  const changing = control.beginEnableDocker("a", "host", { containerId: source.Id, confirm: "enable-docker-support" });
+  await entered;
+  source.Config.Labels["com.kintsugi.namespace"] = "other";
+  sample.resolve();
+  await expect(changing).rejects.toThrow("changed before Docker admission");
 }));
 
 test("durable admission persists parked restart intent before continuation", () => fixture(async f => {

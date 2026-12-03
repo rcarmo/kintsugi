@@ -134,6 +134,7 @@ function configureReplacement(container: Container, id: string, replacement: Wor
     const convertedMatch = Array.isArray(entrypoint) && entrypoint.length === 1
       && /^\/usr\/local\/bin\/\.kintsugi-enable-docker-[a-f0-9]{32}$/.test(String(entrypoint[0]))
       && Array.isArray(command) && command.length === 0;
+    if (!replacement.enabled && convertedMatch && Array.isArray(entrypoint)) migrationPaths.push(String(entrypoint[0]));
     if (replacement.enabled) {
       if (container.HostConfig.Privileged) throw new Error("Docker support is already enabled");
       if (!standardStartup) throw new Error("This workspace uses an unsupported startup command; Docker support was not changed");
@@ -154,7 +155,7 @@ function configureReplacement(container: Container, id: string, replacement: Wor
       if (String(host.IpcMode ?? "private") !== "private") throw new Error("This workspace uses a shared IPC namespace and cannot be safely downgraded");
       if (String(host.CgroupnsMode ?? "") !== "private") throw new Error("This workspace uses a non-private cgroup namespace and cannot be safely downgraded");
       if (String(host.Runtime ?? "") !== "runc") throw new Error("This workspace uses an unsupported container runtime and cannot be safely downgraded");
-      if (!/^kintsugi-workspace-[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(String(host.NetworkMode ?? ""))) throw new Error("This workspace does not use its dedicated Kintsugi network");
+      if (String(host.NetworkMode ?? "") !== `kintsugi-workspace-${id}`) throw new Error("This workspace does not use its dedicated Kintsugi network");
       for (const mount of container.Mounts) {
         if (mount.Type !== "bind") continue;
         if (mount.Source === undefined || !mount.Source.startsWith("/data/")) throw new Error(`This workspace has an unsupported host bind: ${mount.Destination}`);
@@ -282,23 +283,44 @@ export function createWorkspaceDeviceReplacer(options: { directory?: string; mar
     if (!stat || dockerArchivePathKind(stat.mode) !== "regular" || statHasLinkTarget(stat.linkTarget) || (stat.mode & 0o111) === 0) throw new Error(`Refusing non-regular or non-executable Docker bootstrap file: ${path}`);
     const archive = await request("GET", `/containers/${container}/archive?${new URLSearchParams({ path })}`);
     if (!archive.ok || !archive.body) throw new Error(`Could not read Docker bootstrap file: ${path}`);
-    const bytes = Buffer.from(await archive.arrayBuffer());
-    if (bytes.byteLength > 256 * 1024) throw new Error(`Docker bootstrap archive is too large: ${path}`);
+    const reader = archive.body!.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > 256 * 1024) {
+          await reader.cancel(`Docker bootstrap archive exceeded 256 KiB: ${path}`);
+          throw new Error(`Docker bootstrap archive is too large: ${path}`);
+        }
+        chunks.push(value);
+      }
+    } finally { reader.releaseLock(); }
+    const bytes = Buffer.concat(chunks.map(chunk => Buffer.from(chunk)));
+    const requestedName = path.split("/").at(-1)!;
+    let matchingRegular: string | undefined;
     for (let offset = 0; offset + 512 <= bytes.byteLength;) {
       const header = bytes.subarray(offset, offset + 512);
       if (header.every(value => value === 0)) break;
+      const name = header.subarray(0, 100).toString("utf8").replace(/\0.*$/, "").replace(/^\.\//, "").split("/").at(-1);
       const type = header[156];
       const sizeText = header.subarray(124, 136).toString("ascii").replace(/\0.*$/, "").trim();
       const size = Number.parseInt(sizeText || "0", 8);
       if (!Number.isSafeInteger(size) || size < 0 || offset + 512 + size > bytes.byteLength) throw new Error(`Invalid Docker bootstrap archive: ${path}`);
       if (type === 0 || type === 48) {
+        if (matchingRegular !== undefined || name !== requestedName) throw new Error(`Docker bootstrap archive contains unexpected regular files: ${path}`);
         const contents = bytes.subarray(offset + 512, offset + 512 + size);
         if (contents.byteLength > 128 * 1024) throw new Error(`Docker bootstrap file is too large: ${path}`);
-        return contents.toString("utf8");
+        matchingRegular = contents.toString("utf8");
+      } else if (type !== 120 && type !== 76) {
+        throw new Error(`Docker bootstrap archive contains a non-regular entry: ${path}`);
       }
       offset += 512 + Math.ceil(size / 512) * 512;
     }
-    throw new Error(`Docker bootstrap archive did not contain one regular file: ${path}`);
+    if (matchingRegular === undefined) throw new Error(`Docker bootstrap archive did not contain the requested regular file: ${path}`);
+    return matchingRegular;
   });
   const journalPath = (id: string) => join(directory, `${id}.json`);
   const markerPath = (id: string) => join(markers, `${id}.json`);
@@ -449,6 +471,13 @@ export function createWorkspaceDeviceReplacer(options: { directory?: string; mar
     const changeKind = replacement.kind === "docker" ? `${replacement.enabled ? "enable" : "disable"} Docker support` : "change devices";
     if (!source || source.Name !== `/kintsugi-${id}` || !owned(source, id) || !stopped(source)) throw new Error(`Park the workspace before you ${changeKind}`);
     if (replacement.kind === "devices" && source.HostConfig.Privileged) throw new Error("Docker-support workspaces already have broad host device access");
+    const profiles: Profiles = replacement.kind === "devices" ? {
+      gpu: replacement.change.gpu != null ? await (options.gpuProfiles ?? workspaceGpuProfiles)() : [],
+      usb: replacement.change.usb != null ? await (options.usbProfiles ?? workspaceUsbProfiles)() : [],
+    } : { gpu: [], usb: [] };
+    const journal: Journal = { source: source.Id, nonce: crypto.randomUUID().replaceAll("-", ""), previousSnapshot: source.Config.Labels[workspaceDeviceSnapshotLabel] };
+    const { candidate, snapshot } = names(id, journal);
+    const { body, groups } = configureReplacement(source, id, replacement, profiles, journal.nonce, snapshot);
     if (replacement.kind === "docker" && !replacement.enabled) {
       const bootstrap = await readContainerFile(source.Id, "/usr/local/bin/kintsugi-workspace-init");
       if (createHash("sha256").update(bootstrap).digest("hex") !== workspaceInitSha256) throw new Error("This workspace uses a modified workspace bootstrap; Docker support was not changed");
@@ -463,13 +492,6 @@ export function createWorkspaceDeviceReplacer(options: { directory?: string; mar
         }
       }
     }
-    const profiles: Profiles = replacement.kind === "devices" ? {
-      gpu: replacement.change.gpu != null ? await (options.gpuProfiles ?? workspaceGpuProfiles)() : [],
-      usb: replacement.change.usb != null ? await (options.usbProfiles ?? workspaceUsbProfiles)() : [],
-    } : { gpu: [], usb: [] };
-    const journal: Journal = { source: source.Id, nonce: crypto.randomUUID().replaceAll("-", ""), previousSnapshot: source.Config.Labels[workspaceDeviceSnapshotLabel] };
-    const { candidate, snapshot } = names(id, journal);
-    const { body, groups } = configureReplacement(source, id, replacement, profiles, journal.nonce, snapshot);
     return { source, journal, replacement, candidate, snapshot, body, groups };
   }
   async function commitReplacement(id: string, prepared: Awaited<ReturnType<typeof prepareReplacement>>): Promise<void> {
@@ -507,7 +529,7 @@ export function createWorkspaceDeviceReplacer(options: { directory?: string; mar
         if (!Array.isArray(target.HostConfig.SecurityOpt) || target.HostConfig.SecurityOpt.length !== 1 || target.HostConfig.SecurityOpt[0] !== "writable-cgroups=true") throw new Error("Docker did not restore the ordinary workspace cgroup policy");
         if (!containsRequiredPaths(target.HostConfig.MaskedPaths, ordinaryMaskedPaths) || !containsRequiredPaths(target.HostConfig.ReadonlyPaths, ordinaryReadonlyPaths)) throw new Error("Docker did not restore ordinary proc and sys masked/read-only paths");
         if (target.HostConfig.Runtime !== "runc" || target.HostConfig.CgroupnsMode !== "private" || target.HostConfig.IpcMode !== "private" || target.HostConfig.PidMode !== "" || target.HostConfig.UTSMode !== "" || target.HostConfig.UsernsMode !== "") throw new Error("Docker did not restore the ordinary runtime and namespace policy");
-        if (!/^kintsugi-workspace-[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(target.HostConfig.NetworkMode ?? "")) throw new Error("Docker did not restore the dedicated workspace network");
+        if (target.HostConfig.NetworkMode !== `kintsugi-workspace-${id}`) throw new Error("Docker did not restore the dedicated workspace network");
         await requireSafeDockerDestinations(target.Id, journal.nonce, false);
         const staging = await mkdtemp(join(tmpdir(), "kintsugi-docker-disable-"));
         try {
