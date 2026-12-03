@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, open, readdir, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { basename, join } from "node:path";
+import { basename, join, posix } from "node:path";
 import { tmpdir } from "node:os";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
@@ -21,6 +21,11 @@ const dockerSnapshotTimeout = 900_000;
 const workspaceInitSha256 = "e8a417350ec633a6c00f294b52ac33f05add9f4a82e91c7a2dbf8fafdac642b3";
 const ordinaryMaskedPaths = ["/proc/acpi", "/proc/asound", "/proc/interrupts", "/proc/kcore", "/proc/keys", "/proc/latency_stats", "/proc/sched_debug", "/proc/scsi", "/proc/timer_list", "/proc/timer_stats", "/sys/devices/virtual/powercap", "/sys/firmware"];
 const ordinaryReadonlyPaths = ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"];
+function canonicalDockerDestination(value: string): string | undefined {
+  if (!value.startsWith("/")) return;
+  const normalized = posix.normalize(value);
+  return normalized.length > 1 ? normalized.replace(/\/+$/, "") : normalized;
+}
 const idSchema = Type.String({ pattern: "^[0-9a-f]{64}$" });
 const pathStatSchema = Type.Object({ name: Type.String(), mode: Type.Integer({ minimum: 0, maximum: 0xffff_ffff }), linkTarget: Type.Optional(Type.String()) });
 const goModeDir = 1 << 31;
@@ -55,7 +60,7 @@ const containerSchema = Type.Object({
   Id: idSchema, Name: Type.String(), Image: Type.String(),
   Config: Type.Object({ Labels: Type.Record(Type.String(), Type.String()), Entrypoint: Type.Optional(Type.Union([Type.Array(Type.String()), Type.Null()])), Cmd: Type.Optional(Type.Union([Type.Array(Type.String()), Type.Null()])) }),
   State: Type.Object({ Running: Type.Boolean(), Paused: Type.Boolean(), Restarting: Type.Boolean() }),
-  HostConfig: Type.Object({ Privileged: Type.Boolean(), SecurityOpt: Type.Optional(Type.Union([Type.Array(Type.String()), Type.Null()])), MaskedPaths: Type.Optional(Type.Union([Type.Array(Type.String()), Type.Null()])), ReadonlyPaths: Type.Optional(Type.Union([Type.Array(Type.String()), Type.Null()])), CapAdd: Type.Optional(Type.Union([Type.Array(Type.String()), Type.Null()])), CapDrop: Type.Optional(Type.Union([Type.Array(Type.String()), Type.Null()])), CgroupnsMode: Type.Optional(Type.String()), PidMode: Type.Optional(Type.String()), IpcMode: Type.Optional(Type.String()), UTSMode: Type.Optional(Type.String()), UsernsMode: Type.Optional(Type.String()), NetworkMode: Type.Optional(Type.String()), Runtime: Type.Optional(Type.String()), IpcMode: Type.Optional(Type.String()), NetworkMode: Type.Optional(Type.String()), PidMode: Type.Optional(Type.String()), UTSMode: Type.Optional(Type.String()), UsernsMode: Type.Optional(Type.String()) }),
+  HostConfig: Type.Object({ Privileged: Type.Boolean(), SecurityOpt: Type.Optional(Type.Union([Type.Array(Type.String()), Type.Null()])), MaskedPaths: Type.Optional(Type.Union([Type.Array(Type.String()), Type.Null()])), ReadonlyPaths: Type.Optional(Type.Union([Type.Array(Type.String()), Type.Null()])), CapAdd: Type.Optional(Type.Union([Type.Array(Type.String()), Type.Null()])), CapDrop: Type.Optional(Type.Union([Type.Array(Type.String()), Type.Null()])), CgroupnsMode: Type.Optional(Type.String()), PidMode: Type.Optional(Type.String()), IpcMode: Type.Optional(Type.String()), UTSMode: Type.Optional(Type.String()), UsernsMode: Type.Optional(Type.String()), NetworkMode: Type.Optional(Type.String()), Runtime: Type.Optional(Type.String()), IpcMode: Type.Optional(Type.String()), NetworkMode: Type.Optional(Type.String()), PidMode: Type.Optional(Type.String()), UTSMode: Type.Optional(Type.String()), UsernsMode: Type.Optional(Type.String()), Tmpfs: Type.Optional(Type.Union([Type.Record(Type.String(), Type.String()), Type.Null()])) }),
   Mounts: Type.Array(Type.Object({ Type: Type.String(), Name: Type.Optional(Type.String()), Source: Type.Optional(Type.String()), Destination: Type.String(), RW: Type.Boolean() })),
   NetworkSettings: Type.Object({ Networks: Type.Record(Type.String(), Type.Object({})) }),
 });
@@ -135,7 +140,14 @@ function configureReplacement(container: Container, id: string, replacement: Wor
       && Array.isArray(command) && command.length === 0;
     if (!replacement.enabled && convertedMatch && Array.isArray(entrypoint)) migrationPaths.push(String(entrypoint[0]));
     const mountedDestinations = [...container.Mounts.map(({ Destination }) => Destination), ...(isJsonObject(host.Tmpfs) ? Object.keys(host.Tmpfs) : [])];
-    if (mountedDestinations.some(mounted => migrationPaths.some(path => mounted === "/" || path === mounted || path.startsWith(`${mounted}/`)))) throw new Error("A workspace mount overlaps the Docker support transition files");
+    if (mountedDestinations.some(raw => {
+      const mounted = canonicalDockerDestination(raw);
+      if (!mounted) throw new Error(`Invalid workspace mount destination: ${raw}`);
+      return migrationPaths.some(rawPath => {
+        const path = canonicalDockerDestination(rawPath)!;
+        return mounted === "/" || path === mounted || path.startsWith(`${mounted}/`);
+      });
+    })) throw new Error("A workspace mount overlaps the Docker support transition files");
     if (replacement.enabled) {
       if (container.HostConfig.Privileged) throw new Error("Docker support is already enabled");
       if (!standardStartup) throw new Error("This workspace uses an unsupported startup command; Docker support was not changed");
@@ -371,7 +383,23 @@ export function createWorkspaceDeviceReplacer(options: { directory?: string; mar
     if (!encoded) throw new Error(`Docker did not report replacement destination metadata for ${path}`);
     return Value.Parse(pathStatSchema, JSON.parse(Buffer.from(encoded, "base64").toString("utf8")));
   }
+  async function requireSafeMountDestination(container: string, destination: string): Promise<void> {
+    const canonical = canonicalDockerDestination(destination);
+    if (!canonical) throw new Error(`Invalid workspace mount destination: ${destination}`);
+    const parts = canonical.split("/").filter(Boolean);
+    let prefix = "";
+    for (const part of parts) {
+      prefix += `/${part}`;
+      const stat = await containerPathStat(container, prefix);
+      if (!stat) throw new Error(`Workspace mount destination does not exist: ${destination}`);
+      if (dockerArchivePathKind(stat.mode) === "symlink" || statHasLinkTarget(stat.linkTarget)) throw new Error(`Workspace mount destination contains a symlink: ${destination}`);
+    }
+  }
   async function requireSafeDockerDestinations(container: string, nonce: string, enabled = true) {
+    const target = await inspect(container);
+    if (!target) throw new Error("Replacement workspace disappeared before destination validation");
+    const destinations = [...target.Mounts.map(mount => mount.Destination), ...(isJsonObject(target.HostConfig.Tmpfs) ? Object.keys(target.HostConfig.Tmpfs) : [])];
+    for (const destination of destinations) await requireSafeMountDestination(container, destination);
     for (const path of ["/usr", "/usr/local", "/usr/local/bin", "/etc", "/etc/kintsugi", "/etc/systemd", "/etc/systemd/system"]) {
       const stat = await containerPathStat(container, path);
       if (!stat || stat.linkTarget || dockerArchivePathKind(stat.mode) !== "directory") throw new Error(`Unsafe replacement destination parent: ${path}`);

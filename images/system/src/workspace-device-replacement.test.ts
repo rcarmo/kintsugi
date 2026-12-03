@@ -312,7 +312,7 @@ test("Docker replacement commits the enabled marker, writable snapshot and one r
     if (request.method === "HEAD" && url.pathname.endsWith("/archive")) {
       const path = url.searchParams.get("path");
       if (path === null) return new Response(null, { status: 400 });
-      const parents = new Set(["/usr", "/usr/local", "/usr/local/bin", "/etc", "/etc/kintsugi", "/etc/systemd", "/etc/systemd/system"]);
+      const parents = new Set(["/usr", "/usr/local", "/usr/local/bin", "/etc", "/etc/kintsugi", "/etc/systemd", "/etc/systemd/system", "/data", "/work", "/config"]);
       if (parents.has(path)) return new Response(null, { headers: { "X-Docker-Container-Path-Stat": btoa(JSON.stringify({ name: path.split("/").at(-1), mode: 2147484141 })) } });
       if (path === "/etc/kintsugi/docker-support") return new Response(null, { headers: { "X-Docker-Container-Path-Stat": btoa(JSON.stringify({ name: "docker-support", mode: 420 })) } });
       if (copiedDestinations.has(path)) return new Response(null, { headers: { "X-Docker-Container-Path-Stat": btoa(JSON.stringify({ name: path.slice(path.lastIndexOf("/") + 1), mode: 493 })) } });
@@ -380,7 +380,7 @@ test("Docker replacement copies disabled support onto an unprivileged target and
     if (request.method === "HEAD" && url.pathname.endsWith("/archive")) {
       const path = url.searchParams.get("path");
       if (path === null) return new Response(null, { status: 400 });
-      if (["/usr", "/usr/local", "/usr/local/bin", "/etc", "/etc/kintsugi", "/etc/systemd", "/etc/systemd/system"].includes(path)) return new Response(null, { headers: { "X-Docker-Container-Path-Stat": btoa(JSON.stringify({ name: path.split("/").at(-1), mode: 2147484141 })) } });
+      if (["/usr", "/usr/local", "/usr/local/bin", "/etc", "/etc/kintsugi", "/etc/systemd", "/etc/systemd/system", "/data", "/work", "/config"].includes(path)) return new Response(null, { headers: { "X-Docker-Container-Path-Stat": btoa(JSON.stringify({ name: path.split("/").at(-1), mode: 2147484141 })) } });
       if (path === "/etc/kintsugi/docker-support") return new Response(null, { headers: { "X-Docker-Container-Path-Stat": btoa(JSON.stringify({ name: "docker-support", mode: 420 })) } });
       return new Response(null, { status: 404 });
     }
@@ -445,7 +445,7 @@ for (const collision of ["parent", "helper", "unit", "historical-helper", "tmpfs
       const path = url.searchParams.get("path");
       if (path === null) return new Response(null, { status: 400 });
       const stat = (mode: number, linkTarget?: string) => new Response(null, { headers: { "X-Docker-Container-Path-Stat": btoa(JSON.stringify({ name: path.slice(path.lastIndexOf("/") + 1), mode, linkTarget })) } });
-      const parents = new Set(["/usr", "/usr/local", "/usr/local/bin", "/etc", "/etc/kintsugi", "/etc/systemd", "/etc/systemd/system"]);
+      const parents = new Set(["/usr", "/usr/local", "/usr/local/bin", "/etc", "/etc/kintsugi", "/etc/systemd", "/etc/systemd/system", "/data", "/work", "/config"]);
       if (collision === "parent" && path === "/usr/local/bin") return stat(134218239, "/work/bin");
       if (collision === "helper" && path === candidate.Config.Entrypoint[0]) return stat(493);
       if (collision === "unit" && path === "/etc/systemd/system/docker.socket") return stat(420);
