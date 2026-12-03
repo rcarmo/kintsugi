@@ -1,7 +1,5 @@
-import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { initializeDurableMedia,durableMediaDatabase } from "./durable-media.ts";
-import { durableSqlitePrefix } from "./durable-sqlite.ts";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { mkdir, open, readdir, rename, rm, link } from "node:fs/promises";
@@ -9,7 +7,7 @@ import { join } from "node:path";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { openBunSqliteDatabase } from "@kintsugi/core/bun-sqlite";
-import { durableSqliteName } from "./durable-sqlite.ts";
+import { durableSqliteName, openWritableDurableStorage } from "./durable-sqlite.ts";
 import { importDurableJsonl, type JsonlImportFile } from "./durable-jsonl-import.ts";
 
 const manifestSchema = Type.Array(Type.Object({ name: Type.String({ pattern: "^(main|(?:doc|task)-(?:0|[1-9][0-9]*))\\.jsonl$" }), bytes: Type.Integer({ minimum: 0 }), sha256: Type.String({ pattern: "^[a-f0-9]{64}$" }) }));
@@ -28,7 +26,7 @@ async function createFreshStore(directory:string,destination:string) {
   const temporary = `${destination}.import-${crypto.randomUUID()}`,db = await openBunSqliteDatabase(temporary);
   try {
     await initializeDurableMedia(db);
-    const storage = await SqliteStorage.open(durableMediaDatabase(db),{prefix:durableSqlitePrefix});
+    const storage = await openWritableDurableStorage(durableMediaDatabase(db));
     await storage.close(BACKGROUND_CONTEXT);
     await link(temporary,destination);await syncDirectory(directory);
   } finally {

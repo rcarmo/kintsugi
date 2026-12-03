@@ -39,7 +39,7 @@ Workspace actions:
 
 Use an Agent to ask for code changes, explanations, reviews, or debugging help.
 
-- Choose the model and thinking level from the controls below the prompt.
+- Choose the model and thinking level from the controls below the prompt. If a saved model is no longer available, select another model there and resend the draft. Kintsugi keeps the Agent and its history; it does not switch a saved model automatically.
 - Drop files onto the prompt to attach them.
 - Type `@` followed by part of a filename to fuzzy-search files and directories from the agent's working directory. Press **Tab** to request path completion for any other word at the cursor. Relative, absolute, and `~/` paths are supported.
 - While an agent is running, use **Stop**, **Steer**, or **Follow-up**.

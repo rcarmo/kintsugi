@@ -5,7 +5,6 @@ import { agentDatabaseName } from "./agent-database.ts";
 import type { TreeFilterMode } from "./session-tree.ts";
 import { FactContextEntry } from "@kintsugi/token-economizer/pi-durable";
 import { durableAttachmentEndpoint } from "./durable-attachments.ts";
-import { isDurableUserEntry } from "./durable-input.ts";
 import { forgetAgentCopies, workspaceAgentDatabase } from "./agent-database.ts";
 import { collectDescendantUsage } from "./durable-usage.ts";
 import { registerDurableTelemetry } from "./durable-telemetry.ts";
@@ -23,7 +22,7 @@ import { LiveDoc, InboxDoc, AgentDoc, UsageDoc, ProviderDoc, defineDoc, type Cur
 import { createDurableHarnessOptions, prepareDurableAgent, type DurableHarnessOptions } from "./durable-assembly.ts";
 import { durableQueueResumeEntry, durableStopScope, commitDurableStop, markGatedDurableWork, settleStoppedDurableWork, WorkspaceAdmission, WorkspaceStops } from "./durable-lifecycle.ts";
 import { durableImageEndpoint } from "./durable-images.ts";
-import { submitDurableInput, type DurableInput } from "./durable-input.ts";
+import { isDurableUserEntry, submitDurableInput, unavailableDurableModel, type DurableInput } from "./durable-input.ts";
 import { openDurableWorkspace, WorkspaceAgents, type DurableAgentRecord } from "./durable-workspace.ts";
 import { expandWorkspaceSkillCommand } from "@kintsugi/agent/server/skills";
 import type { WorkspaceAgentToolOptions } from "@kintsugi/agent/server/tools";
@@ -44,9 +43,10 @@ const dependencies = {
   expand: expandWorkspaceSkillCommand,
   ready: prepareWorkspaceRuntime,
   async validateModel(ref: AgentChange["model"]) {
-    const selected = ref && { provider: ref.provider, id: ref.modelId };
-    const model = selected && (await enabledModelOptionViews(selected)).find(item => item.provider === selected.provider && item.id === selected.id);
-    if (!model?.available) throw new KintsugiCoreError("invalid_arguments", model?.unavailableReason ?? "Choose a connected model in Models");
+    if (!ref) throw new KintsugiCoreError("invalid_arguments", "Choose a connected model in Models");
+    const selected = { provider: ref.provider, id: ref.modelId };
+    const model = (await enabledModelOptionViews(selected)).find(item => item.provider === selected.provider && item.id === selected.id);
+    if (!model?.available) throw unavailableDurableModel(ref, model?.unavailableReason);
   },
 };
 type DurableRuntimeDependencies = Omit<typeof dependencies, "purge"> & { purge?: typeof dependencies.purge };
@@ -310,7 +310,7 @@ export async function openDurableAgentRuntime(
       const current = await conversation.agent(context);
       const ref = change.model === undefined ? current.model : change.model;
       const model = ref ? harnessOptions.models.getModel(ref.provider, ref.modelId) : undefined;
-      if (ref && !model) throw new KintsugiCoreError("invalid_arguments", `Model not found: ${ref.provider}/${ref.modelId}`);
+      if (ref && !model) throw unavailableDurableModel(ref);
       if (change.model !== undefined) await load.validateModel(ref);
       const levels = model ? getSupportedThinkingLevels(model) : [];
       const requested = change.thinkingLevel ?? (change.model ? await getAgentModelThinkingLevel("builtin", { provider: change.model.provider, id: change.model.modelId }) : undefined);

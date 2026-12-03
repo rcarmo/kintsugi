@@ -117,6 +117,31 @@ test("model setup preserves explicit selections, including a queued selection", 
   expect((await agent.settings()).model?.modelId).toBe("large");
 });
 
+test("a removed catalogue model stays selected until explicitly replaced on the same Agent", async () => {
+  const { runtime, faux, load, open, models } = await setup();
+  const removed = { provider: "anthropic", modelId: "claude-sonnet-4-5" }, replacement = { provider: "faux", modelId: "small" };
+  expect(models.getModel(removed.provider, removed.modelId)).toBeUndefined();
+  load.prepare = async () => ({ model: removed, instructions: "Keep these instructions" });
+  const original = await runtime.agent(record);
+  await runtime.suspend();
+
+  load.prepare = async () => { throw new Error("Do not reconfigure a retained Agent at startup"); };
+  const restored = await (await open()).agent(record);
+  expect(restored.id).toBe(original.id);
+  await restored.configureDefaultModel(replacement);
+  const prompt = { requestId: "removed-model", text: "Do not lose this draft" };
+  await expect(restored.submit(prompt)).rejects.toThrow("anthropic/claude-sonnet-4-5. Choose an available model below the prompt");
+  expect(await restored.knownRequest(prompt.requestId)).toBe(false);
+  expect(faux.state.callCount).toBe(0);
+  expect((await restored.settings()).model).toEqual(removed);
+
+  await restored.configure({ model: replacement });
+  expect(await restored.settings()).toMatchObject({ model: replacement, instructions: "Keep these instructions" });
+  faux.setResponses([fauxAssistantMessage("Recovered on the same Agent")]);
+  expect((await (await restored.submit(prompt)).wait(context)).status).toBe("done");
+  expect(faux.state.callCount).toBe(1);
+});
+
 test("settings serialize with image preparation without blocking another conversation", async () => {
   const { runtime, faux, load } = await setup();
   const entered = Promise.withResolvers<void>();

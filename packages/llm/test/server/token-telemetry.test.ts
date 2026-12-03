@@ -1,5 +1,4 @@
-import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { fauxProvider } from "@earendil-works/pi-ai";
+import { ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
 import { isJsonObject, type JsonObject } from "@kintsugi/core";
 import { afterEach, expect, test } from "bun:test";
 import { appendFile, mkdtemp, mkdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
@@ -81,13 +80,16 @@ test("Codex cumulative snapshots become call deltas; cached input and reasoning 
   expect(nativeUsageRecords("codex", codexRow(120), meta, cutoff, "file")[0]!.usage.total).toBe(15);
 });
 
-test("rejects malformed native counts and omits unknown cost instead of making it zero", () => {
+test("rejects malformed native counts and omits unknown cost instead of making it zero", async () => {
   const row = piRow("bad"); row.message.usage.input = -1;
   expect(nativeUsageRecords("pi", row, state(), cutoff, "file")).toEqual([]);
   const record = { id: "x", provider: "missing", model: "missing", usage: { input: 1, output: 2, total: 3 } };
   estimateTelemetryCost(record, undefined); expect("cost" in record.usage).toBe(false);
-  const model = fauxProvider({ models: [{ id: "priced", cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } }] }).getModel();
-  const known = { id: "x", provider: model.provider, model: model.id, usage: { input: 1000, output: 100, cache_read: 0, cache_write: 0, total: 1100 } };
+  const dir = await directory();
+  const runtime = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: join(dir, "models.json") });
+  expect(runtime.getModel("anthropic", "claude-sonnet-4-5")).toBeUndefined();
+  const known = { id: "x", provider: "anthropic", model: "claude-sonnet-4-6", usage: { input: 1000, output: 100, cache_read: 0, cache_write: 0, total: 1100 } };
+  const model = runtime.getModel(known.provider, known.model);
   estimateTelemetryCost(known, model);
   expect(known.usage).toMatchObject({ cost: expect.closeTo(0.0045, 8) });
 });

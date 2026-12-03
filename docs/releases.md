@@ -58,6 +58,16 @@ requires reader 2 and System 4. Configured task defaults or per-workspace task o
 and installer checks reject incompatible targets without resetting configuration.
 Saved custom sources, pins and the retained image-pair protocol are unchanged.
 
+Kintsugi's Pi Durable 1.8 writer keeps Builtin Agent SQLite journals on schema 2,
+including new stores and imports of older JSONL journals. App-only and paired
+image rollback to the retained App using Pi Durable 1.7 can still read and write
+those journals. This adds no System requirement. A store already opened with
+schema 3 is an exception: Kintsugi 1.8-based Apps still read and write it, but a
+1.7-based App cannot open it. Do not roll back an App with a schema-3 store without
+a compatible backup. Image rollback does not convert or restore journal data.
+See [model catalogue changes](model-update-sync.md#removed-in-pi-ai-180) before
+upgrading saved model selections.
+
 Token telemetry is app-owned and opt-in. It introduces no new System operation or
 compatibility-counter change of its own. The current counters, including the RAM
 policy and task support above, are System 5, app minimum 0, network-policy reader 2 and
