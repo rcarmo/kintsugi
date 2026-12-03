@@ -43,7 +43,7 @@ test("mixed real Docker null and count-only device fields do not break peer insp
   const [first, second, third] = f.containers;
   Reflect.set(first!.HostConfig, "Devices", null);
   Reflect.set(first!.HostConfig, "DeviceRequests", null);
-  Object.assign(second!.HostConfig, { Devices: [{ PathOnHost: null, PathInContainer: null }], DeviceRequests: [{ Driver: "cdi", DeviceIDs: null, Count: -1 }] });
+  Object.assign(second!.HostConfig, { Devices: [{ PathOnHost: null, PathInContainer: null }], DeviceRequests: [{ Driver: "nvidia", DeviceIDs: null, Count: -1, Capabilities: [["gpu"]], Options: {} }] });
   Object.assign(third!.HostConfig, { Devices: undefined, DeviceRequests: undefined });
   const control = f.create();
   expect((await control.inspect("a")).workspaceId).toBe("a");
@@ -457,6 +457,7 @@ test("Docker enablement requires a persisted park and exact active container, re
   await expect(control.enableDocker("a", "host", request)).rejects.toThrow("limited device grant metadata");
   delete source.Config.Labels["com.kintsugi.gpu"];
   const changing = control.enableDocker("a", "host", request);
+  await expect(control.enableDocker("a", "host", request)).rejects.toThrow("already in progress");
   try {
     await entered.promise;
     await expect(control.admit("a", true)).rejects.toThrow("container change");
@@ -491,9 +492,9 @@ test("Docker enablement rejects incomplete checkpoints, namespace changes, retir
   const evidence = [
     { labels: { "com.kintsugi.usb-grant": "receipt-only" }, expected: "limited device grant" },
     { labels: { "com.kintsugi.gpu-cdi": "fixture.dev/gpu=render" }, expected: "limited device grant" },
-    { requests: [{ Driver: "cdi", DeviceIDs: [usbCdiDevice("a")] }], expected: "unattributed CDI device request" },
-    { requests: [{ Driver: "cdi", DeviceIDs: ["vendor.dev/gpu=unlabelled"] }], expected: "unattributed CDI device request" },
-    { requests: [{ Driver: "cdi", DeviceIDs: null, Count: -1 }], expected: "unattributed CDI device request" },
+    { requests: [{ Driver: "cdi", DeviceIDs: [usbCdiDevice("a")] }], expected: "unattributed device request" },
+    { requests: [{ Driver: "cdi", DeviceIDs: ["vendor.dev/gpu=unlabelled"] }], expected: "unattributed device request" },
+    { requests: [{ Driver: "cdi", DeviceIDs: null, Count: -1, Capabilities: [["gpu"]], Options: {} }], expected: "unattributed device request" },
     { devices: [{ PathOnHost: "/dev/mali0", PathInContainer: "/dev/mali0" }], expected: "direct device mapping" },
   ];
   for (const partial of evidence) {
@@ -540,12 +541,59 @@ test("pending replacement recovery runs before eligibility and stale confirmatio
   await expect(control.enableDocker("a", "host", request)).rejects.toThrow("container changed");
 }));
 
+test("App handoff closes admission, waits for accepted work, fences periodic recovery and releases on failure paths", () => fixture(async f => {
+  const source = f.containers[0]!;
+  source.Id = "a".repeat(64);
+  await controlPark(f, "a");
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let recoveries = 0;
+  const control = f.create(0, true, undefined, undefined, undefined, undefined, async () => { entered.resolve(); await release.promise; }, async () => false, async () => { recoveries++; }, async () => []);
+  const request = { containerId: source.Id, confirm: "enable-docker-support" as const };
+  const changing = control.enableDocker("a", "host", request);
+  await entered.promise;
+  let handoffReady = false;
+  const handoff = control.beginContainerHandoff().then(releaseHandoff => { handoffReady = true; return releaseHandoff; });
+  await Bun.sleep(5);
+  expect(handoffReady).toBe(false);
+  await expect(control.inspect("a")).rejects.toThrow("installation update or rollback");
+  await expect(control.enableDocker("a", "host", request)).rejects.toThrow("installation update or rollback");
+  await control.reconcile();
+  expect(recoveries).toBe(0);
+  release.resolve();
+  await changing;
+  const releaseHandoff = await handoff;
+  await expect(control.inspect("a")).rejects.toThrow("installation update or rollback");
+  releaseHandoff();
+  expect((await control.inspect("a")).workspaceId).toBe("a");
+}));
+
+async function controlPark(f: Awaited<ReturnType<typeof setup>>, id: string) {
+  await mkdir(join(f.directory, "app", "workspaces", id, "metadata"), { recursive: true });
+  await Bun.write(join(f.directory, "app", "workspaces", id, "metadata", "parked"), "");
+}
+
+
+test("App handoff failure releases its gate without swallowing the unfinished journal", () => fixture(async f => {
+  let pending = true;
+  const control = f.create(0, true, undefined, undefined, undefined, undefined, undefined, async () => pending, async () => { if (pending) throw new Error("recovery refused"); }, async () => pending ? ["a"] : []);
+  await expect(control.beginContainerHandoff()).rejects.toThrow("recovery refused");
+  pending = false;
+  expect((await control.inspect("a")).workspaceId).toBe("a");
+}));
+
 test("reconciliation retries orphaned durable journals but never recovers an active local operation", () => fixture(async f => {
   const orphaned = new Set(["a"]);
   const recovered: string[] = [];
   const control = f.create(0, true, undefined, undefined, undefined, undefined, undefined, async id => orphaned.has(id), async id => { recovered.push(id); orphaned.delete(id); }, async () => [...orphaned]);
   await control.reconcile();
   expect(recovered).toEqual(["a"]);
+
+  const markerOnly = new Set(["marker-only"]);
+  const markerRecovery: string[] = [];
+  const markerControl = f.create(0, true, undefined, undefined, undefined, undefined, undefined, async () => false, async id => { markerRecovery.push(id); markerOnly.delete(id); }, async () => [...markerOnly]);
+  await markerControl.reconcile();
+  expect(markerRecovery).toEqual(["marker-only"]);
 
   const source = f.containers[1]!;
   source.Id = "b".repeat(64);

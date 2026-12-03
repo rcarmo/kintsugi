@@ -39,6 +39,7 @@ jobs:
       app_compatibility: ${{ steps.plan.outputs.app_compatibility }}
       app_network: ${{ steps.plan.outputs.app_network }}
       app_resource: ${{ steps.plan.outputs.app_resource }}
+      app_replacement_recovery: ${{ steps.plan.outputs.app_replacement_recovery }}
       image_source: ${{ steps.plan.outputs.image_source }}
       workspace_exists: ${{ steps.workspace.outputs.exists }}
       workspace_ref: ${{ steps.workspace.outputs.ref }}
@@ -91,7 +92,7 @@ jobs:
             echo "signature=$signature"
             echo "system_signature=$system_signature"
             bun -e 'import {imageSource} from "./packages/shared/src/publishing.ts";console.log("image_source=org.opencontainers.image.source="+imageSource)'
-            bun -e 'import {systemVersion,systemVersionLabel,requiredSystemVersion,requiredSystemVersionLabel,networkPolicyVersionLabel,networkPolicyVersion,resourcePolicyVersionLabel,resourcePolicyVersion} from "./packages/shared/src/system-version.ts";process.stdout.write("system_compatibility="+systemVersionLabel+"="+systemVersion+"\napp_compatibility="+requiredSystemVersionLabel+"="+requiredSystemVersion+"\napp_network="+networkPolicyVersionLabel+"="+networkPolicyVersion+"\napp_resource="+resourcePolicyVersionLabel+"="+resourcePolicyVersion+"\n");'
+            bun -e 'import {systemVersion,systemVersionLabel,requiredSystemVersion,requiredSystemVersionLabel,networkPolicyVersionLabel,networkPolicyVersion,resourcePolicyVersionLabel,resourcePolicyVersion,workspaceReplacementRecoveryAppVersionLabel,workspaceReplacementRecoveryAppVersion} from "./packages/shared/src/system-version.ts";process.stdout.write("system_compatibility="+systemVersionLabel+"="+systemVersion+"\napp_compatibility="+requiredSystemVersionLabel+"="+requiredSystemVersion+"\napp_network="+networkPolicyVersionLabel+"="+networkPolicyVersion+"\napp_resource="+resourcePolicyVersionLabel+"="+resourcePolicyVersion+"\napp_replacement_recovery="+workspaceReplacementRecoveryAppVersionLabel+"="+workspaceReplacementRecoveryAppVersion+"\n");'
           } >> "$GITHUB_OUTPUT"
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4
         if: inputs.publish
@@ -435,13 +436,18 @@ jobs:
             ${{ needs.prepare.outputs.app_compatibility }}
             ${{ needs.prepare.outputs.app_network }}
             ${{ needs.prepare.outputs.app_resource }}
+            ${{ needs.prepare.outputs.app_replacement_recovery }}
           cache-from: |
             type=gha,scope=app-${{ matrix.arch }}
             ${{ inputs.publish && format('type=registry,ref=ghcr.io/{0}/kintsugi:cache-{1}', github.repository_owner, matrix.arch) || '' }}
           cache-to: ${{ inputs.publish && format('type=registry,ref=ghcr.io/{0}/kintsugi:cache-{1},mode=max', github.repository_owner, matrix.arch) || format('type=gha,scope=app-{0},mode=min', matrix.arch) }}
       - name: Smoke-test native app
         if: needs.prepare.outputs.app_exists != 'true'
-        run: bash scripts/ci-smoke-app.sh 'ghcr.io/${{ github.repository_owner }}/kintsugi:sha-${{ needs.prepare.outputs.commit }}-${{ matrix.arch }}' '${{ matrix.machine }}'
+        run: |
+          ref='ghcr.io/${{ github.repository_owner }}/kintsugi:sha-${{ needs.prepare.outputs.commit }}-${{ matrix.arch }}'
+          bash scripts/ci-smoke-app.sh "$ref" '${{ matrix.machine }}'
+          expected='${{ needs.prepare.outputs.app_replacement_recovery }}'
+          test "$(docker inspect "$ref" --format '{{ index .Config.Labels "org.kintsugi.workspace-replacement-recovery-version" }}')" = "${expected#*=}"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.5

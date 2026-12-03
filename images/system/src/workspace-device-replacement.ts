@@ -108,7 +108,7 @@ function configureReplacement(container: Container, id: string, replacement: Wor
     if (container.HostConfig.Privileged) throw new Error("Docker support is already enabled");
     const requests = objectList(host.DeviceRequests);
     const hasGrant = [workspaceGpuLabel, workspaceGpuCdiLabel, workspaceUsbLabel, workspaceUsbGrantLabel].some(label => labels[label] !== undefined)
-      || requests.some(request => request.Driver === "cdi" || Array.isArray(request.DeviceIDs) && request.DeviceIDs.length > 0)
+      || requests.length > 0
       || objectList(host.Devices).length > 0;
     if (hasGrant) throw new Error("Remove limited GPU and USB grants before enabling Docker support");
     const migrationPaths = ["/etc/kintsugi/docker-support", `/etc/kintsugi/.kintsugi-docker-migration-${nonce}`, `/usr/local/bin/.kintsugi-enable-docker-${nonce}`, "/etc/systemd/system/docker.socket", "/etc/systemd/system/docker.service", "/etc/systemd/system/containerd.service"];

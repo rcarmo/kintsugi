@@ -198,7 +198,12 @@ test("release checks pair compatibility before publishing and advances services 
   expect(pairIndex).toBeLessThan(publishIndex);
   expect(steps[publishIndex].run).toContain("for kind in workspace system app");
   expect(workflow.jobs.system.steps.find((step: { id?: string }) => step.id === "system").with.labels).toContain("system_compatibility");
-  expect(workflow.jobs.images.steps.find((step: { id?: string }) => step.id === "app").with.labels).toContain("app_compatibility");
+  const appLabels = workflow.jobs.images.steps.find((step: { id?: string }) => step.id === "app").with.labels;
+  expect(appLabels).toContain("app_compatibility");
+  expect(appLabels).toContain("app_replacement_recovery");
+  expect(workflow.jobs.prepare.outputs).toHaveProperty("app_replacement_recovery");
+  expect(workflow.jobs.prepare.steps.find((step: { id?: string }) => step.id === "plan").run).toContain("workspaceReplacementRecoveryAppVersion");
+  expect(workflow.jobs.images.steps.find((step: { name?: string }) => step.name === "Smoke-test native app").run).toContain("workspace-replacement-recovery-version");
 });
 
 test("manifest reuse refuses absent or foreign source attribution", async () => {

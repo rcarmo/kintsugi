@@ -26,18 +26,11 @@ test("direct Unpark probes System recovery before canonical container lookup", a
   expect(calls).toEqual([{ operation: "resources", action: "recover", workspaceId: "existing" }]);
 });
 
-test("v10 Systems settle journals through legacy explicit admission while older Systems stay untouched", async () => {
+test("v10 and older Systems keep the ordinary lifecycle path without a pre-Unpark recovery mutation", async () => {
   const calls: unknown[] = [];
-  await recoverWorkspaceBeforeUnparkLookup("legacy", {
+  for (const systemVersion of [8, 10]) await recoverWorkspaceBeforeUnparkLookup("legacy", {
     resourceControlAvailable: async () => true,
-    systemVersion: async () => 10,
-    request: async command => { calls.push(command); return null; },
-  });
-  expect(calls).toEqual([{ operation: "resources", workspaceId: "legacy", recover: true }]);
-  calls.length = 0;
-  await recoverWorkspaceBeforeUnparkLookup("old", {
-    resourceControlAvailable: async () => true,
-    systemVersion: async () => 8,
+    systemVersion: async () => systemVersion,
     request: async command => { calls.push(command); return null; },
   });
   expect(calls).toEqual([]);

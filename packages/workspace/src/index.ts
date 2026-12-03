@@ -3,7 +3,7 @@ import { workspaceUsbLabel } from "@kintsugi/shared/workspace-usb";
 import { applyWorkspaceUsbGrant, requireWorkspaceUsbSystem, workspaceUsbProfiles } from "./usb.ts";
 import { kintsugiEnv, workspaceResourceControlAvailable } from "@kintsugi/core";
 import { hostRequest, readSystemVersion } from "@kintsugi/host/control";
-import { workspaceDockerSystemVersion, workspaceReplacementRecoverySystemVersion } from "@kintsugi/shared/system-version";
+import { workspaceDockerSystemVersion } from "@kintsugi/shared/system-version";
 import { prepareWorkspaceDisk, requireWorkspaceDiskControl, removeWorkspaceDisk } from "./disk.ts";
 import { createHash } from "node:crypto";
 import { applyWorkspaceGpuGrant, workspaceGpuGroupsScript, workspaceGpuProfiles } from "./gpu.ts";
@@ -767,7 +767,7 @@ export async function stopWorkspaceContainer(id: string): Promise<void> {
 export async function recoverWorkspaceBeforeUnparkLookup(id: string, dependencies: {
   resourceControlAvailable?: typeof workspaceResourceControlAvailable;
   systemVersion?: typeof readSystemVersion;
-  request?: (command: { operation: "resources"; workspaceId: string; action: "recover" } | { operation: "resources"; workspaceId: string; recover: true }) => Promise<null>;
+  request?: (command: { operation: "resources"; workspaceId: string; action: "recover" }) => Promise<null>;
 } = {}): Promise<void> {
   const available = dependencies.resourceControlAvailable ?? workspaceResourceControlAvailable;
   const version = dependencies.systemVersion ?? readSystemVersion;
@@ -776,15 +776,10 @@ export async function recoverWorkspaceBeforeUnparkLookup(id: string, dependencie
     if (result !== null) throw new Error("System returned an invalid workspace recovery result");
     return null;
   });
-  if (!await available()) return;
-  const availableVersion = await version();
-  if (availableVersion < workspaceReplacementRecoverySystemVersion) return;
+  if (!await available() || await version() < workspaceDockerSystemVersion) return;
   // A committed replacement can temporarily have no canonical name. Ask the
-  // System to settle its durable journal before resolving App container identity.
-  // v10 understands the durable device journal through explicit admission, but
-  // not the v11 recovery-only operation.
-  if (availableVersion >= workspaceDockerSystemVersion) await request({ operation: "resources", action: "recover", workspaceId: id });
-  else await request({ operation: "resources", workspaceId: id, recover: true });
+  // v11 System to settle its durable journal before resolving App container identity.
+  await request({ operation: "resources", action: "recover", workspaceId: id });
 }
 
 export async function setWorkspaceParked(id: string, parked: boolean, recover = false): Promise<null> {

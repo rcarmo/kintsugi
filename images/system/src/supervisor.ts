@@ -315,8 +315,8 @@ function configureRoutes(target: number): Promise<void> {
 }
 type Replacement = { image: string; pull: boolean } | { channel: true };
 let replacement: Replacement = { image: persisted.pendingImage ?? candidate, pull: !persisted.currentImage && !persisted.pendingImage };
-async function replace(request: Replacement) {
-  if (busy || stopping || uninstalling)
+async function replace(request: Replacement, admittedHandoff?: () => void) {
+  if ((busy && !admittedHandoff) || stopping || uninstalling)
     throw new Error(
       "An app operation is already running or System is stopping",
     );
@@ -325,7 +325,9 @@ async function replace(request: Replacement) {
   failure = undefined;
   replacement = request;
   phase = 0;
+  let releaseHandoff = admittedHandoff;
   try {
+    releaseHandoff ??= await workspaceResources?.beginContainerHandoff();
     await configureRoutes(3001);
     stage("Preparing Kintsugi");
     const preparedRelease = "channel" in request || (request.pull && /^(ghcr\.io|docker\.io)\//.test(request.image));
@@ -408,6 +410,7 @@ async function replace(request: Replacement) {
   } catch (error) {
     reportFailure(error instanceof Error ? error.message : String(error));
   } finally {
+    releaseHandoff?.();
     busy = false;
     emit();
   }
@@ -580,10 +583,15 @@ const server = Bun.serve({
       if (url.pathname === "/rollback") {
         if (!persisted.previousImage) return Response.json({ error: "No previous app image is recorded" }, { status: 409 });
         busy = true;
-        try { await prepareImage(persisted.previousImage, { pullApp: false, pullDependencies: false }); }
-        finally { busy = false; }
+        let handoff: (() => void) | undefined;
+        try {
+          handoff = await workspaceResources?.beginContainerHandoff();
+          await prepareImage(persisted.previousImage, { pullApp: false, pullDependencies: false });
+        } catch (error) {
+          handoff?.(); busy = false; return Response.json({ error: String(error) }, { status: 409 });
+        }
         operation = "update";
-        activeOperation = replace({ image: persisted.previousImage, pull: false });
+        activeOperation = replace({ image: persisted.previousImage, pull: false }, handoff);
         return Response.json({ accepted: true }, { status: 202 });
       }
       if (url.pathname === "/update-channel") {
@@ -608,13 +616,17 @@ const server = Bun.serve({
           );
         busy = true;
         let exact: string;
+        let handoff: (() => void) | undefined;
         try {
+          handoff = await workspaceResources?.beginContainerHandoff();
           exact = await prepareImage(body.image, { pullApp: false, pullDependencies: false });
         } catch (error) {
+          handoff?.();
           busy = false;
           return new Response(String(error), { status: 400 });
         }
         if (stopping) {
+          handoff?.();
           busy = false;
           return new Response("System is stopping", { status: 503 });
         }
@@ -623,6 +635,7 @@ const server = Bun.serve({
           await configureRoutes(3001);
         } catch (error) {
           await configureRoutes(previousTarget).catch(routeError => log(String(routeError)));
+          handoff?.();
           busy = false;
           return new Response(String(error), { status: 502 });
         }
@@ -632,8 +645,8 @@ const server = Bun.serve({
         // Replacement remains supervisor-owned if the requesting browser disconnects.
         activeOperation = (async () => {
           await Bun.sleep(1000);
-          busy = false;
-          if (!stopping) await replace({ image: exact, pull: false });
+          if (!stopping) await replace({ image: exact, pull: false }, handoff);
+          else handoff?.();
         })();
         return Response.json({ accepted: true }, { status: 202 });
       }

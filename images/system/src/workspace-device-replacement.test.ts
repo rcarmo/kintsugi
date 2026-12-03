@@ -95,7 +95,13 @@ test("Docker enablement refuses existing limited grants and cannot be applied tw
   expect(() => dockerReplacementConfiguration({ ...original, Config: { ...original.Config, Labels: { ...original.Config.Labels, [workspaceUsbLabel]: "cable" } } }, id, nonce, "snapshot")).toThrow("limited GPU and USB grants");
   expect(() => dockerReplacementConfiguration({ ...original, HostConfig: { ...original.HostConfig, Privileged: true } }, id, nonce, "snapshot")).toThrow("already enabled");
   expect(() => dockerReplacementConfiguration({ ...original, Config: { ...original.Config, Cmd: ["/custom/start"] } }, id, nonce, "snapshot")).toThrow("unsupported startup command");
-  expect(() => dockerReplacementConfiguration({ ...original, HostConfig: { ...original.HostConfig, DeviceRequests: [{ Driver: "cdi", DeviceIDs: ["vendor.dev/gpu=unlabelled"] }] } }, id, nonce, "snapshot")).toThrow("limited GPU and USB grants");
+  for (const request of [
+    { Driver: "cdi", DeviceIDs: ["vendor.dev/gpu=unlabelled"] },
+    { Driver: "", DeviceIDs: [] },
+    { Driver: "nvidia", DeviceIDs: null, Count: 1 },
+    { Driver: null, Count: -1 },
+    { Capabilities: [["gpu"]] },
+  ]) expect(() => dockerReplacementConfiguration({ ...original, HostConfig: { ...original.HostConfig, DeviceRequests: [request] } }, id, nonce, "snapshot")).toThrow("limited GPU and USB grants");
   for (const rw of [false, true]) {
     expect(() => dockerReplacementConfiguration({ ...original, Mounts: [...original.Mounts, { Type: "bind", Destination: "/etc/systemd/system", RW: rw }] }, id, nonce, "snapshot")).toThrow("overlaps the Docker enablement files");
   }
