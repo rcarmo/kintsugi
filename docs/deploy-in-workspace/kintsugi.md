@@ -184,6 +184,16 @@ A workspace with **Docker support** enabled runs its own private Docker daemon. 
 
 Docker support makes the workspace privileged. It can access host devices and data, so enable it only for workspaces, repositories, and Agents you trust.
 
+#### Change Docker support on an existing workspace
+
+1. Park the workspace. Its running sessions and Docker containers stop.
+2. Open **Properties → Docker support**. Choose **Enable Docker support** or **Disable Docker support**, then confirm with **Enable privileged Docker** or **Disable privileged Docker**. Remove any limited GPU or USB grants before enabling. Disabling does not restore old grants.
+3. Wait for the rebuild to finish, then choose **Unpark**. You can close Properties and reopen it to check the status. If the rebuild fails, review the error before confirming again.
+
+Both changes rebuild the workspace container and may take some time. The workspace keeps its ID, files, installed tools, mounts, disk, limits, and network settings. Disabling removes privileged mode and leaves the private Docker store on disk, including images and named volumes. That store is inactive while Docker support is off and available again when you re-enable it.
+
+The template’s Docker support switch sets the default for new workspaces. It does not change existing ones. If you suspect compromise, use a fresh workspace from a trusted image and check the host: disabling preserves files and cannot undo changes already made to the host.
+
 For a Compose app, publish its web service on any available workspace TCP port except `2999` (reserved for the workspace gateway), then open that port in a Browser view.
 
 Each workspace has its own Docker images, build cache, containers, and named volumes. Parking stops the workspace and its Docker daemon; unpark to restart the daemon, then use `docker compose up -d` to start services that do not restart automatically. The Docker store survives parking but is removed when the workspace is deleted; it is not shared with other workspaces.

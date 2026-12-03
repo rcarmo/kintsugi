@@ -94,6 +94,14 @@ not switch modes. The old `--own-snapshotter` option is no longer accepted.
 
 On hosts without cgroup swap controls, installation is allowed only when `/proc/meminfo` reports zero total swap. Keep swap disabled on these hosts; hosts with swap require working cgroup swap limits. The installer explicitly pulls images for the Docker server’s platform, so a release missing that platform fails at pull time rather than with an `exec format error`.
 
+## Change workspace Docker support
+
+Park the workspace, then confirm the change in **Properties → Docker support**. Both actions rebuild the container from a snapshot. The workspace stays parked until you unpark it. The rebuild can take some time, especially when System has to export and reimport the root filesystem. System reuses the workspace’s mounts and retains its ID, writable filesystem, network settings, and resource limits.
+
+Enabling Docker gives the workspace privileged access and requires limited GPU and USB grants to be removed first. Disabling restores the unprivileged runtime, leaves the Docker store inactive on disk, and does not restore device grants. Template changes apply to new workspaces only. Removing privilege does not undo host changes already made from the workspace. If you suspect compromise, rebuild from a trusted image and review the host.
+
+Use a matching App and System for both actions. System refuses unsupported runtime or startup settings instead of attempting an unsafe conversion. After a restart, it discards a replacement that was not ready to switch and finishes a prepared switch before Unpark. Wait for the change to settle before selecting an older App or System that cannot recover it. See the [workspace guide](deploy-in-workspace/kintsugi.md#change-docker-support-on-an-existing-workspace) for the UI steps.
+
 ## Workspace GPU and USB access
 
 Both grants default to Off in the workspace launcher. They require Kintsugi

@@ -143,6 +143,8 @@ See the internal [workspace network policy](workspace-network.md) documentation 
 
 Open the gear beside a workspace to inspect its **Properties**, including a stopped workspace. Inspection does not start its container. The dialog shows desired/Docker/effective cgroup limits, current/peak memory, additional swap, CPU use/quota, OOM and exit/restart history, capacity/headroom, network policy, addresses and declared/published ports. Container environment variables and command arguments are omitted.
 
+Change [workspace Docker support](deploy-in-workspace/kintsugi.md#change-docker-support-on-an-existing-workspace) in Properties. It requires a parked workspace and explicit confirmation. Both directions rebuild the container and may take some time. The scoped admin API does not expose this privilege change.
+
 Resource controls require System compatibility 3. The normal UI uses the private System management path; the browser never receives a Docker socket. Admin JSON reads and writes both require `security` scope:
 
 ```http
