@@ -5,7 +5,7 @@ import { workspaceBaseImageLabel, workspaceDeviceAuthorizationLabel, workspaceGp
 import { hasWorkspaceUsbGrant, workspaceUsbGrantLabel, workspaceUsbLabel } from "../../../packages/shared/src/workspace-usb.ts";
 import { requireWorkspaceConfigurationCheckpoint, workspaceConfigurationLabel } from "../../../packages/workspace/src/container-lifecycle.ts";
 import type { UsbAdmission } from "./workspace-usb.ts";
-import { chown, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chown, mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { readCgroupResourceCounter, unavailableResourceCounter, type ResourceCounter } from "../../../packages/core/src/resource-metrics.ts";
 import { workspaceOomGroupKills } from "./workspace-oom-events.ts";
@@ -29,7 +29,8 @@ const deviceSchema = Type.Object({ PathInContainer: Type.Optional(Type.Union([Ty
 const inspectSchema = Type.Array(Type.Object({ Id: Type.String(), Name: Type.String(), Config: Type.Object({ Image: Type.Optional(Type.String()), ExposedPorts: Type.Optional(Type.Union([Type.Null(), Type.Record(Type.String(), Type.Unknown())])), Labels: Type.Union([Type.Null(), Type.Record(Type.String(), Type.String())]) }), State: Type.Object({ Running: Type.Boolean(), OOMKilled: Type.Boolean(), Pid: Type.Integer(), ExitCode: Type.Integer(), FinishedAt: Type.String(), StartedAt: Type.Optional(Type.String()), Status: Type.Optional(Type.String()) }), NetworkSettings: Type.Optional(Type.Object({ Networks: Type.Optional(Type.Record(Type.String(), Type.Object({ IPAddress: Type.Optional(Type.String()), GlobalIPv6Address: Type.Optional(Type.String()) }))), Ports: Type.Optional(Type.Union([Type.Null(), Type.Record(Type.String(), Type.Union([Type.Null(), Type.Array(Type.Object({ HostIp: Type.String(), HostPort: Type.String() }))]))])) })), RestartCount: Type.Integer(), HostConfig: Type.Object({ Privileged: Type.Optional(Type.Boolean()), Devices: Type.Optional(Type.Union([Type.Array(deviceSchema), Type.Null()])), DeviceRequests: Type.Optional(Type.Union([Type.Array(deviceRequestSchema), Type.Null()])), CpusetCpus: Type.Optional(Type.String()), RestartPolicy: Type.Optional(Type.Object({ Name: Type.String() })), Memory: Type.Number(), MemorySwap: Type.Number(), NanoCpus: Type.Number(), PidsLimit: Type.Union([Type.Null(), Type.Number()]) }) }));
 type Container = Static<typeof inspectSchema>[number];
 export function createWorkspaceResourceControl(options: { memory: number; cpus: number; replaceDevices?: (id: string, containerId: string, change: WorkspaceDeviceChange) => Promise<void>; admitDocker?: (id: string, containerId: string) => Promise<void>; continueDocker?: (id: string, containerId: string) => Promise<void>; enableDocker?: (id: string, containerId: string) => Promise<void>; deviceReplacementPending?: (id: string) => Promise<boolean>; pendingDeviceReplacements?: () => Promise<string[]>; recoverDeviceReplacement?: (id: string) => Promise<void>; usbGrantCurrent?: (id: string, labels: Record<string, string>, running: boolean) => Promise<boolean>; prepareUsbGrant?: (input: UsbAdmission) => Promise<boolean | undefined>; releaseUsbGrant?: (id: string, stillRunning?: boolean) => Promise<void>; pruneUsbGrants?: (ids: string[]) => Promise<void>; pids?: number; swap?: number; swapControl?: WorkspaceSwapControl; swapSupported?: boolean; systemMemory?: number; sample?: (container: Container) => Promise<WorkspaceResourceUsage>; cgroupParent: string; docker(...args: string[]): Promise<string>; meterDocker?(signal: AbortSignal, ...args: string[]): Promise<string>; file?: string; appData?: string; policyFile?: string; park?: (id: string) => Promise<void>; readOom?: (container: Container) => Promise<number>; now?: () => number }) {
-  const deviceChanges = new Map<string, { done: Promise<void>; resolve: () => void }>();
+  const deviceChanges = new Map<string, { token: symbol; done: Promise<void>; resolve: () => void }>();
+  const dockerTransitionOwners = new Map<string, symbol>();
   const activeSnapshots = new Map<string, WorkspaceResourceSnapshot>();
   const activeIdentities = new Map<string, string>();
   const dockerChangeStates = new Map<string, { pending: true } | { pending: false; failure: string }>();
@@ -66,17 +67,20 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
   const now = options.now ?? Date.now;
   let closing = false;
   let state: Record<string, RecordState>;
-  async function workspaceTransition<T>(workspaceId: string, operation: () => Promise<T>): Promise<T> {
+  async function workspaceTransition<T>(workspaceId: string, operation: (token: symbol) => Promise<T>): Promise<T> {
     if (closing) throw new Error("System resource control is stopping");
     if (transitionHandoff) throw new Error("Wait for the installation update or rollback to finish");
     if (deviceChanges.has(workspaceId)) throw new Error("A workspace container change is already in progress");
+    const token = Symbol(workspaceId);
     const done = Promise.withResolvers<void>();
-    deviceChanges.set(workspaceId, { done: done.promise, resolve: done.resolve });
-    try { return await operation(); }
+    deviceChanges.set(workspaceId, { token, done: done.promise, resolve: done.resolve });
+    try { return await operation(token); }
     finally {
       const reservation = deviceChanges.get(workspaceId);
-      deviceChanges.delete(workspaceId);
-      reservation?.resolve();
+      if (reservation?.token === token) {
+        deviceChanges.delete(workspaceId);
+        reservation.resolve();
+      }
     }
   }
   async function load() {
@@ -120,6 +124,13 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
     } catch (error) { await rm(temporary, { force: true }); throw error; }
   }
   const save = () => writeJsonAtomic(file, state, { mode: 0o600 });
+  const saveDurable = async () => {
+    await save();
+    const stateHandle = await open(file, "r");
+    try { await stateHandle.sync(); } finally { await stateHandle.close(); }
+    const parentHandle = await open(dirname(file), "r");
+    try { await parentHandle.sync(); } finally { await parentHandle.close(); }
+  };
   const idOf = (c: Container) => { const id = c.Config.Labels?.["com.kintsugi.workspace-id"]; return id && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(id) && c.Config.Labels?.["com.kintsugi.type"] === "workspace" && c.Name === `/kintsugi-${id}` ? id : undefined; };
   const identityRetired = async (namespace: string, id: string) => {
     const retired = Value.Parse(Type.Array(Type.String()), JSON.parse(await readTextIfExists(join(options.appData ?? "/data/app", "workspaces", "identity-tombstones.json")) ?? "[]"));
@@ -536,7 +547,11 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
     async enableDocker(workspaceId: string, namespace: string, input: WorkspaceDockerEnable, background = false) {
       const admission = Promise.withResolvers<void>();
       const priorState = background ? dockerChangeStates.get(workspaceId) : undefined;
-      const operation = workspaceTransition(workspaceId, async () => {
+      let owner: symbol | undefined;
+      let admitted = false;
+      const operation = workspaceTransition(workspaceId, async token => {
+        owner = token;
+        if (background) dockerTransitionOwners.set(workspaceId, token);
         const admit = options.admitDocker;
         const continueAccepted = options.continueDocker;
         if (!admit || !continueAccepted) throw new Error("Docker support changes require a newer Kintsugi System");
@@ -554,23 +569,28 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
           await requireWorkspaceConfigurationCheckpoint(join(options.appData ?? "/data/app", "workspaces", workspaceId, "configuration"), labels[workspaceConfigurationLabel] === "1");
           const conflict = deviceEvidence(container, entry(container));
           if (conflict) throw new Error(`Remove the existing ${conflict} before enabling Docker support`);
-          if (background) activeSnapshots.set(workspaceId, await snapshot(container, all));
+          const savedSnapshot = background ? await snapshot(container, all) : undefined;
           entry(container).desiredRunning = false;
-          await save();
-          activeIdentities.set(workspaceId, namespace);
+          await saveDurable();
+          if (savedSnapshot) activeSnapshots.set(workspaceId, savedSnapshot);
+          if (background) activeIdentities.set(workspaceId, namespace);
           return container.Id;
         });
         await admit(workspaceId, containerId);
+        admitted = true;
         if (background) dockerChangeStates.set(workspaceId, { pending: true });
         admission.resolve();
         await continueAccepted(workspaceId, containerId);
         return containerId;
       }).catch(error => {
-        if (background) {
-          if (priorState) dockerChangeStates.set(workspaceId, priorState);
-          else dockerChangeStates.delete(workspaceId);
-          activeSnapshots.delete(workspaceId);
-          activeIdentities.delete(workspaceId);
+        if (background && !admitted) {
+          if (owner && dockerTransitionOwners.get(workspaceId) === owner) {
+            if (priorState) dockerChangeStates.set(workspaceId, priorState);
+            else dockerChangeStates.delete(workspaceId);
+            activeSnapshots.delete(workspaceId);
+            activeIdentities.delete(workspaceId);
+            dockerTransitionOwners.delete(workspaceId);
+          }
           admission.reject(error);
         }
         throw error;
@@ -580,13 +600,19 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
       try { await admission.promise; }
       catch (error) { await operation.catch(() => undefined); throw error; }
       void operation.then(() => {
-        activeSnapshots.delete(workspaceId);
-        activeIdentities.delete(workspaceId);
-        dockerChangeStates.delete(workspaceId);
+        if (owner && dockerTransitionOwners.get(workspaceId) === owner) {
+          activeSnapshots.delete(workspaceId);
+          activeIdentities.delete(workspaceId);
+          dockerTransitionOwners.delete(workspaceId);
+          dockerChangeStates.delete(workspaceId);
+        }
       }, error => {
-        activeSnapshots.delete(workspaceId);
-        activeIdentities.delete(workspaceId);
-        dockerChangeStates.set(workspaceId, { pending: false, failure: error instanceof Error ? error.message : String(error) });
+        if (owner && dockerTransitionOwners.get(workspaceId) === owner) {
+          activeSnapshots.delete(workspaceId);
+          activeIdentities.delete(workspaceId);
+          dockerTransitionOwners.delete(workspaceId);
+          dockerChangeStates.set(workspaceId, { pending: false, failure: error instanceof Error ? error.message : String(error) });
+        }
       });
       return null;
     },

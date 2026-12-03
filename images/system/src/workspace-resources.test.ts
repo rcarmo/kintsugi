@@ -656,6 +656,9 @@ test("background Docker enablement waits for durable admission before acknowledg
   admissionRelease.resolve();
   await continuationEntered.promise;
   expect(await request).toBeNull();
+  expect((await control.inspect("a")).containerChange).toEqual({ pending: true });
+  await expect(control.beginEnableDocker("a", "host", { containerId: source.Id, confirm: "enable-docker-support" })).rejects.toThrow("already in progress");
+  expect((await control.inspect("a")).containerChange).toEqual({ pending: true });
   expect(continuations).toBe(1);
   continuationRelease.resolve();
   await Bun.sleep(5);
@@ -666,8 +669,15 @@ test("background Docker enablement waits for durable admission before acknowledg
     async () => { continuations++; },
   );
   await expect(invalid.beginEnableDocker("a", "host", { containerId: source.Id, confirm: "enable-docker-support" })).rejects.toThrow("Park");
+  expect((await invalid.inspect("a")).containerChange).toBeUndefined();
   expect(admissions).toBe(1);
   expect(continuations).toBe(1);
+  source.State.Running = false;
+  let retried = false;
+  const retry = f.create(0, true, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    async () => {}, async () => { retried = true; });
+  await retry.beginEnableDocker("a", "host", { containerId: source.Id, confirm: "enable-docker-support" });
+  expect(retried).toBe(true);
 }));
 
 test("durable admission persists parked restart intent before continuation", () => fixture(async f => {
@@ -676,14 +686,17 @@ test("durable admission persists parked restart intent before continuation", () 
   await controlPark(f, "a");
   const admission = Promise.withResolvers<void>();
   const continuation = Promise.withResolvers<void>();
+  const stateAtAdmission: boolean[] = [];
   const control = f.create(0, true, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-    async () => {},
-    async () => { admission.resolve(); await continuation.promise; },
+    async () => {
+      stateAtAdmission.push(JSON.parse(await readFile(f.file, "utf8")).a.desiredRunning);
+      admission.resolve();
+    },
+    async () => { await continuation.promise; },
   );
   await control.beginEnableDocker("a", "host", { containerId: source.Id, confirm: "enable-docker-support" });
   await admission.promise;
-  const state = JSON.parse(await readFile(f.file, "utf8"));
-  expect(state.a.desiredRunning).toBe(false);
+  expect(stateAtAdmission).toEqual([false]);
   continuation.resolve();
 }));
 
