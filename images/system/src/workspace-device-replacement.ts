@@ -18,6 +18,9 @@ const importMessageSchema = Type.Object({ error: Type.Optional(Type.String()) })
 const snapshotTimeout = 600_000;
 const idSchema = Type.String({ pattern: "^[0-9a-f]{64}$" });
 const workspaceIdSchema = Type.String({ pattern: "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$" });
+// No target means the replacement is still preparing and must be rolled back.
+// A target means it is committing and must be rolled forward. Keep this journal
+// shape compatible with older System images so interrupted work can recover after downgrade.
 const journalSchema = Type.Object({ source: idSchema, target: Type.Optional(idSchema), nonce: Type.String({ pattern: "^[a-f0-9]{32}$" }), previousSnapshot: Type.Optional(Type.String()) }, { additionalProperties: false });
 type Journal = Static<typeof journalSchema>;
 const containerSchema = Type.Object({
@@ -43,7 +46,17 @@ function configObject(value: Container["Config"] | Container["HostConfig"] | Con
 }
 
 type Profiles = { gpu: Awaited<ReturnType<typeof workspaceGpuProfiles>>; usb: Awaited<ReturnType<typeof workspaceUsbProfiles>> };
+type WorkspaceReplacement = { kind: "devices"; change: WorkspaceDeviceChange } | { kind: "docker" };
 export function replacementConfiguration(container: Container, id: string, change: WorkspaceDeviceChange, profiles: Profiles, nonce: string, image: string) {
+  return configureReplacement(container, id, { kind: "devices", change }, profiles, nonce, image);
+}
+
+export function dockerReplacementConfiguration(container: Container, id: string, nonce: string, image: string) {
+  return configureReplacement(container, id, { kind: "docker" }, { gpu: [], usb: [] }, nonce, image);
+}
+
+function configureReplacement(container: Container, id: string, replacement: WorkspaceReplacement, profiles: Profiles, nonce: string, image: string) {
+  const containerConfig = { ...configObject(container.Config) };
   const labels = { ...container.Config.Labels };
   const host = { ...configObject(container.HostConfig) };
   let devices = objectList(host.Devices);
@@ -53,6 +66,20 @@ export function replacementConfiguration(container: Container, id: string, chang
   const anonymousVolumes = new Set(workspaceDeviceVolumeNames(labels[workspaceDeviceVolumesLabel]));
   const usbDevice = usbCdiDevice(id);
   let groups: number[] | undefined;
+  if (replacement.kind === "docker") {
+    if (container.HostConfig.Privileged) throw new Error("Docker support is already enabled");
+    if (labels[workspaceGpuLabel] !== undefined || labels[workspaceUsbLabel] !== undefined) throw new Error("Remove limited GPU and USB grants before enabling Docker support");
+    if (container.Mounts.some(({ Destination: mounted }) => ["/etc/kintsugi/docker-support", "/usr/local/bin/kintsugi-enable-docker"].some(path => mounted === "/" || path === mounted || path.startsWith(`${mounted}/`)))) throw new Error("A workspace mount overlaps the Docker enablement files");
+    const entrypoint = containerConfig.Entrypoint;
+    const command = containerConfig.Cmd;
+    if (!Array.isArray(entrypoint) || entrypoint.length !== 1 || entrypoint[0] !== "/usr/local/bin/kintsugi-workspace-init"
+      || !Array.isArray(command) || command.length !== 1 || command[0] !== "/usr/local/bin/kintsugi-workspace-init") throw new Error("This workspace uses an unsupported startup command; Docker support was not changed");
+    containerConfig.Entrypoint = ["/usr/local/bin/kintsugi-enable-docker"];
+    containerConfig.Cmd = [];
+    host.Privileged = true;
+    if (Array.isArray(host.SecurityOpt)) host.SecurityOpt = host.SecurityOpt.filter(value => value !== "writable-cgroups=true");
+  }
+  const change: WorkspaceDeviceChange = replacement.kind === "devices" ? replacement.change : {};
   const hadGpu = labels[workspaceGpuLabel] !== undefined;
   const isDirectGpu = (device: JsonObject) => /^\/dev\/(dri\/renderD\d+|accel\/accel\d+|mali\d+|kfd)$/.test(String(device.PathInContainer));
   const removeCdi = (id: string) => {
@@ -143,16 +170,17 @@ export function replacementConfiguration(container: Container, id: string, chang
   labels[workspaceBaseImageLabel] ??= container.Image;
   labels[workspaceDeviceSnapshotLabel] = `kintsugi-device-snapshot:${nonce}`;
   return { groups, body: {
-    ...configObject(container.Config), Image: image, Labels: labels,
+    ...containerConfig, Image: image, Labels: labels,
     HostConfig: { ...host, Binds: binds, AutoRemove: false, RestartPolicy: { Name: "no" }, Mounts: mounts, Devices: devices, DeviceRequests: requests },
     NetworkingConfig: { EndpointsConfig: endpoints },
   } };
 }
 
-export function createWorkspaceDeviceReplacer(options: { directory?: string; markerDirectory?: string; socket?: string; log?: (message: string) => void; gpuProfiles?: typeof workspaceGpuProfiles; usbProfiles?: typeof workspaceUsbProfiles } = {}) {
+export function createWorkspaceDeviceReplacer(options: { directory?: string; markerDirectory?: string; socket?: string; log?: (message: string) => void; gpuProfiles?: typeof workspaceGpuProfiles; usbProfiles?: typeof workspaceUsbProfiles; copy?: (source: string, containerPath: string) => Promise<void> } = {}) {
   const directory = options.directory ?? stateDir;
   const markers = options.markerDirectory ?? (options.directory ? join(options.directory, "markers") : workspaceDeviceChangeMarkers);
   const socket = options.socket ?? "/var/run/docker.sock";
+  const copy = options.copy ?? ((source: string, containerPath: string) => command(["docker", "--host", `unix://${socket}`, "cp", source, containerPath]));
   const journalPath = (id: string) => join(directory, `${id}.json`);
   const markerPath = (id: string) => join(markers, `${id}.json`);
   async function sync(path: string) {
@@ -224,8 +252,8 @@ export function createWorkspaceDeviceReplacer(options: { directory?: string; mar
     const journal = Value.Parse(journalSchema, JSON.parse(text));
     const { canonical, candidate, backup, snapshot } = names(id, journal);
     const [source, target] = await Promise.all([inspect(journal.source), inspect(journal.target ?? candidate)]);
-    if (source && (!stopped(source) || !owned(source, id) || ![`/${canonical}`, `/${backup}`].includes(source.Name))) throw new Error("Original workspace changed during device replacement");
-    if (target && (!stopped(target) || !owned(target, id) || target.Config.Labels[candidateLabel] !== journal.nonce || ![`/${canonical}`, `/${candidate}`].includes(target.Name))) throw new Error("Replacement workspace changed during device replacement");
+    if (source && (!stopped(source) || !owned(source, id) || ![`/${canonical}`, `/${backup}`].includes(source.Name))) throw new Error("Original workspace changed during container replacement");
+    if (target && (!stopped(target) || !owned(target, id) || target.Config.Labels[candidateLabel] !== journal.nonce || ![`/${canonical}`, `/${candidate}`].includes(target.Name))) throw new Error("Replacement workspace changed during container replacement");
     if (!source && (!journal.target || !target)) throw new Error("Both workspace containers are missing; the recovery record has been kept");
     if (journal.target && target) {
       if (source?.Name === `/${canonical}`) await rename(source.Id, backup);
@@ -249,6 +277,66 @@ export function createWorkspaceDeviceReplacer(options: { directory?: string; mar
     await sync(directory);
     await rm(markerPath(id), { force: true });
   }
+  async function replaceWorkspace(id: string, expectedId: string, replacement: WorkspaceReplacement): Promise<void> {
+    await recover(id);
+    const source = await inspect(expectedId);
+    const changeKind = replacement.kind === "docker" ? "enable Docker support" : "change devices";
+    if (!source || source.Name !== `/kintsugi-${id}` || !owned(source, id) || !stopped(source)) throw new Error(`Park the workspace before you ${changeKind}`);
+    if (replacement.kind === "devices" && source.HostConfig.Privileged) throw new Error("Docker-support workspaces already have broad host device access");
+    const profiles: Profiles = replacement.kind === "devices" ? {
+      gpu: replacement.change.gpu != null ? await (options.gpuProfiles ?? workspaceGpuProfiles)() : [],
+      usb: replacement.change.usb != null ? await (options.usbProfiles ?? workspaceUsbProfiles)() : [],
+    } : { gpu: [], usb: [] };
+    const journal: Journal = { source: source.Id, nonce: crypto.randomUUID().replaceAll("-", ""), previousSnapshot: source.Config.Labels[workspaceDeviceSnapshotLabel] };
+    const { candidate, snapshot } = names(id, journal);
+    const { body, groups } = configureReplacement(source, id, replacement, profiles, journal.nonce, snapshot);
+    try {
+      await writeJsonAtomic(markerPath(id), { changing: true }, { mode: 0o644 });
+      await saveJournal(id, journal);
+      // The snapshot is private and never published. Mounted data is reused
+      // by the replacement rather than copied into the snapshot.
+      const dropsLabels = Object.keys(source.Config.Labels).some(label => !Object.hasOwn(body.Labels, label));
+      await snapshotWorkspace(source, snapshot, dropsLabels);
+      await operation("POST", `/containers/create?name=${encodeURIComponent(candidate)}`, "create the replacement workspace", body);
+      const target = await inspect(candidate);
+      if (!target) throw new Error("Docker did not retain the replacement workspace");
+      if (replacement.kind === "docker") {
+        if (!target.HostConfig.Privileged) throw new Error("Docker did not enable privileged workspace mode");
+        const staging = await mkdtemp(join(tmpdir(), "kintsugi-docker-enable-"));
+        try {
+          const config = join(staging, "etc", "kintsugi");
+          const binaries = join(staging, "usr", "local", "bin");
+          await mkdir(config, { recursive: true });
+          await mkdir(binaries, { recursive: true });
+          await writeFile(join(config, "docker-support"), "enabled\n\n", { mode: 0o644 });
+          await writeFile(join(binaries, "kintsugi-enable-docker"), `#!/bin/sh\nset -eu\nrm -f /etc/systemd/system/docker.socket /etc/systemd/system/docker.service /etc/systemd/system/containerd.service\nexec /usr/local/bin/kintsugi-workspace-init "$@"\n`, { mode: 0o755 });
+          await copy(`${staging}/.`, `${target.Id}:/`);
+        } finally { await rm(staging, { force: true, recursive: true }); }
+      } else for (const label of [workspaceGpuLabel, workspaceGpuCdiLabel, workspaceUsbLabel, workspaceUsbGrantLabel]) {
+        if (target.Config.Labels[label] !== body.Labels[label]) throw new Error("Docker did not apply the replacement device grants");
+      }
+      if (groups !== undefined) {
+        const staging = await mkdtemp(join(tmpdir(), "kintsugi-device-groups-"));
+        try {
+          const config = join(staging, "kintsugi");
+          const dropIn = join(staging, "systemd", "system", "kintsugi-tmux.service.d");
+          await mkdir(config, { recursive: true });
+          await mkdir(dropIn, { recursive: true });
+          await writeFile(join(config, "device-groups.sh"), `#!/bin/sh\nset -eu\n${workspaceGpuGroupsScript(groups, true, source.Config.Labels[workspaceGpuLabel] !== undefined)}\n`);
+          await writeFile(join(dropIn, "90-workspace-devices.conf"), "[Service]\nExecStartPre=+/bin/sh /etc/kintsugi/device-groups.sh\n");
+          await copy(`${staging}/.`, `${target.Id}:/etc/`);
+        } finally { await rm(staging, { force: true, recursive: true }); }
+      }
+      await saveJournal(id, { ...journal, target: target.Id });
+    } catch (error) {
+      try { await recover(id); }
+      catch (cleanup) { throw new AggregateError([error, cleanup], "Workspace container change interrupted; the original workspace and recovery record were kept"); }
+      throw error;
+    }
+    // Prepared replacements are rolled forward, including after a crash between renames.
+    await recover(id);
+  }
+
   return {
     recover,
     pending: (id: string) => Bun.file(journalPath(id)).exists(),
@@ -259,54 +347,10 @@ export function createWorkspaceDeviceReplacer(options: { directory?: string; mar
       for (const file of files) {
         if (!file.endsWith(".json")) continue;
         try { await recover(file.slice(0, -5)); }
-        catch (error) { options.log?.(`Could not recover workspace device change ${file}: ${String(error)}`); }
+        catch (error) { options.log?.(`Could not recover workspace container change ${file}: ${String(error)}`); }
       }
     },
-    async replace(id: string, expectedId: string, change: WorkspaceDeviceChange): Promise<void> {
-      await recover(id);
-      const source = await inspect(expectedId);
-      if (!source || source.Name !== `/kintsugi-${id}` || !owned(source, id) || !stopped(source)) throw new Error("Park the workspace before changing devices");
-      if (source.HostConfig.Privileged) throw new Error("Docker-support workspaces already have broad host device access");
-      const profiles: Profiles = {
-        gpu: change.gpu != null ? await (options.gpuProfiles ?? workspaceGpuProfiles)() : [],
-        usb: change.usb != null ? await (options.usbProfiles ?? workspaceUsbProfiles)() : [],
-      };
-      const journal: Journal = { source: source.Id, nonce: crypto.randomUUID().replaceAll("-", ""), previousSnapshot: source.Config.Labels[workspaceDeviceSnapshotLabel] };
-      const { candidate, snapshot } = names(id, journal);
-      const { body, groups } = replacementConfiguration(source, id, change, profiles, journal.nonce, snapshot);
-      try {
-        await writeJsonAtomic(markerPath(id), { changing: true }, { mode: 0o644 });
-        await saveJournal(id, journal);
-        // The snapshot is private and never published. Mounted data is reused
-        // by the replacement rather than copied into the snapshot.
-        const dropsLabels = Object.keys(source.Config.Labels).some(label => !Object.hasOwn(body.Labels, label));
-        await snapshotWorkspace(source, snapshot, dropsLabels);
-        await operation("POST", `/containers/create?name=${encodeURIComponent(candidate)}`, "create the replacement workspace", body);
-        const target = await inspect(candidate);
-        if (!target) throw new Error("Docker did not retain the replacement workspace");
-        for (const label of [workspaceGpuLabel, workspaceGpuCdiLabel, workspaceUsbLabel, workspaceUsbGrantLabel]) {
-          if (target.Config.Labels[label] !== body.Labels[label]) throw new Error("Docker did not apply the replacement device grants");
-        }
-        if (groups !== undefined) {
-          const staging = await mkdtemp(join(tmpdir(), "kintsugi-device-groups-"));
-          try {
-            const config = join(staging, "kintsugi");
-            const dropIn = join(staging, "systemd", "system", "kintsugi-tmux.service.d");
-            await mkdir(config, { recursive: true });
-            await mkdir(dropIn, { recursive: true });
-            await writeFile(join(config, "device-groups.sh"), `#!/bin/sh\nset -eu\n${workspaceGpuGroupsScript(groups, true, source.Config.Labels[workspaceGpuLabel] !== undefined)}\n`);
-            await writeFile(join(dropIn, "90-workspace-devices.conf"), "[Service]\nExecStartPre=+/bin/sh /etc/kintsugi/device-groups.sh\n");
-            await command(["docker", "--host", `unix://${socket}`, "cp", `${staging}/.`, `${target.Id}:/etc/`]);
-          } finally { await rm(staging, { force: true, recursive: true }); }
-        }
-        await saveJournal(id, { ...journal, target: target.Id });
-      } catch (error) {
-        try { await recover(id); }
-        catch (cleanup) { throw new AggregateError([error, cleanup], "Device change interrupted; the original workspace and recovery record were kept"); }
-        throw error;
-      }
-      // Prepared replacements are rolled forward, including after a crash between renames.
-      await recover(id);
-    },
+    replace: (id: string, expectedId: string, change: WorkspaceDeviceChange) => replaceWorkspace(id, expectedId, { kind: "devices", change }),
+    enableDocker: (id: string, expectedId: string) => replaceWorkspace(id, expectedId, { kind: "docker" }),
   };
 }

@@ -991,7 +991,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     const force = requestAcceptsJson(request)
       ? (await readJsonObject(request)).force === true
       : new URL(request.url).searchParams.get("force") === "1";
-    if (changingDevices.has(id)) throw new KintsugiCoreError("workspace_device_change_refused", "Wait for the device change to finish before deleting this workspace");
+    if (changingDevices.has(id)) throw new KintsugiCoreError("workspace_device_change_refused", "Wait for the workspace container change to finish before deleting this workspace");
     const result = await deletion.request(id, { force });
     if (requestAcceptsJson(request)) return jsonResponse(result);
     return turboStreamResponse("");
@@ -1062,6 +1062,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
   }
 
   async function parkWorkspaceEndpoint(id: string, parked: boolean, request: Request): Promise<Response> {
+    if (changingDevices.has(id)) throw new KintsugiCoreError("workspace_device_change_refused", "Wait for the workspace container change to finish");
     const entry = requireWorkspace(id);
     if (entry.phase.kind !== "runningPhase" && !(parked && new URL(request.url).searchParams.get("force") === "1" && !entry.phase.deletion)) return requestAcceptsJson(request)
       ? jsonResponse({ error: { code: "workspace_not_ready", message: `workspace ${id} is not ready` } }, { status: 409 })
@@ -1422,9 +1423,14 @@ export function createWebApp(deps: WebAppDeps): WebApp {
           : handleWorkspaceDeviceChange(request, entry.id, deps.workspaceResourceBackend));
       } finally { changingDevices.delete(entry.id); }
     }
-    if ((params = matchRoute(url, /^\/workspaces\/([^/]+)\/properties(?:\/(?:resources|disk|network|dns))?$/))) {
+    if ((params = matchRoute(url, /^\/workspaces\/([^/]+)\/properties(?:\/(?:resources|disk|network|dns|docker))?$/))) {
       const entry = requireWorkspace(params[0]!);
-      return handleWorkspaceProperties(request, url, entry.id, workspaceTitle(entry), html => surfacePage({kind: "module-modal", dialogHtml: html}), deps.workspaceResourceBackend, { gpu: gpuProfiles, usb: usbProfiles }, workspaceResetToken(entry));
+      if (!url.pathname.endsWith("/docker")) return handleWorkspaceProperties(request, url, entry.id, workspaceTitle(entry), html => surfacePage({kind: "module-modal", dialogHtml: html}), deps.workspaceResourceBackend, { gpu: gpuProfiles, usb: usbProfiles }, workspaceResetToken(entry));
+      if (entry.phase.deletion || deletingAllWorkspaces || changingDevices.has(entry.id)) throw new KintsugiCoreError("workspace_device_change_refused", "This workspace is already being changed");
+      changingDevices.add(entry.id);
+      try {
+        return await serializePresentationMutation(entry.id, () => handleWorkspaceProperties(request, url, entry.id, workspaceTitle(entry), html => surfacePage({kind: "module-modal", dialogHtml: html}), deps.workspaceResourceBackend, { gpu: gpuProfiles, usb: usbProfiles }, workspaceResetToken(entry)));
+      } finally { changingDevices.delete(entry.id); }
     }
 
     if ((params = matchRoute(url, /^\/workspaces\/([^/]+)\/network$/))) {

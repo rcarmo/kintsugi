@@ -1,9 +1,10 @@
 import { workspaceDeviceChangeSchema, type WorkspaceDeviceChange } from "@kintsugi/shared/workspace-devices";
-import { hostRequest } from "@kintsugi/host/control";
+import { hostAvailable, hostRequest, readSystemVersion } from "@kintsugi/host/control";
+import { workspaceDockerSystemVersion } from "@kintsugi/shared/system-version";
 import { Value } from "typebox/value";
 import { readJsonObject, type JsonObject } from "@kintsugi/core";
 import { domId, escapeHtml, errorMessage, workspaceModuleModalFrameId } from "@kintsugi/shared";
-import { workspaceResourceChangeSchema, type WorkspaceResourceChange, type WorkspaceResourceSnapshot } from "@kintsugi/shared/workspace-resources";
+import { workspaceDockerEnableSchema, workspaceResourceChangeSchema, type WorkspaceDockerEnable, type WorkspaceResourceChange, type WorkspaceResourceSnapshot } from "@kintsugi/shared/workspace-resources";
 import { GiB, workspaceDiskSizeSchema, type WorkspaceDiskSnapshot } from "@kintsugi/shared/workspace-disk";
 import { networkModeSchema, parseNetworkConfiguration } from "@kintsugi/shared/network-policy";
 import { inspectWorkspaceDisk, growWorkspaceDisk, inspectWorkspaceResources, configureWorkspaceResources, getWorkspaceNetworkMode, getAppliedWorkspaceNetwork, workspaceNetworkRestartRequired, setWorkspaceNetworkMode, getNetworkConfiguration, setNetworkConfiguration, workspaceGpuProfiles, workspaceUsbProfiles } from "@kintsugi/workspace";
@@ -19,10 +20,11 @@ export interface WorkspaceResourceBackend {
   inspect(id: string): Promise<WorkspaceResourceSnapshot>;
   configure(id: string, changes: WorkspaceResourceChange): Promise<WorkspaceResourceSnapshot>;
   changeDevices?(id: string, change: WorkspaceDeviceChange): Promise<void>;
+  enableDocker?(id: string, change: WorkspaceDockerEnable): Promise<void>;
   inspectDisk?(id: string): Promise<WorkspaceDiskSnapshot | null>;
   growDisk?(id: string, limitGiB: number): Promise<WorkspaceDiskSnapshot>;
 }
-export const defaultWorkspaceResourceBackend: WorkspaceResourceBackend = { inspect: inspectWorkspaceResources, configure: configureWorkspaceResources, inspectDisk: inspectWorkspaceDisk, growDisk: growWorkspaceDisk, async changeDevices(id, change) { await hostRequest({ operation: "resources", action: "devices", workspaceId: id, change }); } };
+export const defaultWorkspaceResourceBackend: WorkspaceResourceBackend = { inspect: inspectWorkspaceResources, configure: configureWorkspaceResources, inspectDisk: inspectWorkspaceDisk, growDisk: growWorkspaceDisk, async changeDevices(id, change) { await hostRequest({ operation: "resources", action: "devices", workspaceId: id, change }); }, async enableDocker(id, change) { if (!hostAvailable() || await readSystemVersion() < workspaceDockerSystemVersion) throw new Error("Update Kintsugi System before enabling Docker in an existing workspace."); await hostRequest({ operation: "resources", action: "docker", workspaceId: id, change }); } };
 const MiB=1024**2;
 const e=escapeHtml;
 const bytes=(n:number|undefined)=>n===undefined?"Unavailable":`${(n/MiB).toLocaleString(undefined,{maximumFractionDigits:1})} MiB`;
@@ -76,6 +78,17 @@ export async function deviceInput(request: Request, allowKeepOnly = false): Prom
   return choice;
 }
 
+export async function dockerEnableInput(request: Request): Promise<WorkspaceDockerEnable> {
+  let input: JsonObject;
+  if (request.headers.get("content-type")?.includes("application/json")) input = await readJsonObject(request);
+  else {
+    const form = await request.formData();
+    input = { containerId: String(form.get("containerId") ?? ""), confirm: String(form.get("confirm") ?? "") };
+  }
+  if (!Value.Check(workspaceDockerEnableSchema, input)) throw new Error("Reopen Workspace Properties and confirm that this workspace should gain privileged Docker access.");
+  return input;
+}
+
 export async function handleWorkspaceDeviceChange(request: Request, id: string, backend = defaultWorkspaceResourceBackend): Promise<Response> {
   if (request.method !== "POST") return response("Method not allowed", { status: 405, headers: { allow: "POST" } });
   let choice: WorkspaceDeviceChange;
@@ -111,6 +124,22 @@ async function deviceSection(base: string, catalogues: DeviceCatalogues, snapsho
   return `${title}<p>Changes take effect when you unpark. Your files and installed tools stay in place. Only grant USB access to workspaces you trust.</p>${status}${inventory}<form method="post" action="${base}/devices" class="form-stack">${choice("gpu", "GPU access", snapshot.hardware?.gpuProfile, gpu.status === "fulfilled" ? gpu.value : [])}${choice("usb", "USB access", snapshot.hardware?.usbProfile, usbChoices)}${submit("Save device grants")}</form></section>`;
 }
 
+function dockerSection(id: string, base: string, snapshot?: WorkspaceResourceSnapshot): string {
+  if (!snapshot) return "";
+  const title = '<section><h3>Docker support</h3>';
+  if (snapshot.dockerSupport === undefined) return `${title}<p>Update Kintsugi System to enable Docker in an existing workspace.</p></section>`;
+  if (snapshot.dockerSupport === "enabled") return `${title}<p>Docker support is on. This workspace runs in privileged mode and Docker persists across park, unpark and app or System restarts.</p></section>`;
+  if (snapshot.hardware?.gpuProfile || snapshot.hardware?.usbProfile) return `${title}<p>Remove limited GPU and USB grants before enabling Docker support. Privileged Docker access is not combined with those grants.</p></section>`;
+  if (snapshot.state.running || !snapshot.state.parked) return `${title}<p>Park this workspace before enabling Docker support. Parking closes running terminal and VS Code views, but keeps workspace files and installed tools.</p></section>`;
+  const confirmation = destructiveConfirmationHtml({
+    id: domId("properties_enable_docker", id),
+    trigger: { type: "button", variant: "danger", content: { kind: "caption", caption: "Enable Docker support" } },
+    confirmCaption: "Enable privileged Docker",
+    cancelCaption: "Cancel",
+  });
+  return `${title}<p>Docker in this workspace uses privileged mode. Agents and commands in the workspace can access more host devices and data, and may affect services outside the workspace. Enable it only for code and Agents you trust.</p><p>Kintsugi will replace only this workspace container. Its files, installed tools, disks, Docker data, resource limits and network stay in place. The workspace remains parked until you choose Unpark.</p><form method="post" action="${base}/docker" data-turbo="true" class="form-stack"><input type="hidden" name="containerId" value="${e(snapshot.containerId)}"><input type="hidden" name="confirm" value="enable-docker-support">${confirmation}</form></section>`;
+}
+
 async function renderProperties(id:string,title:string,backend:WorkspaceResourceBackend,catalogues:DeviceCatalogues,error="",notice="",proposal?:WorkspaceResourceChange,resetAgentsToken?:string):Promise<string>{
   let s:WorkspaceResourceSnapshot|undefined;let unavailable="";
   try{s=await backend.inspect(id);}catch(failure){unavailable=errorMessage(failure);}
@@ -131,6 +160,7 @@ async function renderProperties(id:string,title:string,backend:WorkspaceResource
     row("Tasks used / effective limit",`${s.usage.tasks??"Unavailable"} / ${s.usage.effectivePids??"Unavailable"}`),
   ) : `<p class="settings-error" role="alert">${e(unavailable)}</p>`;
   const devices = await deviceSection(base, catalogues, s);
+  const docker = dockerSection(id, base, s);
   const diagnostics = s ? more("Container and restart details",readings(
     row("Container",s.containerId), row("Image",s.image), row("CPU affinity",s.affinity||"All permitted CPUs"),
     ...(s.hardware?.gpuProfile ? [row("GPU grant", s.hardware.gpuProfile)] : []),
@@ -186,6 +216,7 @@ async function renderProperties(id:string,title:string,backend:WorkspaceResource
       <section><div class="workspace-properties-toolbar"><h3>Overview</h3>${refresh}</div>${usage}${diagnostics}</section>
       ${s?`<section><h3>Resource limits</h3><p>Changes here apply only to this workspace. Set defaults for new workspaces in <a href="/settings?section=workspace-resources" data-turbo-frame="_top">Workspace resources</a>.</p>${limitStatus}${resourceForm}${more("Applied limits and shared capacity",appliedLimits+capacity)}</section>`:""}
       <section><h3>Storage</h3>${diskForm}</section>
+      ${docker}
       ${devices}
       <section><h3>Workspace network</h3>${networkStatus}${networkForm}${appliedNetwork}</section>
       <section><h3>Installation settings</h3>${more("LAN and DNS for all workspaces",installationForm)}</section>
@@ -207,6 +238,11 @@ export async function handleWorkspaceProperties(request:Request,url:URL,id:strin
       const disk = await backend.growDisk(id, limit);
       if (disk.requestedLimitGiB) throw Error("The disk did not finish growing. Try again.");
       notice = `Disk limit: ${disk.limitGiB} GiB.`;
+    }
+    else if (url.pathname.endsWith("/docker")) {
+      if (!backend.enableDocker) throw new Error("Docker support changes require a newer Kintsugi System");
+      await backend.enableDocker(id, await dockerEnableInput(request));
+      notice = "Docker support enabled. The workspace stays parked; choose Unpark to start it.";
     }
     else if (url.pathname.endsWith("/devices")) {
       if (!backend.changeDevices) throw new Error("Device changes require a newer Kintsugi System");

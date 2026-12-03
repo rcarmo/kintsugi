@@ -17,6 +17,11 @@ export const workspaceResourceChangeSchema = Type.Object({
   acknowledgeMemoryReduction: Type.Optional(Type.Boolean()),
 }, { additionalProperties: false });
 export type WorkspaceResourceChange = Static<typeof workspaceResourceChangeSchema>;
+export const workspaceDockerEnableSchema = Type.Object({
+  containerId: Type.String({ pattern: "^[0-9a-f]{64}$" }),
+  confirm: Type.Literal("enable-docker-support"),
+}, { additionalProperties: false });
+export type WorkspaceDockerEnable = Static<typeof workspaceDockerEnableSchema>;
 const defaultMemory = Type.Integer({ minimum: 6 * 1024 ** 2, maximum: 1024 ** 4 });
 const defaultCpus = Type.Number({ minimum: 0.01, maximum: 1024 });
 const defaultAdditionalSwap = Type.Integer({ minimum: 0, maximum: 1024 ** 4 });
@@ -69,7 +74,8 @@ export interface WorkspaceResourceSnapshot {
   workspaceId: string; containerId: string; image: string;
   hardware?: { gpuProfile?: string; usbProfile?: string; usbDetached?: boolean };
   deviceEditing?: "available" | "privileged";
-  state: { running: boolean; status: string; oomKilled: boolean; exitCode: number; restartCount: number; restartPolicy: string; finishedAt: string; startedAt: string };
+  dockerSupport?: "available" | "enabled";
+  state: { running: boolean; parked?: boolean; status: string; oomKilled: boolean; exitCode: number; restartCount: number; restartPolicy: string; finishedAt: string; startedAt: string };
   desired: WorkspaceResourceLimits;
   applied: WorkspaceResourceLimits;
   usage: WorkspaceResourceUsage;

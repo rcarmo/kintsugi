@@ -25,7 +25,7 @@ async function setup() {
     if (args[0] === "update") { if(args.includes("--memory")) c.HostConfig.Memory = Number(args[args.indexOf("--memory")+1]); if(args.includes("--memory-swap")) c.HostConfig.MemorySwap = Number(args[args.indexOf("--memory-swap")+1]); if(args.includes("--cpus")) c.HostConfig.NanoCpus = Number(args[args.indexOf("--cpus")+1])*1e9; if(args.includes("--pids-limit")) c.HostConfig.PidsLimit = Number(args[args.indexOf("--pids-limit")+1]); return c.Id; }
     throw Error("Unexpected Docker operation");
   }
-  const create = (swap = 0, swapSupported = true, usbGrantCurrent?: Parameters<typeof createWorkspaceResourceControl>[0]["usbGrantCurrent"], prepareUsbGrant?: Parameters<typeof createWorkspaceResourceControl>[0]["prepareUsbGrant"], replaceDevices?: Parameters<typeof createWorkspaceResourceControl>[0]["replaceDevices"], swapControl?: WorkspaceSwapControl) => createWorkspaceResourceControl({ usbGrantCurrent, prepareUsbGrant, replaceDevices, swapControl, appData:join(directory,"app"), pids:4096, policyFile: swapControl ? join(directory, "app", "workspace-resource-policy.json") : join(directory, "global-policy.json"), swap, swapSupported, memory: 8*GiB, cpus: 6, cgroupParent: "/fixture/workloads", file, docker, now: () => time, readOom: async c => kills.get(c.Id) ?? 0, sample: async c => c.State.Running ? {tasks:64,memory: 128*1024**2,memoryPeak:256*1024**2,swap:0,cpuCores:.5,effectiveMemory:c.HostConfig.Memory,effectiveAdditionalSwap:0,effectiveCpus:c.HostConfig.NanoCpus/1e9}: {}, park: async id => { parked.push(id); } });
+  const create = (swap = 0, swapSupported = true, usbGrantCurrent?: Parameters<typeof createWorkspaceResourceControl>[0]["usbGrantCurrent"], prepareUsbGrant?: Parameters<typeof createWorkspaceResourceControl>[0]["prepareUsbGrant"], replaceDevices?: Parameters<typeof createWorkspaceResourceControl>[0]["replaceDevices"], swapControl?: WorkspaceSwapControl, enableDocker?: Parameters<typeof createWorkspaceResourceControl>[0]["enableDocker"]) => createWorkspaceResourceControl({ usbGrantCurrent, prepareUsbGrant, replaceDevices, enableDocker, swapControl, appData:join(directory,"app"), pids:4096, policyFile: swapControl ? join(directory, "app", "workspace-resource-policy.json") : join(directory, "global-policy.json"), swap, swapSupported, memory: 8*GiB, cpus: 6, cgroupParent: "/fixture/workloads", file, docker, now: () => time, readOom: async c => kills.get(c.Id) ?? 0, sample: async c => c.State.Running ? {tasks:64,memory: 128*1024**2,memoryPeak:256*1024**2,swap:0,cpuCores:.5,effectiveMemory:c.HostConfig.Memory,effectiveAdditionalSwap:0,effectiveCpus:c.HostConfig.NanoCpus/1e9}: {}, park: async id => { parked.push(id); } });
   return { directory, file, containers, calls, kills, failStops, parked, create, refuseUpdate: (value:boolean) => { failUpdate=value; }, advance: (ms: number) => { time += ms; } };
 }
 test("workspace defaults bound memory, CPU and processes on small and large installations", () => {
@@ -410,13 +410,54 @@ test("device changes require parking, exclude admission and edits, and leave oth
   const changed = control.changeDevices("a", { gpu: "mali" });
   try {
     await entered.promise;
-    await expect(control.admit("a", true)).rejects.toThrow("device change");
-    await expect(control.configure("a", limits)).rejects.toThrow("device change");
+    await expect(control.admit("a", true)).rejects.toThrow("container change");
+    await expect(control.configure("a", limits)).rejects.toThrow("container change");
     await expect(control.changeDevices("a", { gpu: null })).rejects.toThrow("already in progress");
     await control.admit("b");
   } finally { release.resolve(); await changed; }
   expect((await control.inspect("a")).desired).toEqual(before.desired);
   expect(control.status().workspaces.a?.desiredRunning).toBe(false);
+}));
+
+test("Docker enablement requires a persisted park and exact active container, rejects grants, and fences lifecycle", () => fixture(async f => {
+  const source = f.containers[0]!;
+  source.Id = "a".repeat(64);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const enabled: string[][] = [];
+  const control = f.create(0, true, undefined, undefined, undefined, undefined, async (id, containerId) => {
+    enabled.push([id, containerId]);
+    entered.resolve();
+    await release.promise;
+  });
+  const request = { containerId: source.Id, confirm: "enable-docker-support" as const };
+  await expect(control.enableDocker("a", request)).rejects.toThrow("Park the workspace");
+  await control.park("a");
+  await Bun.write(join(f.directory, "app", "workspaces", "a", "metadata", "parked"), "");
+  await expect(control.enableDocker("a", { ...request, containerId: "b".repeat(64) })).rejects.toThrow("container changed");
+  Object.assign(source.Config.Labels, { "com.kintsugi.gpu": "mali" });
+  await expect(control.enableDocker("a", request)).rejects.toThrow("limited GPU and USB grants");
+  delete source.Config.Labels["com.kintsugi.gpu"];
+  const changing = control.enableDocker("a", request);
+  try {
+    await entered.promise;
+    await expect(control.admit("a", true)).rejects.toThrow("container change");
+    await expect(control.configure("a", { memory: 2 * GiB, additionalSwap: 0, cpus: 1 })).rejects.toThrow("container change");
+    await expect(control.enableDocker("a", request)).rejects.toThrow("already in progress");
+    await control.admit("b");
+  } finally { release.resolve(); await changing; }
+  expect(enabled).toEqual([["a", source.Id]]);
+  expect(control.status().workspaces.a?.desiredRunning).toBe(false);
+  expect((await control.inspect("a")).dockerSupport).toBe("available");
+}));
+
+test("Docker enablement snapshots only advertise the capability from supporting Systems", () => fixture(async f => {
+  const source = f.containers[0]!;
+  expect((await f.create().inspect("a")).dockerSupport).toBeUndefined();
+  const supported = f.create(0, true, undefined, undefined, undefined, undefined, async () => {});
+  expect((await supported.inspect("a")).dockerSupport).toBe("available");
+  source.HostConfig.Privileged = true;
+  expect((await supported.inspect("a")).dockerSupport).toBe("enabled");
 }));
 
 test("shared swap changes preserve RAM, task defaults and individual swap limits; resetting removes the newer policy version", () => fixture(async f => {

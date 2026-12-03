@@ -5,14 +5,14 @@ import { join } from "node:path";
 import { workspaceBaseImageLabel, workspaceDeviceAuthorizationLabel, workspaceDeviceBackupPrefix, workspaceDeviceCandidatePrefix, workspaceDeviceVolumesLabel, workspaceGpuCdiLabel, workspaceGpuLabel } from "../../../packages/shared/src/workspace-devices.ts";
 import { workspaceMaliGpu as mali } from "../../../packages/shared/src/workspace-gpu.ts";
 import { usbCdiDevice, workspaceUsbGrantLabel, workspaceUsbLabel } from "../../../packages/shared/src/workspace-usb.ts";
-import { createWorkspaceDeviceReplacer, replacementConfiguration } from "./workspace-device-replacement.ts";
+import { createWorkspaceDeviceReplacer, dockerReplacementConfiguration, replacementConfiguration } from "./workspace-device-replacement.ts";
 
 const id = "existing";
 const nonce = "1".repeat(32);
 const anonymous = "a".repeat(64);
 const fixture = () => ({
   Id: "a".repeat(64), Name: `/${id}`, Image: "sha256:original",
-  Config: { Labels: { "com.kintsugi.type": "workspace", "com.kintsugi.workspace-id": id, "keep": "metadata" }, Env: ["USER=agent"] },
+  Config: { Labels: { "com.kintsugi.type": "workspace", "com.kintsugi.workspace-id": id, "keep": "metadata" }, Env: ["USER=agent"], Entrypoint: ["/usr/local/bin/kintsugi-workspace-init"], Cmd: ["/usr/local/bin/kintsugi-workspace-init"] },
   State: { Running: false, Paused: false, Restarting: false },
   HostConfig: { Privileged: false, Memory: 123456, PidsLimit: 512, NetworkMode: "original", SecurityOpt: ["writable-cgroups=true"], Mounts: [{ Type: "volume", Target: "/data" }, { Type: "bind", Source: "/host/work", Target: "/work", BindOptions: { Propagation: "rslave" } }], Devices: [], DeviceRequests: [] },
   Mounts: [{ Type: "volume", Name: anonymous, Destination: "/data", RW: true }, { Type: "volume", Name: "implicit-image-volume", Destination: "/config", RW: false }],
@@ -31,6 +31,33 @@ test("attaching to an existing ordinary workspace preserves Docker configuration
     { Type: "volume", Source: "implicit-image-volume", Target: "/config", ReadOnly: true, VolumeOptions: { NoCopy: true } },
   ]);
   expect(original.HostConfig.Mounts[0]).toEqual({ Type: "volume", Target: "/data" });
+});
+
+test("enabling Docker preserves the active container configuration and privileged runtime contract", () => {
+  const original = fixture();
+  const result = dockerReplacementConfiguration(original, id, nonce, "private-snapshot");
+  expect(result.body).toMatchObject({
+    Image: "private-snapshot",
+    Env: ["USER=agent"], Entrypoint: ["/usr/local/bin/kintsugi-enable-docker"], Cmd: [],
+    Labels: { keep: "metadata", [workspaceBaseImageLabel]: "sha256:original", [workspaceDeviceVolumesLabel]: `${anonymous},implicit-image-volume` },
+    HostConfig: { Privileged: true, Memory: 123456, PidsLimit: 512, SecurityOpt: [], NetworkMode: "original" },
+    NetworkingConfig: { EndpointsConfig: { original: { Aliases: ["alias"] } } },
+  });
+  expect(result.body.HostConfig.Mounts).toEqual([
+    { Type: "volume", Source: anonymous, Target: "/data", VolumeOptions: { NoCopy: true } },
+    { Type: "bind", Source: "/host/work", Target: "/work", BindOptions: { Propagation: "rslave" } },
+    { Type: "volume", Source: "implicit-image-volume", Target: "/config", ReadOnly: true, VolumeOptions: { NoCopy: true } },
+  ]);
+  expect(original.HostConfig.Privileged).toBe(false);
+});
+
+test("Docker enablement refuses existing limited grants and cannot be applied twice", () => {
+  const original = fixture();
+  expect(() => dockerReplacementConfiguration({ ...original, Config: { ...original.Config, Labels: { ...original.Config.Labels, [workspaceGpuLabel]: "render" } } }, id, nonce, "snapshot")).toThrow("limited GPU and USB grants");
+  expect(() => dockerReplacementConfiguration({ ...original, Config: { ...original.Config, Labels: { ...original.Config.Labels, [workspaceUsbLabel]: "cable" } } }, id, nonce, "snapshot")).toThrow("limited GPU and USB grants");
+  expect(() => dockerReplacementConfiguration({ ...original, HostConfig: { ...original.HostConfig, Privileged: true } }, id, nonce, "snapshot")).toThrow("already enabled");
+  expect(() => dockerReplacementConfiguration({ ...original, Config: { ...original.Config, Cmd: ["/custom/start"] } }, id, nonce, "snapshot")).toThrow("unsupported startup command");
+  expect(() => dockerReplacementConfiguration({ ...original, Mounts: [...original.Mounts, { Type: "bind", Destination: "/usr/local/bin", RW: true }] }, id, nonce, "snapshot")).toThrow("overlaps the Docker enablement files");
 });
 
 test("editing GPU can clear the legacy direct mapping and Mali runtime without affecting USB", () => {
@@ -59,6 +86,50 @@ test("a legacy anonymous bind is reused instead of creating a second mount", () 
 
 test("unapproved profiles fail before any Docker operation can begin", () => {
   expect(() => replacementConfiguration(fixture(), id, { usb:"unapproved" }, { gpu: [], usb: [usb] }, nonce, "snapshot")).toThrow("isn’t connected or approved");
+});
+
+test("Docker replacement commits the enabled marker, writable snapshot and one recoverable canonical container", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "kintsugi-docker-replacement-"));
+  const socket = join(directory, "docker.sock");
+  const source = { ...fixture(), Name: `/kintsugi-${id}` };
+  const containers = new Map([[source.Id, source]]);
+  let copiedMarker = "";
+  const engine = Bun.serve({ unix: socket, async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname === "/info") return Response.json({ Driver: "erofs" });
+    if (url.pathname === `/containers/${source.Id}/export`) return new Response("workspace writable layer");
+    if (url.pathname === "/images/create") return new Response("");
+    if (url.pathname.startsWith("/images/")) return new Response(null, { status: 204 });
+    if (url.pathname === "/containers/create") {
+      // SAFETY: This mock boundary accepts only the create body emitted by replacementConfiguration in this test.
+      const body = await request.json() as ReturnType<typeof fixture>["HostConfig"] & { Image: string; Labels: Record<string, string>; Entrypoint: string[]; Cmd: string[]; HostConfig: ReturnType<typeof fixture>["HostConfig"]; };
+      const target = { ...source, Id: "b".repeat(64), Image: body.Image, Name: `/${url.searchParams.get("name")}`, Config: { ...source.Config, Labels: body.Labels, Entrypoint: body.Entrypoint, Cmd: body.Cmd }, HostConfig: body.HostConfig, State: { Running: false, Paused: false, Restarting: false } };
+      containers.set(target.Id, target);
+      return Response.json({ Id: target.Id, Warnings: [] }, { status: 201 });
+    }
+    const parts = url.pathname.split("/");
+    const container = containers.get(parts[2]!) ?? [...containers.values()].find(entry => entry.Name === `/${parts[2]}`);
+    if (!container) return new Response(null, { status: 404 });
+    if (request.method === "GET") return Response.json(container);
+    if (request.method === "POST" && url.pathname.endsWith("/rename")) container.Name = `/${url.searchParams.get("name")}`;
+    else if (request.method === "DELETE") containers.delete(container.Id);
+    else return new Response(null, { status: 400 });
+    return new Response(null, { status: 204 });
+  } });
+  try {
+    const replacement = createWorkspaceDeviceReplacer({
+      directory, socket,
+      async copy(copySource, destination) {
+        expect(destination).toBe(`${"b".repeat(64)}:/`);
+        copiedMarker = await Bun.file(join(copySource, "etc", "kintsugi", "docker-support")).text();
+        expect(await Bun.file(join(copySource, "usr", "local", "bin", "kintsugi-enable-docker")).text()).toContain("rm -f /etc/systemd/system/docker.socket");
+      },
+    });
+    await replacement.enableDocker(id, source.Id);
+    expect(copiedMarker).toBe("enabled\n\n");
+    expect([...containers.values()].map(container => ({ id: container.Id, name: container.Name, privileged: container.HostConfig.Privileged, entrypoint: container.Config.Entrypoint, command: container.Config.Cmd }))).toEqual([{ id: "b".repeat(64), name: `/kintsugi-${id}`, privileged: true, entrypoint: ["/usr/local/bin/kintsugi-enable-docker"], command: [] }]);
+    expect(await replacement.pending(id)).toBe(false);
+  } finally { await engine.stop(true); await rm(directory, { recursive: true, force: true }); }
 });
 
 for (const prepared of [false, true]) {

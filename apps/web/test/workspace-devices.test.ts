@@ -1,13 +1,15 @@
-import { deviceInput } from "../src/server/workspace-properties.ts";
+import { deviceInput, dockerEnableInput } from "../src/server/workspace-properties.ts";
 import { expect, test } from "bun:test";
 import type { JsonObject } from "@kintsugi/core";
 import type { WorkspaceDeviceChange } from "@kintsugi/shared/workspace-devices";
+import type { WorkspaceDockerEnable } from "@kintsugi/shared/workspace-resources";
 import { createWebApp } from "../src/server/app.ts";
 import { createWorkspaceRegistry } from "../src/server/workspace-registry.ts";
 
 const registry = createWorkspaceRegistry();
 await registry.seed([{ id: "existing", title: "Existing", parked: true }]);
 const received: WorkspaceDeviceChange[] = [];
+const dockerEnabled: WorkspaceDockerEnable[] = [];
 const app = createWebApp({
   registry, workspaceModules: [], provisionWorkspace: async () => {}, destroyWorkspace: async () => {},
   deletionReview: { inspect: async () => ({ status: "clear" }), renderEvidence: () => "" },
@@ -17,6 +19,7 @@ const app = createWebApp({
       if (change.gpu === "unapproved") throw new Error("Profile unavailable");
       received.push(change);
     },
+    async enableDocker(_id, change) { dockerEnabled.push(change); },
   },
 });
 const send = (body: JsonObject) => app.fetch(new Request("http://localhost/workspaces/existing/devices", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }));
@@ -30,6 +33,16 @@ test("the device API distinguishes removal, an omitted grant and an approved pro
   expect((await send({ gpu: "mali", extra: true })).status).toBe(400);
   expect((await send({ gpu: "unapproved" })).status).toBe(409);
   expect(received).toHaveLength(2);
+});
+
+
+test("the Properties Docker form requires the exact active container and explicit privilege confirmation", async () => {
+  const containerId = "a".repeat(64);
+  const request = (data: Record<string, string>) => new Request("http://localhost/workspaces/existing/properties/docker", { method: "POST", headers: { accept: "application/json" }, body: new URLSearchParams(data) });
+  await expect(dockerEnableInput(request({ containerId, confirm: "enable" }))).rejects.toThrow("Reopen");
+  expect(await dockerEnableInput(request({ containerId, confirm: "enable-docker-support" }))).toEqual({ containerId, confirm: "enable-docker-support" });
+  expect((await app.fetch(request({ containerId, confirm: "enable-docker-support" }))).status).toBe(200);
+  expect(dockerEnabled).toEqual([{ containerId, confirm: "enable-docker-support" }]);
 });
 
 

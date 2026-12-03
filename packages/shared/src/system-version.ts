@@ -1,5 +1,6 @@
 /** Kintsugi's app/System contract, independent of image tags and upstream's version numbers. */
-export const systemVersion = 10;
+export const systemVersion = 11;
+export const workspaceDockerSystemVersion = 11;
 export const workspaceResourceDefaultsSystemVersion = 10;
 export const workspaceSwapSystemVersion = 9;
 export const workspaceDiskSystemVersion = 8;
@@ -35,6 +36,7 @@ export const requiredSystemVersionLabel = "org.kintsugi.required-system-version"
 // 8: System-owned bounded workspace disks.
 // 9: live, saved shared workload swap limit.
 // 10: installation-wide defaults for new workspace resources and disks.
+// 11: recoverable container replacement to enable Docker in an existing workspace.
 const maximumVersion = 2_147_483_647;
 
 export function parseSystemVersion(value: string | undefined): number {
