@@ -21,6 +21,8 @@ The app-level configuration for getting started includes:
 
 Open **Settings** from the Workspace pane to change these later, along with access, theme, and other app-level preferences and shared configuration. Settings is separate from a template’s configuration and an individual Agent’s model and thinking level.
 
+In **Settings → Theme**, choose from the light and dark groups. The old Midnight theme appears as **GitHub Dark**; existing selections are kept. Kintsugi tells browsers and Dark Reader not to darken its light themes. If another extension still darkens the page, turn it off for your Kintsugi site.
+
 ## 3. Workspaces
 
 Create a workspace from the sidebar:
@@ -32,8 +34,23 @@ Create a workspace from the sidebar:
 Workspace actions:
 
 - Rename with the pencil icon.
-- Park with the sleep icon to keep it but skip it during next/previous workspace navigation.
+- Park with the sleep icon to stop running sessions and skip the workspace during next/previous navigation. Unpark to use it again.
+- Open **Properties** to inspect the workspace’s resource limits, disk and network settings, and device grants.
 - Delete with the trash icon. Kintsugi warns before deleting uncommitted changes or unpushed commits.
+
+### Resource limits
+
+In **Settings → Workspace resources**, administrators can set default RAM, CPU, task count, additional swap, and managed-disk size for new workspaces. Leave a default blank for **Automatic**. The installation’s RAM ceiling applies separately. Changing defaults does not restart or resize existing workspaces. To edit an existing workspace’s limits, open its **Properties**.
+
+**Shared workload swap** uses swap already available to the installation. Changing it does not restart workspaces or change their individual RAM or swap limits. Lower conflicting per-workspace limits before reducing the pool. **Use Docker default** restores the original allowance.
+
+Before rolling back to v0.10.3 or earlier, return any custom workspace defaults to **Automatic** and check the installer’s compatibility guidance. Clear the shared swap override before rolling back to a version that does not support it.
+
+### GPU and USB access
+
+To add, replace, reconnect, or remove approved GPU or USB access, park the workspace, open **Properties → GPU and USB access**, save the change, then unpark. Parking stops running sessions. Files, installed tools, network settings, and resource limits stay with the workspace. Privileged Docker-support workspaces do not use limited device grants.
+
+Park before unplugging a granted USB device. If its connection has changed, you can unpark without the device and reconnect it later. Only one workspace can use a managed USB grant at a time. That limit does not restrict privileged workspaces’ host device access.
 
 ## 4. Working With Agents
 
@@ -46,7 +63,13 @@ Use an Agent to ask for code changes, explanations, reviews, or debugging help.
 - Use **New Agent** from the Agent pane to add another Agent.
 - Use **Rewind** on an earlier user message to continue from that point in the conversation.
 
-Agents run inside the workspace and can read and edit files under `/work`.
+Agents run inside the workspace and can read and edit files under `/work`. The Builtin Agent initially shows recent messages. Use **Load earlier messages** to read more of the conversation. **Stop** cancels prompts still queued or preparing as well as work in progress.
+
+### Reset Agents and keep plans
+
+Use **Workspace Properties → Reset Agents** to start with fresh Agents. Reset stops active and queued Agent work and permanently deletes local Agent and Subagent conversations, transcripts, attachments, and learned context, including closed Agents. It does not keep a transcript archive or delete provider-side data.
+
+Workspace files, settings, limits, and ordinary terminal tabs stay in place. Non-empty plans are kept in **Saved plans**. Choose **Open saved plans** from the Work-view launcher, then move a plan to an Agent with an empty plan to continue. If cleanup is interrupted, reopen Properties and retry; parts of the reset may already have completed.
 
 ### Dictation
 
@@ -54,7 +77,9 @@ Use **Dictate with microphone** in the AgentPaneComposer or LaunchComposer to ad
 
 ### Subagents
 
-A **Subagent** is a collaborator an Agent creates for delegated work, rather than another Agent you add with **New Agent**. Ask the Builtin Agent to delegate when you want it to use Subagents. Open **Subagents** from the Work-view launcher to inspect their activity, transcripts, and messages; it follows the selected Agent and includes nested Subagents.
+A **Subagent** is a collaborator an Agent creates for delegated work. Ask the Builtin Agent to delegate when you want it to use Subagents. You can ask it to use a different enabled model or thinking level; otherwise the child inherits the parent’s settings.
+
+Open **Subagents** from the Work-view launcher to see Agents across the workspace, with their model and thinking level when available, and the Subagents nested under each parent. Use **Clear finished** to move finished entries into **Cleared** without deleting their transcripts. Links to their messages still open the view.
 
 ### Agent instructions
 
@@ -155,9 +180,11 @@ Open **Host** from the Workspace pane for Kintsugi System diagnostics and privil
 
 ### Docker and Compose
 
-Every workspace includes Docker, Docker Compose, Buildx, and a running private Docker daemon. You can use `docker build`, `docker run`, and `docker compose up --build` directly, without an Kintsugi configuration file or installing a daemon. Build from your local checkout to preview changes rather than running only a published application image.
+A workspace with **Docker support** enabled runs its own private Docker daemon. Use `docker build`, `docker run`, and `docker compose up --build` directly; you do not need to install or set up a daemon. Workspaces with Docker support off do not run the daemon.
 
-For a Compose app, publish its web service on any available workspace TCP port except `2999` (reserved for the workspace gateway), then open that port in a Browser view. The inner daemon uses `fuse-overlayfs` to support building images inside the workspace container.
+Docker support makes the workspace privileged. It can access host devices and data, so enable it only for workspaces, repositories, and Agents you trust.
+
+For a Compose app, publish its web service on any available workspace TCP port except `2999` (reserved for the workspace gateway), then open that port in a Browser view.
 
 Each workspace has its own Docker images, build cache, containers, and named volumes. Parking stops the workspace and its Docker daemon; unpark to restart the daemon, then use `docker compose up -d` to start services that do not restart automatically. The Docker store survives parking but is removed when the workspace is deleted; it is not shared with other workspaces.
 
@@ -169,7 +196,7 @@ Kintsugi's reverse proxy presents the app's local origin consistently through `H
 
 Local redirects and matching CORS response origins are translated back. Redirects do not implicitly publish other local ports. Generated socket URLs can still need configuration: stock webpack-dev-server embeds its local port; `--client-web-socket-url auto://0.0.0.0:0/ws` makes its client connect to the preview URL.
 
-Kintsugi publishes preview ports only through its managed ingress.
+Kintsugi publishes preview ports only through its managed ingress. A saved preview address remains the same after parking; unpark the workspace and restart the service if needed.
 
 Agents can show generated files inline using:
 
@@ -188,6 +215,12 @@ For GitHub repositories and HTTPS GitHub submodules, Kintsugi can use the GitHub
 Before deleting a workspace, Kintsugi checks the top-level repository and every initialized submodule recursively for uncommitted changes and unpushed commits. If work should be kept, commit and push it before deleting.
 
 Repository workspaces also include `/persistent`, a directory shared by all workspaces for that saved repository. Use it for files you want to keep across workspaces but not commit to Git.
+
+### Changes and review comments
+
+Open **Changes** from the Work-view launcher. The **Repository** dropdown lists the paths Kintsugi found under `/work`. Choose a repository and select **Open repository**, or use **Enter a different path** and **Open path** for an unlisted repository. Kintsugi remembers the selection for that workspace. Diffs, history, file edits, and review comments apply to the selected repository.
+
+Saving review comments does not send them to an Agent. To send them, choose **Send to Agent…**, select the Agent, check the preview, and confirm. A Builtin Agent can receive the review even when its composer is closed, without using its draft or staged attachments. For a CLI Agent, Kintsugi waits for its terminal. If delivery becomes uncertain, check the Agent before retrying to avoid sending the review twice.
 
 ### GitHub workflow access
 
@@ -243,6 +276,12 @@ Kintsugi reuses repository images based on the default workspace image plus `.ki
 For repository-specific VS Code extensions, see [VS Code extensions](./vscode.md).
 
 
+### MCP servers and Code Mode
+
+Use **Settings → MCP servers** to connect a server and grant access to specific workspaces and their Agents. For HTTP servers, choose **Bearer token**, **OAuth browser sign-in**, or **No authentication**. With **No authentication**, Kintsugi sends no saved credentials. When you change a server URL, saved credentials stay bound to the old endpoint. Replace them or explicitly approve reuse; for OAuth, sign in again. Older releases cannot read settings containing unauthenticated connections; before rolling back, remove those connections or switch them to a supported authentication method.
+
+Code Mode preserves bounded text for tools that do not return structured results. Discover tool names with `searchTools` rather than saving aliases in scripts: aliases are tied to the connection and destination that supplied them. Per-server recall can be **Off**, **Watch** (retain results), or **On** (also shorten large results shown to the model). Tool grants and privacy rules still apply. See [MCP connections and recall](https://github.com/rcarmo/kintsugi#mcp-connections-and-recall) for details.
+
 ### Token consumption telemetry
 
 When supported by the running app, **Settings → Token telemetry** can export new recorded agent consumption to a trusted Graphite/Carbon TCP server. It is disabled by default. Configure the host, port (default `2003`), stable unique instance name and interval (default 15 minutes).
@@ -253,4 +292,6 @@ This does not enable workspace LAN access, change provider caching defaults or b
 
 ## 9. Updates
 
-Open **Settings** to check **Updates** for Kintsugi. In a System-managed installation, download an available Update, then use **Restart to update** to apply it. Downloading alone does not apply the Update. Updates is separate from updating packages or agent CLIs inside a Workspace.
+Open **Settings → Updates** to check for a Kintsugi update. **What’s new** shows published App release notes between the installed version and the selected update. If notes are missing or unavailable, you can still download a compatible update.
+
+In a System-managed installation, choose **Download update**, then **Restart to update** to apply it. **Settings → Update channel** controls whether the installation follows **Stable**, **Latest**, or a **Custom** source. Updating Kintsugi is separate from updating packages or Agent CLIs inside a workspace.
