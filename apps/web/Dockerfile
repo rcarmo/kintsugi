@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1-labs
 # Legacy build arguments remain aliases for existing external builders.
-ARG ATELIER_RUNTIME_IMAGE=ghcr.io/rcarmo/kintsugi-docker@sha256:5b3106e3e906e30b2d314ce66d53afc1bb816f8bcd91aa578879e13194c5f351
+ARG ATELIER_RUNTIME_IMAGE=ghcr.io/rcarmo/kintsugi-docker@sha256:a4215c8ed9c1dbd13db5df81839f8cbb6ed0be90acd0e7e753f33a950f4f2503
 ARG KINTSUGI_RUNTIME_IMAGE=${ATELIER_RUNTIME_IMAGE}
 FROM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS bun-dist
 
