@@ -1,0 +1,124 @@
+Resolve managed lower mounts before EROFS delta comparison.
+
+diff --git a/plugins/diff/erofs/compare_linux.go b/plugins/diff/erofs/compare_linux.go
+index a3b322c..df1589f 100644
+--- a/plugins/diff/erofs/compare_linux.go
++++ b/plugins/diff/erofs/compare_linux.go
+@@ -20,6 +20,7 @@ import (
+ 	"context"
+ 	"crypto/rand"
+ 	"encoding/base64"
++	"errors"
+ 	"fmt"
+ 	"io"
+ 	"path/filepath"
+@@ -41,7 +42,24 @@ import (
+ 	"github.com/containerd/containerd/v2/pkg/labels"
+ )
+ 
+-func writeDiff(ctx context.Context, w io.Writer, lower []mount.Mount, upperRoot string) error {
++func (s erofsDiff) writeDiff(ctx context.Context, w io.Writer, lower []mount.Mount, upperRoot string) (retErr error) {
++	// EROFS views can contain managed loop mounts and templated overlay paths.
++	// Resolve them before the ordinary temporary mount sees the mount list.
++	if s.mountManager != nil && len(lower) > 0 {
++		id := "erofs-compare-" + uniqueRef()
++		info, err := s.mountManager.Activate(ctx, id, lower, mount.WithTemporary)
++		if err != nil {
++			return fmt.Errorf("failed to activate EROFS comparison mounts: %w", err)
++		}
++		defer func() {
++			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
++			defer cancel()
++			if err := s.mountManager.Deactivate(cleanupCtx, id); err != nil {
++				retErr = errors.Join(retErr, fmt.Errorf("failed to deactivate EROFS comparison mounts: %w", err))
++			}
++		}()
++		lower = info.System
++	}
+ 	var opts []archive.ChangeWriterOpt
+ 
+ 	return mount.WithTempMount(ctx, lower, func(lowerRoot string) error {
+@@ -137,7 +155,7 @@ func (s erofsDiff) Compare(ctx context.Context, lower, upper []mount.Mount, opts
+ 				return emptyDesc, fmt.Errorf("failed to get compressed stream: %w", errOpen)
+ 			}
+ 		}
+-		errOpen = writeDiff(ctx, io.MultiWriter(compressed, dgstr.Hash()), lower, upperRoot)
++		errOpen = s.writeDiff(ctx, io.MultiWriter(compressed, dgstr.Hash()), lower, upperRoot)
+ 		compressed.Close()
+ 		if errOpen != nil {
+ 			return emptyDesc, fmt.Errorf("failed to write compressed diff: %w", errOpen)
+@@ -148,7 +166,7 @@ func (s erofsDiff) Compare(ctx context.Context, lower, upper []mount.Mount, opts
+ 		}
+ 		config.Labels[labels.LabelUncompressed] = dgstr.Digest().String()
+ 	} else {
+-		err := writeDiff(ctx, cw, lower, upperRoot)
++		err := s.writeDiff(ctx, cw, lower, upperRoot)
+ 		if err != nil {
+ 			return emptyDesc, fmt.Errorf("failed to create diff tar stream: %w", err)
+ 		}
+diff --git a/plugins/diff/erofs/differ.go b/plugins/diff/erofs/differ.go
+index 4e1c8e4..c5f4a60 100644
+--- a/plugins/diff/erofs/differ.go
++++ b/plugins/diff/erofs/differ.go
+@@ -49,6 +49,7 @@ type differ interface {
+ 
+ // erofsDiff does erofs comparison and application
+ type erofsDiff struct {
++	mountManager  mount.Manager
+ 	store         content.Store
+ 	mkfsExtraOpts []string
+ 	// enableTarIndex enables generating tar index for tar content
+@@ -61,6 +62,13 @@ type erofsDiff struct {
+ // DifferOpt is an option for configuring the erofs differ
+ type DifferOpt func(d *erofsDiff)
+ 
++// WithMountManager resolves managed mounts before a delta comparison.
++func WithMountManager(manager mount.Manager) DifferOpt {
++	return func(d *erofsDiff) {
++		d.mountManager = manager
++	}
++}
++
+ // WithMkfsOptions sets extra options for mkfs.erofs
+ func WithMkfsOptions(opts []string) DifferOpt {
+ 	return func(d *erofsDiff) {
+diff --git a/plugins/diff/erofs/plugin/plugin.go b/plugins/diff/erofs/plugin/plugin.go
+index 955fa26..6c0c789 100644
+--- a/plugins/diff/erofs/plugin/plugin.go
++++ b/plugins/diff/erofs/plugin/plugin.go
+@@ -17,6 +17,7 @@
+ package plugin
+ 
+ import (
++	"errors"
+ 	"fmt"
+ 
+ 	"github.com/containerd/platforms"
+@@ -24,6 +25,7 @@ import (
+ 	"github.com/containerd/plugin/registry"
+ 
+ 	"github.com/containerd/containerd/v2/core/metadata"
++	"github.com/containerd/containerd/v2/core/mount"
+ 	"github.com/containerd/containerd/v2/internal/dmverity"
+ 	"github.com/containerd/containerd/v2/internal/erofsutils"
+ 	"github.com/containerd/containerd/v2/plugins"
+@@ -50,6 +52,7 @@ func init() {
+ 		ID:   "erofs",
+ 		Requires: []plugin.Type{
+ 			plugins.MetadataPlugin,
++			plugins.MountManagerPlugin,
+ 		},
+ 		Config: &Config{},
+ 		InitFn: func(ic *plugin.InitContext) (any, error) {
+@@ -76,6 +79,11 @@ func init() {
+ 			config := ic.Config.(*Config)
+ 
+ 			var opts []erofs.DifferOpt
++			if manager, err := ic.GetSingle(plugins.MountManagerPlugin); err == nil {
++				opts = append(opts, erofs.WithMountManager(manager.(mount.Manager)))
++			} else if !errors.Is(err, plugin.ErrPluginNotFound) {
++				return nil, err
++			}
+ 
+ 			if len(config.MkfsOptions) > 0 {
+ 				opts = append(opts, erofs.WithMkfsOptions(config.MkfsOptions))

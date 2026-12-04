@@ -298,17 +298,18 @@ for (const enabled of [true, false]) test(`Docker ${enabled ? "enable" : "disabl
   } finally { await engine.stop(true); await rm(directory, { recursive: true, force: true }); }
 });
 
-test("Docker replacement commits the enabled marker, writable snapshot and one recoverable canonical container", async () => {
+for (const managed of [false, true]) test(`Docker replacement uses ${managed ? "a native delta on patched EROFS" : "an archive on older EROFS"} and retains the canonical workspace`, async () => {
   const directory = await mkdtemp(join(tmpdir(), "kintsugi-docker-replacement-"));
   const socket = join(directory, "docker.sock");
   const source = { ...fixture(), Name: `/kintsugi-${id}` };
   const containers = new Map([[source.Id, source]]);
   let copiedMarker = "", helper = "", importedArchive = "";
+  const commits: Array<{ sourceId: string; tag: string; timeout: number }> = [];
   const copies: Array<[string, string]> = [];
   const copiedDestinations = new Set<string>();
   const engine = Bun.serve({ unix: socket, async fetch(request) {
     const url = new URL(request.url);
-    if (url.pathname === "/info") return Response.json({ Driver: "erofs" });
+    if (url.pathname === "/info") return Response.json({ Driver: "erofs", ContainerdCommit: { ID: managed ? "engine+loop-node+erofs-commit" : "engine+loop-node" } });
     if (request.method === "HEAD" && url.pathname.endsWith("/archive")) {
       const path = url.searchParams.get("path");
       if (path === null) return new Response(null, { status: 400 });
@@ -347,6 +348,7 @@ test("Docker replacement commits the enabled marker, writable snapshot and one r
   try {
     const replacement = createWorkspaceDeviceReplacer({
       directory, socket,
+      async commit(sourceId, tag, timeout) { commits.push({ sourceId, tag, timeout }); },
       async copy(copySource, destination) {
         copies.push([copySource, destination]);
         copiedDestinations.add(destination.slice(destination.indexOf(":") + 1));
@@ -358,7 +360,12 @@ test("Docker replacement commits the enabled marker, writable snapshot and one r
       },
     });
     await replacement.enableDocker(id, source.Id);
-    expect(importedArchive).toBe("workspace writable layer");
+    expect(importedArchive).toBe(managed ? "" : "workspace writable layer");
+    expect(commits).toHaveLength(managed ? 1 : 0);
+    if (managed) {
+      expect(commits[0]).toMatchObject({ sourceId: source.Id, timeout: 900_000 });
+      expect(commits[0]!.tag).toMatch(/^kintsugi-device-snapshot:[a-f0-9]{32}$/);
+    }
     expect(copiedMarker).toBe("enabled\n\n");
     expect(copies.map(([, destination]) => destination)).toEqual([`${"b".repeat(64)}:${helper}`, `${"b".repeat(64)}:/etc/kintsugi/docker-support`]);
     const target = [...containers.values()][0];
@@ -551,7 +558,7 @@ for (const driver of ["erofs", "overlayfs"]) test(`a ${driver} filesystem import
   const engine = Bun.serve({ unix: socket, async fetch(request) {
     const url = new URL(request.url);
     calls.push(`${request.method} ${url.pathname}`);
-    if (url.pathname === "/info") return Response.json({ Driver: driver });
+    if (url.pathname === "/info") return Response.json({ Driver: driver, ContainerdCommit: { ID: "engine+erofs-commit" } });
     if (url.pathname === `/containers/${source.Id}/json`) return Response.json(source);
     if (url.pathname === `/containers/${source.Id}/export`) return new Response("root filesystem stream");
     if (url.pathname === "/images/create") {

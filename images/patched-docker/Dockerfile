@@ -68,12 +68,13 @@ COPY patches/0003-containerd-erofs-cache-lease.patch /tmp/lease.patch
 COPY patches/0004-containerd-erofs-empty-mounts.patch /tmp/empty-mounts.patch
 COPY patches/0005-containerd-erofs-cache-reuse.patch /tmp/cache-reuse.patch
 COPY patches/0006-containerd-loop-device-node.patch /tmp/loop-device-node.patch
-RUN git apply /tmp/lease.patch /tmp/empty-mounts.patch /tmp/cache-reuse.patch /tmp/loop-device-node.patch
+COPY patches/0008-containerd-erofs-commit-mounts.patch /tmp/erofs-commit.patch
+RUN git apply /tmp/lease.patch /tmp/empty-mounts.patch /tmp/cache-reuse.patch /tmp/loop-device-node.patch /tmp/erofs-commit.patch
 ARG TARGETARCH
 RUN --mount=type=cache,id=kintsugi-ctr-go,target=/root/.cache/go-build \
     go test -mod=vendor ./internal/erofsutils \
     && CGO_ENABLED=0 GOOS=linux GOARCH="$TARGETARCH" go build -mod=vendor -trimpath \
-      -ldflags '-X github.com/containerd/containerd/v2/version.Version=v2.4.2-kintsugi -X github.com/containerd/containerd/v2/version.Revision=b7a25261e029d68978bbf290df0a62fc819b3c51+cache-lease+mount-root+cache-reuse+loop-node' \
+      -ldflags '-X github.com/containerd/containerd/v2/version.Version=v2.4.2-kintsugi -X github.com/containerd/containerd/v2/version.Revision=b7a25261e029d68978bbf290df0a62fc819b3c51+cache-lease+mount-root+cache-reuse+loop-node+erofs-commit' \
       -o /out/ ./cmd/ctr ./cmd/containerd ./cmd/containerd-shim-runc-v2 ./cmd/containerd-stress
 
 # Rebuild the matching, pinned CLI/plugin sources with the same Go toolchain.

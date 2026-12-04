@@ -15,7 +15,10 @@ import { requireWorkspaceUsbProfile, workspaceUsbProfiles } from "../../../packa
 import { command } from "./process.ts";
 import { streamWorkspaceSnapshot } from "./workspace-snapshot-stream.ts";
 
-const driverSchema = Type.Object({ Driver: Type.String() });
+const driverSchema = Type.Object({
+  Driver: Type.String(),
+  ContainerdCommit: Type.Optional(Type.Object({ ID: Type.Optional(Type.String()) })),
+});
 const snapshotTimeout = 600_000;
 const dockerSnapshotTimeout = 900_000;
 const workspaceInitSha256 = "e8a417350ec633a6c00f294b52ac33f05add9f4a82e91c7a2dbf8fafdac642b3";
@@ -286,11 +289,14 @@ function configureReplacement(container: Container, id: string, replacement: Wor
   } };
 }
 
-export function createWorkspaceDeviceReplacer(options: { directory?: string; markerDirectory?: string; socket?: string; log?: (message: string) => void; gpuProfiles?: typeof workspaceGpuProfiles; usbProfiles?: typeof workspaceUsbProfiles; copy?: (source: string, containerPath: string) => Promise<void>; readContainerFile?: (container: string, path: string) => Promise<string> } = {}) {
+export function createWorkspaceDeviceReplacer(options: { directory?: string; markerDirectory?: string; socket?: string; log?: (message: string) => void; gpuProfiles?: typeof workspaceGpuProfiles; usbProfiles?: typeof workspaceUsbProfiles; copy?: (source: string, containerPath: string) => Promise<void>; commit?: (containerId: string, snapshot: string, timeout: number) => Promise<void>; readContainerFile?: (container: string, path: string) => Promise<string> } = {}) {
   const directory = options.directory ?? stateDir;
   const markers = options.markerDirectory ?? (options.directory ? join(options.directory, "markers") : workspaceDeviceChangeMarkers);
   const socket = options.socket ?? "/var/run/docker.sock";
   const copy = options.copy ?? ((source: string, containerPath: string) => command(["docker", "--host", `unix://${socket}`, "cp", source, containerPath]));
+  const commit = options.commit ?? (async (containerId: string, snapshot: string, timeout: number) => {
+    await command(["docker", "--host", `unix://${socket}`, "commit", "--no-pause", "--change", `LABEL ${snapshotKindLabel}`, containerId, snapshot], undefined, timeout);
+  });
   const readContainerFile = options.readContainerFile ?? (async (container: string, path: string) => {
     const stat = await containerPathStat(container, path);
     if (!stat || dockerArchivePathKind(stat.mode) !== "regular" || statHasLinkTarget(stat.linkTarget) || (stat.mode & 0o111) === 0) throw new Error(`Refusing non-regular or non-executable Docker bootstrap file: ${path}`);
@@ -354,14 +360,15 @@ export function createWorkspaceDeviceReplacer(options: { directory?: string; mar
   async function snapshotWorkspace(source: Container, snapshot: string, dropsLabels: boolean, timeout = snapshotTimeout) {
     const info = await request("GET", "/info");
     if (!info.ok) throw new Error(`Could not identify Docker storage (HTTP ${info.status})`);
-    const { Driver } = Value.Parse(driverSchema, await info.json());
-    if (Driver !== "erofs" && !dropsLabels) {
-      await command(["docker", "--host", `unix://${socket}`, "commit", "--no-pause", "--change", `LABEL ${snapshotKindLabel}`, source.Id, snapshot], undefined, timeout);
+    const { Driver, ContainerdCommit } = Value.Parse(driverSchema, await info.json());
+    const canCommit = Driver !== "erofs" || ContainerdCommit?.ID?.split("+").includes("erofs-commit");
+    if (canCommit && !dropsLabels) {
+      await commit(source.Id, snapshot, timeout);
       return;
     }
-    // EROFS cannot commit this layer. Also, Docker merges committed image labels
-    // back into the new container, reviving a removed grant. Export only the
-    // filesystem in either case; the create request restores the desired config.
+    // Older EROFS engines cannot commit these mounts. A commit also keeps image
+    // labels that Docker would merge back into the replacement, reviving removed
+    // grants. In either case import only the filesystem and restore the desired config.
     const [repo, tag] = snapshot.split(":");
     const query = new URLSearchParams({ fromSrc: "-", repo: repo!, tag: tag!, changes: `LABEL ${snapshotKindLabel}` });
     await streamWorkspaceSnapshot(socket, source.Id, query, timeout);
