@@ -124,6 +124,21 @@ tail -n +2 /tmp/cache-files | xargs stat -c '%n %i %Y' > /tmp/cache-before`);
   assert.equal(await builds(), firstBuilds + "mkfs\n", "only the missing layer should invoke mkfs");
   await exec(producer, "sh", "-ec", "tail -n +2 /tmp/cache-files | xargs stat -c '%n %i %Y' > /tmp/cache-after; diff /tmp/cache-before /tmp/cache-after");
   await exec(producer, "rm", "/usr/local/bin/mkfs.erofs");
+  // Park a container backed by a normal EROFS image and commit only its changes.
+  await exec(producer, "docker", "pull", "--platform", platform, base);
+  await exec(producer, "docker", "run", "--name", "delta-source", "--network=none", "--entrypoint", "sh", base, "-ec",
+    "rm /usr/local/go/VERSION; printf 'delta works\\n' > /delta");
+  await exec(producer, "docker", "commit", "delta-source", "smoke:delta");
+  const imageLayers = async (ref: string): Promise<string[]> =>
+    JSON.parse(await exec(producer, "docker", "image", "inspect", "--format", "{{json .RootFS.Layers}}", ref));
+  const parentLayers = await imageLayers(base);
+  const deltaLayers = await imageLayers("smoke:delta");
+  assert.equal(deltaLayers.length, parentLayers.length + 1);
+  assert.deepEqual(deltaLayers.slice(0, -1), parentLayers, "commit must reuse every base layer");
+  await exec(producer, "docker", "run", "--rm", "--network=none", "--entrypoint", "sh", "smoke:delta", "-ec",
+    "test ! -e /usr/local/go/VERSION; test \"$(cat /delta)\" = 'delta works'");
+  await exec(producer, "docker", "rm", "delta-source");
+  console.log(`${platform}: stopped EROFS container committed with one delta layer and preserved its deletion`);
   await start(consumer, true);
   // BuildKit asks containerd for an empty diff while preparing a scratch base.
   // The EROFS differ must decline that mount list without crashing the daemon.
