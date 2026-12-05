@@ -1,4 +1,4 @@
-import { isJsonObject } from "@kintsugi/core";
+import { isJsonObject } from "@kintsugi/core/json-request";
 
 interface ObservableTerminalResizeMessage {
   type: "resize";
