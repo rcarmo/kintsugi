@@ -47,7 +47,6 @@
     "typescript": "7.0.2"
   },
   "patchedDependencies": {
-    "@pierre/diffs@1.6.2": "patches/@pierre%2Fdiffs@1.6.2.patch",
     "@gespenst/core@0.2.0": "patches/@gespenst%2Fcore@0.2.0.patch",
     "@hotwired/turbo@8.0.23": "patches/@hotwired%2Fturbo@8.0.23.patch",
     "@earendil-works/pi-ai@1.8.0": "patches/@earendil-works%2Fpi-ai@1.8.0.patch",

@@ -14,7 +14,7 @@
     "@kintsugi/workspace": "workspace:*",
     "@kintsugi/workspace-templates": "workspace:*",
     "@hotwired/turbo": "8.0.23",
-    "@pierre/diffs": "1.6.2",
+    "@pierre/diffs": "1.7.2",
     "typebox": "^1.0.57",
     "@kintsugi/agent": "workspace:*"
   }

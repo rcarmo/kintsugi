@@ -51,7 +51,7 @@
     "@kintsugi/workspace-templates": "workspace:*",
     "@kintsugi/shared": "workspace:*",
     "@kintsugi/syntax": "workspace:*",
-    "@pierre/diffs": "1.6.2",
+    "@pierre/diffs": "1.7.2",
     "beautiful-mermaid": "1.1.3",
     "@earendil-works/pi-ai": "catalog:",
     "@earendil-works/pi-coding-agent": "catalog:",
