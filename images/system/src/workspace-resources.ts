@@ -9,7 +9,7 @@ import { chown, mkdir, open, readFile, rename, rm, writeFile } from "node:fs/pro
 import { dirname, join } from "node:path";
 import { readCgroupResourceCounter, unavailableResourceCounter, type ResourceCounter } from "../../../packages/core/src/resource-metrics.ts";
 import { workspaceOomGroupKills } from "./workspace-oom-events.ts";
-import { createKeyedOperationQueue, readTextIfExists, writeJsonAtomic } from "../../../packages/core/src/index.ts";
+import { createKeyedOperationQueue, inspectDockerContainerBatch, readTextIfExists, writeJsonAtomic, type runDocker } from "../../../packages/core/src/index.ts";
 import { resourcePolicyVersion } from "../../../packages/shared/src/system-version.ts";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
@@ -28,7 +28,7 @@ const deviceRequestSchema = Type.Object({ Driver: Type.Optional(Type.Union([Type
 const deviceSchema = Type.Object({ PathInContainer: Type.Optional(Type.Union([Type.String(), Type.Null()])), PathOnHost: Type.Optional(Type.Union([Type.String(), Type.Null()])) });
 const inspectSchema = Type.Array(Type.Object({ Id: Type.String(), Name: Type.String(), Config: Type.Object({ Image: Type.Optional(Type.String()), ExposedPorts: Type.Optional(Type.Union([Type.Null(), Type.Record(Type.String(), Type.Unknown())])), Labels: Type.Union([Type.Null(), Type.Record(Type.String(), Type.String())]) }), State: Type.Object({ Running: Type.Boolean(), OOMKilled: Type.Boolean(), Pid: Type.Integer(), ExitCode: Type.Integer(), FinishedAt: Type.String(), StartedAt: Type.Optional(Type.String()), Status: Type.Optional(Type.String()) }), NetworkSettings: Type.Optional(Type.Object({ Networks: Type.Optional(Type.Record(Type.String(), Type.Object({ IPAddress: Type.Optional(Type.String()), GlobalIPv6Address: Type.Optional(Type.String()) }))), Ports: Type.Optional(Type.Union([Type.Null(), Type.Record(Type.String(), Type.Union([Type.Null(), Type.Array(Type.Object({ HostIp: Type.String(), HostPort: Type.String() }))]))])) })), RestartCount: Type.Integer(), HostConfig: Type.Object({ Privileged: Type.Optional(Type.Boolean()), Devices: Type.Optional(Type.Union([Type.Array(deviceSchema), Type.Null()])), DeviceRequests: Type.Optional(Type.Union([Type.Array(deviceRequestSchema), Type.Null()])), CpusetCpus: Type.Optional(Type.String()), RestartPolicy: Type.Optional(Type.Object({ Name: Type.String() })), Memory: Type.Number(), MemorySwap: Type.Number(), NanoCpus: Type.Number(), PidsLimit: Type.Union([Type.Null(), Type.Number()]) }) }));
 type Container = Static<typeof inspectSchema>[number];
-export function createWorkspaceResourceControl(options: { memory: number; cpus: number; replaceDevices?: (id: string, containerId: string, change: WorkspaceDeviceChange) => Promise<void>; admitDocker?: (id: string, containerId: string, enabled: boolean) => Promise<void>; continueDocker?: (id: string, containerId: string, enabled: boolean) => Promise<void>; enableDocker?: (id: string, containerId: string) => Promise<void>; disableDocker?: (id: string, containerId: string) => Promise<void>; deviceReplacementPending?: (id: string) => Promise<boolean>; pendingDeviceReplacements?: () => Promise<string[]>; recoverDeviceReplacement?: (id: string) => Promise<void>; usbGrantCurrent?: (id: string, labels: Record<string, string>, running: boolean) => Promise<boolean>; prepareUsbGrant?: (input: UsbAdmission) => Promise<boolean | undefined>; releaseUsbGrant?: (id: string, stillRunning?: boolean) => Promise<void>; pruneUsbGrants?: (ids: string[]) => Promise<void>; pids?: number; swap?: number; swapControl?: WorkspaceSwapControl; swapSupported?: boolean; systemMemory?: number; sample?: (container: Container) => Promise<WorkspaceResourceUsage>; cgroupParent: string; docker(...args: string[]): Promise<string>; meterDocker?(signal: AbortSignal, ...args: string[]): Promise<string>; file?: string; appData?: string; policyFile?: string; park?: (id: string) => Promise<void>; readOom?: (container: Container) => Promise<number>; now?: () => number }) {
+export function createWorkspaceResourceControl(options: { memory: number; cpus: number; replaceDevices?: (id: string, containerId: string, change: WorkspaceDeviceChange) => Promise<void>; admitDocker?: (id: string, containerId: string, enabled: boolean) => Promise<void>; continueDocker?: (id: string, containerId: string, enabled: boolean) => Promise<void>; enableDocker?: (id: string, containerId: string) => Promise<void>; disableDocker?: (id: string, containerId: string) => Promise<void>; deviceReplacementPending?: (id: string) => Promise<boolean>; pendingDeviceReplacements?: () => Promise<string[]>; recoverDeviceReplacement?: (id: string) => Promise<void>; usbGrantCurrent?: (id: string, labels: Record<string, string>, running: boolean) => Promise<boolean>; prepareUsbGrant?: (input: UsbAdmission) => Promise<boolean | undefined>; releaseUsbGrant?: (id: string, stillRunning?: boolean) => Promise<void>; pruneUsbGrants?: (ids: string[]) => Promise<void>; pids?: number; swap?: number; swapControl?: WorkspaceSwapControl; swapSupported?: boolean; systemMemory?: number; sample?: (container: Container) => Promise<WorkspaceResourceUsage>; cgroupParent: string; docker(...args: string[]): Promise<string>; meterDocker?: typeof runDocker; file?: string; appData?: string; policyFile?: string; park?: (id: string) => Promise<void>; readOom?: (container: Container) => Promise<number>; now?: () => number }) {
   const deviceChanges = new Map<string, { token: symbol; dockerDirection?: "enable" | "disable"; done: Promise<void>; resolve: () => void }>();
   const dockerTransitionOwners = new Map<string, symbol>();
   const activeSnapshots = new Map<string, WorkspaceResourceSnapshot>();
@@ -200,10 +200,9 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
     // device change). Only an explicit retirement can remove its allocation.
     return new Set(Object.entries(state).filter(([id, saved]) => saved.managed && (present.has(id) || !retired.has(id)) && exceeds(saved.limits)).map(([id]) => id));
   }
-  async function containers(selected?: readonly string[], execute = options.docker) {
-    const filter = selected ? ["--filter", `name=^/kintsugi-(${selected.map(id => id.replaceAll(".", "\\.")).join("|")})$`] : [];
-    const ids = (await execute("ps", "-aq", "--filter", "label=com.kintsugi.type=workspace", ...filter)).split(/\s+/).filter(Boolean);
-    return ids.length ? Value.Parse(inspectSchema, JSON.parse(await execute("inspect", ...ids))).filter(c => idOf(c)) : [];
+  async function containers() {
+    const ids = (await options.docker("ps", "-aq", "--filter", "label=com.kintsugi.type=workspace")).split(/\s+/).filter(Boolean);
+    return ids.length ? Value.Parse(inspectSchema, JSON.parse(await options.docker("inspect", ...ids))).filter(c => idOf(c)) : [];
   }
   function entry(c: Container): RecordState {
     const id = idOf(c)!;
@@ -343,13 +342,12 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
   const summary = () => ({ budget, aggregateMemory: options.memory, aggregateSwap: swapBudget, defaults, totalWorkspaces: Object.keys(state ?? {}).length, workspaces: Object.fromEntries(Object.entries(state ?? {}).sort(([,a],[,b]) => (b.blockedAt ?? 0) - (a.blockedAt ?? 0)).slice(0,128)) });
   return {
     async counters(ids: readonly string[], signal?: AbortSignal): Promise<Record<string, ResourceCounter>> {
-      const meterDocker = options.meterDocker;
-      const execute = signal && meterDocker ? (...args: string[]) => meterDocker(signal, ...args) : options.docker;
       const readings: Record<string, ResourceCounter> = Object.fromEntries(ids.map(id => [id, unavailableResourceCounter()]));
       if (!ids.length) return readings;
-      for (const container of await containers(ids, execute)) {
-        const id = idOf(container)!;
-        if (!ids.includes(id)) continue;
+      const observed = await inspectDockerContainerBatch(ids.map(id => `kintsugi-${id}`), inspectSchema, signal, options.meterDocker);
+      for (const container of observed) {
+        const id = idOf(container);
+        if (!id || !ids.includes(id)) continue;
         if (!container.State.Running) { readings[id] = unavailableResourceCounter("stopped"); continue; }
         try {
           const root = await cgroup(container);

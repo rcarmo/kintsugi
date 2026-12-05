@@ -36,10 +36,20 @@ async function setup() {
     if (args[0] === "update") { if(args.includes("--memory")) c.HostConfig.Memory = Number(args[args.indexOf("--memory")+1]); if(args.includes("--memory-swap")) c.HostConfig.MemorySwap = Number(args[args.indexOf("--memory-swap")+1]); if(args.includes("--cpus")) c.HostConfig.NanoCpus = Number(args[args.indexOf("--cpus")+1])*1e9; if(args.includes("--pids-limit")) c.HostConfig.PidsLimit = Number(args[args.indexOf("--pids-limit")+1]); return c.Id; }
     throw Error("Unexpected Docker operation");
   }
-  const create = (swap = 0, swapSupported = true, usbGrantCurrent?: Parameters<typeof createWorkspaceResourceControl>[0]["usbGrantCurrent"], prepareUsbGrant?: Parameters<typeof createWorkspaceResourceControl>[0]["prepareUsbGrant"], replaceDevices?: Parameters<typeof createWorkspaceResourceControl>[0]["replaceDevices"], swapControl?: WorkspaceSwapControl, enableDocker?: Parameters<typeof createWorkspaceResourceControl>[0]["enableDocker"], deviceReplacementPending?: Parameters<typeof createWorkspaceResourceControl>[0]["deviceReplacementPending"], recoverDeviceReplacement?: Parameters<typeof createWorkspaceResourceControl>[0]["recoverDeviceReplacement"], pendingDeviceReplacements?: Parameters<typeof createWorkspaceResourceControl>[0]["pendingDeviceReplacements"], admitDocker: Parameters<typeof createWorkspaceResourceControl>[0]["admitDocker"] = async () => {}, continueDocker: Parameters<typeof createWorkspaceResourceControl>[0]["continueDocker"] = enableDocker) => createWorkspaceResourceControl({ usbGrantCurrent, prepareUsbGrant, replaceDevices, admitDocker, continueDocker, enableDocker, deviceReplacementPending, pendingDeviceReplacements, recoverDeviceReplacement, swapControl, appData:join(directory,"app"), pids:4096, policyFile: swapControl ? join(directory, "app", "workspace-resource-policy.json") : join(directory, "global-policy.json"), swap, swapSupported, memory: 8*GiB, cpus: 6, cgroupParent: "/fixture/workloads", file, docker, now: () => time, readOom: async c => kills.get(c.Id) ?? 0, sample: async c => { if (sampleGate) { sampleEntered?.resolve(); const gate = sampleGate; sampleGate = undefined; await gate; } return c.State.Running ? {tasks:64,memory: 128*1024**2,memoryPeak:256*1024**2,swap:0,cpuCores:.5,effectiveMemory:c.HostConfig.Memory,effectiveAdditionalSwap:0,effectiveCpus:c.HostConfig.NanoCpus/1e9}: {}; }, park: async id => { parked.push(id); } });
+  let meterFailure: string | undefined;
+  async function meterDocker(args: string[]) {
+    calls.push(args);
+    const names = args.slice(3);
+    const present = containers.filter(c => names.includes(c.Name.slice(1)));
+    const missing = names.filter(name => !present.some(c => c.Name === `/${name}`));
+    const stderr = meterFailure ?? missing.map(name => `Error response from daemon: No such container: ${name}`).join("\n");
+    return { exitCode: stderr ? 1 : 0, stdout: JSON.stringify(present), stderr };
+  }
+  const create = (swap = 0, swapSupported = true, usbGrantCurrent?: Parameters<typeof createWorkspaceResourceControl>[0]["usbGrantCurrent"], prepareUsbGrant?: Parameters<typeof createWorkspaceResourceControl>[0]["prepareUsbGrant"], replaceDevices?: Parameters<typeof createWorkspaceResourceControl>[0]["replaceDevices"], swapControl?: WorkspaceSwapControl, enableDocker?: Parameters<typeof createWorkspaceResourceControl>[0]["enableDocker"], deviceReplacementPending?: Parameters<typeof createWorkspaceResourceControl>[0]["deviceReplacementPending"], recoverDeviceReplacement?: Parameters<typeof createWorkspaceResourceControl>[0]["recoverDeviceReplacement"], pendingDeviceReplacements?: Parameters<typeof createWorkspaceResourceControl>[0]["pendingDeviceReplacements"], admitDocker: Parameters<typeof createWorkspaceResourceControl>[0]["admitDocker"] = async () => {}, continueDocker: Parameters<typeof createWorkspaceResourceControl>[0]["continueDocker"] = enableDocker) => createWorkspaceResourceControl({ usbGrantCurrent, prepareUsbGrant, replaceDevices, admitDocker, continueDocker, enableDocker, deviceReplacementPending, pendingDeviceReplacements, recoverDeviceReplacement, swapControl, appData:join(directory,"app"), pids:4096, policyFile: swapControl ? join(directory, "app", "workspace-resource-policy.json") : join(directory, "global-policy.json"), swap, swapSupported, memory: 8*GiB, cpus: 6, cgroupParent: "/fixture/workloads", file, docker, meterDocker, now: () => time, readOom: async c => kills.get(c.Id) ?? 0, sample: async c => { if (sampleGate) { sampleEntered?.resolve(); const gate = sampleGate; sampleGate = undefined; await gate; } return c.State.Running ? {tasks:64,memory: 128*1024**2,memoryPeak:256*1024**2,swap:0,cpuCores:.5,effectiveMemory:c.HostConfig.Memory,effectiveAdditionalSwap:0,effectiveCpus:c.HostConfig.NanoCpus/1e9}: {}; }, park: async id => { parked.push(id); } });
   return { directory, file, containers, calls, kills, failStops, parked, create,
     pauseNextSample(gate: Promise<void>) { sampleGate = gate; sampleEntered = Promise.withResolvers<void>(); return sampleEntered.promise; },
     pauseNextInspection(gate: Promise<void>) { inspectionGate = gate; inspectionEntered = Promise.withResolvers<void>(); return inspectionEntered.promise; },
+    refuseMeters: (message: string) => { meterFailure = message; },
     refuseUpdate: (value:boolean) => { failUpdate=value; }, advance: (ms: number) => { time += ms; } };
 }
 test("workspace defaults bound memory, CPU and processes on small and large installations", () => {
@@ -361,9 +371,14 @@ test("meter counters do not admit, start, reconfigure or persist parked/missing 
   expect(Object.keys(result).sort()).toEqual(["a", "missing"]);
   expect(result.a!.state).toBe("stopped"); expect(result.a!.cpuUsec).toBeNull();
   expect(result.missing!.state).toBe("unavailable");
-  expect(f.calls.every(call => ["ps", "inspect"].includes(call[0]!))).toBe(true);
-  expect(f.calls[0]).toContain("name=^/kintsugi-(a|missing)$");
+  expect(f.calls).toEqual([["inspect", "--type", "container", "kintsugi-a", "kintsugi-missing"]]);
+  expect((await control.counters(["missing"])).missing!.state).toBe("unavailable");
   expect(await Bun.file(f.file).exists()).toBe(false);
+}));
+
+test("meter inspection does not treat an unexpected Docker failure as a missing workspace", () => fixture(async f => {
+  f.refuseMeters("Cannot connect to the Docker daemon");
+  await expect(f.create().counters(["a", "missing"])).rejects.toThrow("Docker container inspection failed (exit 1)");
 }));
 
 test("a stale USB grant stops and parks only its workspace and cannot be restored or readmitted", () => fixture(async f => {

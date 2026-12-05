@@ -5,6 +5,7 @@ export {
 } from "./events.ts";
 
 export {
+  inspectDockerContainerBatch,
   requireDocker,
   runDocker,
   runDockerBuffer,

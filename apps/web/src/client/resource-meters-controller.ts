@@ -9,7 +9,7 @@ export class ResourceMetersController extends Controller<HTMLElement> {
   private key?: string;
   private observer?: ResizeObserver;
   connect(): void {
-    this.workspaceId = workspaceSelectionController()?.visibleWorkspaceId();
+    this.followWorkspace(workspaceSelectionController()?.visibleWorkspaceId());
     document.addEventListener("kintsugi:active-workspace-changed", this.selected);
     document.addEventListener("visibilitychange", this.update);
     document.addEventListener("kintsugi:mobile-workspace-pane-changed", this.update);
@@ -29,12 +29,19 @@ export class ResourceMetersController extends Controller<HTMLElement> {
     this.element.closest(".fixed-shell-workspace-pane")?.removeEventListener("transitionend", this.update);
     this.observer?.disconnect();
     this.subscription?.unsubscribe();
+    this.subscription = undefined;
+    this.key = undefined;
   }
   private readonly selected = (event: Event): void => {
     // SAFETY: WorkspaceNavigationController owns this event and its selection payload.
-    this.workspaceId = (event as CustomEvent<{ workspaceId?: string }>).detail.workspaceId;
+    this.followWorkspace((event as CustomEvent<{ workspaceId?: string }>).detail.workspaceId);
     this.update();
   };
+  private followWorkspace(workspaceId?: string): void {
+    // Parking removes the active pane, not the workspace or its recent history.
+    if (!workspaceId && this.workspaceId && document.querySelector(`[data-workspace-parked][data-workspace-entry-id="${CSS.escape(this.workspaceId)}"]`)) return;
+    this.workspaceId = workspaceId;
+  }
   private readonly update = (): void => {
     const app = this.element.closest(".fixed-shell-app")!;
     const hidden = isCompactLayout()

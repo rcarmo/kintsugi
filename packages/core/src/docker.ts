@@ -1,3 +1,5 @@
+import type { Static, TSchema } from "typebox";
+import { Value } from "typebox/value";
 import { runCommand, commandSignal, withCommandSignal, CommandOutputLimitError } from "./command-scope.ts";
 import { KintsugiCoreError } from "./errors.ts";
 
@@ -40,6 +42,19 @@ export async function withManagedDockerCommand<T>(args: string[], execute: (args
       });
     }
   }
+}
+
+/** A missing container is an ordinary result for a read-only batch, e.g. during replacement. */
+export async function inspectDockerContainerBatch<T extends TSchema>(names: readonly string[], schema: T, signal?: AbortSignal, execute = runDocker): Promise<Static<T>> {
+  const run = () => execute(["inspect", "--type", "container", ...names], { maxOutputBytes: 1024 * 1024 });
+  const { stdout, stderr, exitCode } = await (signal ? withCommandSignal(signal, run) : run());
+  if (exitCode !== 0) {
+    const missing = new Set(names.map(name => `Error response from daemon: No such container: ${name}`));
+    if (exitCode !== 1 || !stderr.trim().split(/\r?\n/).every(line => missing.has(line))) {
+      throw new Error(`Docker container inspection failed (exit ${exitCode})`);
+    }
+  }
+  return Value.Parse(schema, JSON.parse(stdout));
 }
 
 export async function requireDocker(args: string[], options: CommandOptions = {}): Promise<CommandResult> {

@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { runDocker, withCommandSignal } from "@kintsugi/core";
+import { inspectDockerContainerBatch } from "@kintsugi/core";
 import { readCgroupResourceCounter, readHostAvailableMemory, unavailableResourceCounter, resourceSnapshotSchema, type ResourceSnapshot, type ResourceCounter } from "@kintsugi/core/resource-metrics";
 import { createWorkspaceCounterProbe } from "@kintsugi/core/resource-probe";
 import { hostAvailable, hostRequest, readSystemVersion } from "@kintsugi/host/control";
@@ -17,10 +17,7 @@ const containersSchema = Type.Array(Type.Object({
 async function localWorkspaceCounters(ids: readonly string[], signal: AbortSignal): Promise<Record<string, ResourceCounter>> {
   const result: Record<string, ResourceCounter> = Object.fromEntries(ids.map(id => [id, unavailableResourceCounter()]));
   if (!ids.length) return result;
-  const inspection = await withCommandSignal(signal, () => runDocker(["inspect", ...ids.map(id => `kintsugi-${id}`)], { maxOutputBytes: 1024 * 1024 }));
-  // Docker still returns the existing containers when another selected workspace has disappeared.
-  if (!inspection.stdout.trim()) throw new Error("Local Docker resource inspection failed");
-  const containers = Value.Parse(containersSchema, JSON.parse(inspection.stdout));
+  const containers = await inspectDockerContainerBatch(ids.map(id => `kintsugi-${id}`), containersSchema, signal);
   await Promise.all(containers.map(async container => {
     const id = container.Config.Labels?.["com.kintsugi.workspace-id"];
     if (!id || !ids.includes(id) || container.Name !== `/kintsugi-${id}` || container.Config.Labels?.["com.kintsugi.type"] !== "workspace") return;
