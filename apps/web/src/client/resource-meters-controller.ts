@@ -8,6 +8,7 @@ export class ResourceMetersController extends Controller<HTMLElement> {
   private workspaceId?: string;
   private key?: string;
   private observer?: ResizeObserver;
+  private pane?: Element;
   connect(): void {
     this.followWorkspace(workspaceSelectionController()?.visibleWorkspaceId());
     document.addEventListener("kintsugi:active-workspace-changed", this.selected);
@@ -15,7 +16,8 @@ export class ResourceMetersController extends Controller<HTMLElement> {
     document.addEventListener("kintsugi:mobile-workspace-pane-changed", this.update);
     document.addEventListener("kintsugi:workspace-pane-visibility-changed", this.update);
     document.addEventListener(layoutPreferenceEvent, this.update);
-    this.element.closest(".fixed-shell-workspace-pane")?.addEventListener("transitionend", this.update);
+    this.pane = this.element.closest(".fixed-shell-workspace-pane") ?? undefined;
+    this.pane?.addEventListener("transitionend", this.update);
     this.observer = new ResizeObserver(this.update);
     this.observer.observe(this.element);
     this.update();
@@ -26,7 +28,8 @@ export class ResourceMetersController extends Controller<HTMLElement> {
     document.removeEventListener("kintsugi:mobile-workspace-pane-changed", this.update);
     document.removeEventListener("kintsugi:workspace-pane-visibility-changed", this.update);
     document.removeEventListener(layoutPreferenceEvent, this.update);
-    this.element.closest(".fixed-shell-workspace-pane")?.removeEventListener("transitionend", this.update);
+    this.pane?.removeEventListener("transitionend", this.update);
+    this.pane = undefined;
     this.observer?.disconnect();
     this.subscription?.unsubscribe();
     this.subscription = undefined;
@@ -43,7 +46,8 @@ export class ResourceMetersController extends Controller<HTMLElement> {
     this.workspaceId = workspaceId;
   }
   private readonly update = (): void => {
-    const app = this.element.closest(".fixed-shell-app")!;
+    const app = this.element.closest(".fixed-shell-app");
+    if (!app) return;
     const hidden = isCompactLayout()
       ? app.querySelector(".workspace-detail-mount.visible") !== null && !app.classList.contains("is-mobile-workspace-pane-open")
       : app.classList.contains("is-workspace-pane-collapsed");

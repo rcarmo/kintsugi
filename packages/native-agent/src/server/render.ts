@@ -38,10 +38,18 @@ export function createNativeAgentRendering<Runtime extends NativeAgentRuntime>(o
   function transcriptRegion(ctx: AgentRenderContext, runtime: Runtime): LiveRegion {
     const target = ids.transcript(ctx);
     const items = transcriptItems(runtime);
+    const occurrences = new Map<string, number>();
+    const rows = items.map(item => {
+      const occurrence = occurrences.get(item.key) ?? 0;
+      occurrences.set(item.key, occurrence + 1);
+      // DOM ID sanitising would alias distinct harness keys, for example `turn:1` and `turn_1`.
+      const key = Buffer.from(JSON.stringify(item.key)).toString("base64url");
+      return { id: `${target}_row_${key}_${occurrence}_region`, html: renderTranscriptItem(ctx, item) };
+    });
     const region = liveCollection(target, [
       // Connecting the harness leaves the lazy prompt entry and its frame mounted.
       { id: `${target}_context`, html: renderLazyTranscriptEntry(ctx, "system-prompt", "System prompt") },
-      ...items.map(item => ({ id: `${ids.item(ctx, item.key)}_region`, html: renderTranscriptItem(ctx, item) })),
+      ...rows,
       { id: `${target}_idle`, html: renderIdleSeparator(items, runtime.isBusy) },
     ]);
     // Notices inserted by the browser are independent of transcript updates.
