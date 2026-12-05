@@ -1,10 +1,10 @@
 import { parseModelRef } from "@kintsugi/llm/server";
-import { renderLazyTranscriptEntry, renderTranscript } from "@kintsugi/agent/server/render-transcript";
+import { renderIdleSeparator, renderLazyTranscriptEntry, renderTranscriptItem } from "@kintsugi/agent/server/render-transcript";
 import { ids, type AgentRenderContext } from "@kintsugi/agent/server/render-context";
 import type { TranscriptItem } from "@kintsugi/agent/server/transcript";
 import { renderBackgroundActivities, type BackgroundActivity } from "@kintsugi/agent/server/background-activity";
 import { renderAgentPane, renderAgentPaneComposerFooter, renderPromptActions, type AgentStatsView } from "@kintsugi/builtin-agent/server/render-composer";
-import { type LiveRegion } from "@kintsugi/shared";
+import { escapeHtml, liveCollection, type LiveRegion } from "@kintsugi/shared";
 import type { NativeAgentRuntime } from "./agents.ts";
 
 /** A native Agent's pane: its projected transcript, then notices and a lost connection. */
@@ -35,15 +35,23 @@ export function createNativeAgentRendering<Runtime extends NativeAgentRuntime>(o
       ...runtime.failure ? [{ type: "error" as const, key: "connection-error", text: runtime.failure.message }] : [],
     ];
   }
-  function transcriptHtml(runtime: Runtime) {
-    const ctx = renderContext(runtime);
-    // A harness may still be connecting; its prompt loads when the entry opens, so connecting doesn't change the transcript.
-    return renderLazyTranscriptEntry(ctx, "system-prompt", "System prompt") + renderTranscript(ctx, transcriptItems(runtime), { systemPrompt: "", tools: [] }, runtime.isBusy);
+  function transcriptRegion(ctx: AgentRenderContext, runtime: Runtime): LiveRegion {
+    const target = ids.transcript(ctx);
+    const items = transcriptItems(runtime);
+    const region = liveCollection(target, [
+      // Connecting the harness leaves the lazy prompt entry and its frame mounted.
+      { id: `${target}_context`, html: renderLazyTranscriptEntry(ctx, "system-prompt", "System prompt") },
+      ...items.map(item => ({ id: `${ids.item(ctx, item.key)}_region`, html: renderTranscriptItem(ctx, item) })),
+      { id: `${target}_idle`, html: renderIdleSeparator(items, runtime.isBusy) },
+    ]);
+    // Notices inserted by the browser are independent of transcript updates.
+    region.html += `<div class="agent-notices" id="${escapeHtml(ids.notices(ctx))}" data-turbo-permanent></div>`;
+    return region;
   }
   function liveRegions(runtime: Runtime): LiveRegion[] {
     const ctx = renderContext(runtime);
     return [
-      { target: ids.transcript(ctx), html: transcriptHtml(runtime) },
+      transcriptRegion(ctx, runtime),
       { target: ids.background(ctx), html: renderBackgroundActivities(ctx, options.background?.activities(runtime) ?? []) },
       { target: ids.actions(ctx), html: renderPromptActions(ctx, runtime.isTurnRunning, runtime.isBusy) },
       { target: ids.stats(ctx), html: renderAgentPaneComposerFooter(ctx, options.stats(runtime)) },
