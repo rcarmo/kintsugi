@@ -8,8 +8,10 @@ import { durableStopEntry } from "./durable-lifecycle.ts";
 import { GoalContextEntry } from "./token-optimizer-goals.ts";
 import { durablePlanContextEntry } from "./durable-plan.ts";
 import { FactContextEntry, SteeringEntry } from "@kintsugi/token-economizer/pi-durable";
-import { renderToolCard } from "@kintsugi/agent/server/render-tool";
-import { transcriptRow } from "@kintsugi/agent/server/render-markup";
+import { disclosureHtml } from "@kintsugi/design-system/disclosure";
+import { escapeHtml } from "@kintsugi/shared";
+import { transcriptRow, transcriptRowContent } from "@kintsugi/agent/server/render-markup";
+import { appliedFactSnapshot } from "./token-optimizer-fact-snapshot.ts";
 import { OptimizerOperationEntry } from "./token-optimizer-operations.ts";
 import { historyNote } from "@kintsugi/legacy-converter/entries";
 import { contentText, type Message } from "@earendil-works/pi-ai";
@@ -157,9 +159,13 @@ export function projectDurableTranscript(view: ConversationView): TranscriptItem
     if (durablePlanContextEntry.is(entry) || GoalContextEntry.is(entry)) continue;
     if (FactContextEntry.is(entry)) {
       const key = `${entry.id}:optimizer-facts`;
-      const tool: ToolView = { callId: key, name: "optimizer.facts", args: {}, status: "ok" };
-      records.push({ kind: "activity", item: { type: "extension", key, render: ctx =>
-        transcriptRow(renderToolCard(ctx, key, tool, { tone: "info", summary: "Token optimizer · Applied learned facts", summaryOnly: true })) } });
+      const { claims, summary } = appliedFactSnapshot(entry.data.section);
+      const body = claims.length ? `<ul>${claims.map(claim => `<li>${escapeHtml(claim)}</li>`).join("")}</ul>`
+        : "<p>No fact bullets were recorded.</p>";
+      records.push({ kind: "activity", item: { type: "extension", key, render: () => transcriptRow(`<div class="agent-tool">${disclosureHtml({
+        summary: transcriptRowContent({ kind: "text", text: summary }),
+        bodyHtml: `<div class="markdown"><p>Facts recorded for this model request. This snapshot does not change when facts are reviewed later.</p>${body}</div>`,
+      })}</div>`) } });
       continue;
     }
     if (codemodeTemplateRunEndEntry.is(entry)) {

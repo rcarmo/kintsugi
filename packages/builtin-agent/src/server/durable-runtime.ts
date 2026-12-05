@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { agentDatabaseName } from "./agent-database.ts";
 import type { TreeFilterMode } from "./session-tree.ts";
 import { FactContextEntry } from "@kintsugi/token-economizer/pi-durable";
+import { appliedFactSnapshot } from "./token-optimizer-fact-snapshot.ts";
 import { durableAttachmentEndpoint } from "./durable-attachments.ts";
 import { forgetAgentCopies, workspaceAgentDatabase } from "./agent-database.ts";
 import { collectDescendantUsage } from "./durable-usage.ts";
@@ -230,9 +231,9 @@ export async function openDurableAgentRuntime(
             if (seen.has(source.id)) continue;seen.add(source.id);
             let entry:TreeEntry = source;
             if (options) {
-              const facts = FactContextEntry.is(source);
+              const facts = FactContextEntry.is(source) ? appliedFactSnapshot(source.data.section) : undefined;
               const role = facts ? "toolResult" : source.model?.[0]?.role;
-              const text = facts ? "Token optimizer · Applied learned facts" : source.model?.map(message=>contentText(message.content)).join("\n") || source.kind;
+              const text = facts?.summary ?? (source.model?.map(message=>contentText(message.content)).join("\n") || source.kind);
               if (options.filter === "user-only" && role !== "user" || options.filter === "labeled-only" && !labels[String(source.id)]?.length || ["default","no-tools"].includes(options.filter) && role === "system" || options.filter === "no-tools" && role === "toolResult") continue;
               if (!tokens.every(token=>`${role} ${text} ${(labels[String(source.id)] ?? []).join(" ")}`.toLowerCase().includes(token))) continue;
               // UI navigation needs only a short text/role projection, never file bytes, tool details or reasoning.
