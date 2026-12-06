@@ -4,6 +4,7 @@ import { createWorkspaceMcpRuntime } from "./mcp-runtime.ts";
 import { nativeOptimizerOptions, type createNativeTokenOptimizer } from "./token-optimizer.ts";
 import { createNativePlanExtension } from "./durable-plan.ts";
 import { durablePromptCache } from "./durable-prompt-cache.ts";
+import { throttleProviderModels } from "./provider-throttle.ts";
 import { createNativeAgentIdentityResolver } from "./durable-agent-identity.ts";
 import { createHistorySearchTool } from "./history-search.ts";
 import { agentDelegation } from "./delegation.ts";
@@ -39,7 +40,7 @@ export function createDurableWorkspaceRegistry(workspaceId: string, options: Wor
 export type DurableHarnessOptions = HarnessOptions & { models: Models; tokenOptimizer?:ReturnType<typeof createNativeTokenOptimizer>; mcp?:ReturnType<typeof createWorkspaceMcpRuntime> };
 
 export async function createDurableHarnessOptions(workspaceId: string, options: WorkspaceAgentToolOptions, writeTiming: WriteDurableTiming, harness: () => Harness): Promise<DurableHarnessOptions> {
-  const models = await createPiModelRuntime();
+  const models = throttleProviderModels(await createPiModelRuntime());
   const registry = createDurableWorkspaceRegistry(workspaceId, options, createNativeAgentIdentityResolver(workspaceId, harness));
   registry.install(defineExtension({ name: "kintsugi.history-search", tools: [createHistorySearchTool(workspaceId, harness), createGrepHistoryTool(workspaceId, harness)] }));
   registry.install(durablePromptCache);

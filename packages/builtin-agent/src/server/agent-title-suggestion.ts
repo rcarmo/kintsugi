@@ -4,6 +4,7 @@ import { getWorkspaceTitle, listWorkspaces, setWorkspaceTitle } from "@kintsugi/
 import { resolveNewWorkspaceAgentModel } from "@kintsugi/agent/server/model-state";
 import { cheapestAvailableProviderModel, claudeCodeHeaders, createPiModelRuntime, type ModelRef } from "@kintsugi/llm/server";
 import { listWorkspaceAgents, setWorkspaceAgentTitle, untitledAgentTitle, type WorkspaceAgentInfo } from "./agent-store.ts";
+import { throttleProviderModels } from "./provider-throttle.ts";
 import { agentTitleRequestOptions, normalizeSlug, promptFor, textFromResponse } from "@kintsugi/agent/server/slug-suggestion";
 import { assertBuiltinWorkspaceAgentGeneration, builtinWorkspaceAgentGeneration, serializeBuiltinWorkspaceAgentReset } from "./builtin-agent-reset-storage.ts";
 
@@ -101,15 +102,15 @@ function suggestAgentTitle(agent: { workspaceId: string; agentId?: string }, use
       } else if (await getWorkspaceTitle(agent.workspaceId) !== null) return true;
       if (!titleModelRef && !agent.agentId) titleModelRef = await resolveNewWorkspaceAgentModel();
       if (!titleModelRef) return fail(undefined, "agent model is not selected");
-      const runtime = await createPiModelRuntime();
+      const runtime = throttleProviderModels(await createPiModelRuntime());
       const model = await cheapestAvailableProviderModel(runtime, titleModelRef.provider);
       if (!model) return fail(titleModelRef, "provider has no models available");
       titleModelRef = { provider: model.provider, id: model.id };
       if (!(await runtime.checkAuth(model.provider))) return fail(titleModelRef, "model authentication is not configured");
       const response = await runtime.completeSimple(model, {
         messages: [{ role: "user", content: promptFor(promptText), timestamp: Date.now() }],
-      }, { ...agentTitleRequestOptions(model), headers: claudeCodeHeaders(model), sessionId: crypto.randomUUID() });
-      if (response.stopReason === "error") {
+      }, { ...agentTitleRequestOptions(model), headers: claudeCodeHeaders(model), sessionId: crypto.randomUUID(), signal: AbortSignal.timeout(30_000) });
+      if (response.stopReason === "error" || response.stopReason === "aborted") {
         return fail(titleModelRef, response.errorMessage ?? "model returned an error", {
           stopReason: response.stopReason,
           diagnostics: response.diagnostics,
