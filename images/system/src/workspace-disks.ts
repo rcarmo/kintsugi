@@ -1,12 +1,14 @@
 import { chown, chmod, lstat, mkdir, open, readFile, readdir, rename, rm, rmdir, statfs, truncate } from "node:fs/promises";
 import { join } from "node:path";
-import { createKeyedOperationQueue } from "../../../packages/core/src/index.ts";
-import { defaultWorkspaceDiskGiB, GiB, workspaceDiskIdPattern, workspaceDiskImageDirectory, workspaceDiskImageSuffix, workspaceDiskRoot, type WorkspaceDiskSnapshot } from "../../../packages/shared/src/workspace-disk.ts";
+import { createKeyedOperationQueue, readTextIfExists, writeFileAtomic, writeJsonAtomic } from "../../../packages/core/src/index.ts";
+import { defaultWorkspaceDiskGiB, GiB, MiB, maximumWorkspaceDiskMiB, minimumWorkspaceDiskMiB, workspaceDiskIdPattern, workspaceDiskImageDirectory, workspaceDiskImageSuffix, workspaceDiskRoot, type WorkspaceDiskSnapshot } from "../../../packages/shared/src/workspace-disk.ts";
+import { workspaceDiskMiBResourceVersion } from "../../../packages/shared/src/system-version.ts";
 
 /** Private data lives on one sparse, bounded filesystem. Never mount an image supplied by a workspace. */
 export function createWorkspaceDisks(options: {
   mountRoot?: string;
   imageRoot?: string;
+  appData?: string;
   command(args: string[]): Promise<string>;
   containerExists(id: string): Promise<boolean>;
   defaultDiskGiB?: () => number | Promise<number>;
@@ -18,12 +20,13 @@ export function createWorkspaceDisks(options: {
   const path = (id: string) => join(mounts, id);
   const image = (id: string) => join(images, id + workspaceDiskImageSuffix);
   const temporaryImage = (id: string) => image(id) + ".new";
+  const resizeReceipt = (id: string) => image(id) + ".resize";
   function validate(id: string) {
     if (!workspaceDiskIdPattern.test(id)) throw new Error("Invalid workspace disk ID");
   }
   async function backing(id: string) {
     const file = await lstat(image(id), { throwIfNoEntry: false });
-    if (file && (!file.isFile() || file.uid !== 0 || file.nlink !== 1 || (file.mode & 0o777) !== 0o600 || file.size % GiB || file.size < GiB || file.size > 1024 * GiB)) {
+    if (file && (!file.isFile() || file.uid !== 0 || file.nlink !== 1 || (file.mode & 0o777) !== 0o600 || file.size % MiB || file.size < GiB || file.size > maximumWorkspaceDiskMiB * MiB)) {
       throw new Error("Invalid workspace disk image");
     }
     return file;
@@ -71,7 +74,7 @@ export function createWorkspaceDisks(options: {
       try { await directory.sync(); } finally { await directory.close(); }
     } finally { await rm(temporary, { force: true }); }
   }
-  async function usage(id: string): Promise<WorkspaceDiskSnapshot> {
+  async function usage(id: string, resized = false): Promise<WorkspaceDiskSnapshot> {
     const file = await backing(id);
     const device = await mountedDevice(id);
     if (!file || !device) throw new Error("Workspace disk is not mounted");
@@ -83,11 +86,23 @@ export function createWorkspaceDisks(options: {
     const appliedBytes = blocks * blockSize;
     // Ext4 can commit some block groups before a resize is interrupted.
     if (!Number.isSafeInteger(appliedBytes) || appliedBytes < GiB || appliedBytes > file.size) throw new Error("Invalid workspace filesystem size");
-    const limitGiB = appliedBytes / GiB;
-    const requestedLimitGiB = file.size / GiB;
-    const snapshot: WorkspaceDiskSnapshot = { limitGiB, usedBytes: (fs.blocks - fs.bfree) * fs.bsize, availableBytes: fs.bavail * fs.bsize };
-    if (limitGiB !== requestedLimitGiB) snapshot.requestedLimitGiB = requestedLimitGiB;
-    return snapshot;
+    const snapshot: WorkspaceDiskSnapshot = { resizeStepMiB: 1, limitGiB: appliedBytes / GiB, usedBytes: (fs.blocks - fs.bfree) * fs.bsize, availableBytes: fs.bavail * fs.bsize };
+    const tailBytes = file.size - appliedBytes;
+    if (!tailBytes) return snapshot;
+
+    // resize2fs can succeed while dropping a final block group too small for
+    // ext4 metadata. Only acknowledge that tail after a successful resize of
+    // this exact image and geometry; an interrupted grow still reads as pending.
+    const firstBlock = Number(/^First block:\s+(\d+)$/m.exec(geometry)?.[1]);
+    const blocksPerGroup = Number(/^Blocks per group:\s+(\d+)$/m.exec(geometry)?.[1]);
+    if ((blocks - firstBlock) % blocksPerGroup === 0 && tailBytes < blocksPerGroup * blockSize) {
+      const receipt = `${file.ino}:${file.size}:${appliedBytes}\n`;
+      if (resized) await writeFileAtomic(resizeReceipt(id), receipt, { mode: 0o600 });
+      if (resized || await readTextIfExists(resizeReceipt(id)) === receipt) {
+        return { ...snapshot, limitGiB: file.size / GiB, unusedTailBytes: tailBytes };
+      }
+    }
+    return { ...snapshot, requestedLimitGiB: file.size / GiB };
   }
   async function mountAndRecover(id: string) {
     const device = await mountDisk(id);
@@ -103,6 +118,16 @@ export function createWorkspaceDisks(options: {
       if (!existing) await mkdir(directory, { mode: 0o700 });
       if (name !== "docker") await chown(directory, 1000, 1000);
     }
+    return usage(id, true);
+  }
+  async function markMiBResize(id: string) {
+    // App-only updates cannot inspect the System-owned image files. Use the
+    // existing workspace marker so even older readers reject this resize state.
+    const directory = join(options.appData ?? "/data/app", "workspaces", id, "metadata");
+    if (!(await lstat(directory, { throwIfNoEntry: false }))?.isDirectory()) return;
+    const path = join(directory, "resource-policy.json");
+    await writeJsonAtomic(path, { version: workspaceDiskMiBResourceVersion }, { mode: 0o600 });
+    await chown(path, 1000, 1000);
   }
   return {
     async initialize(onFailure: (id: string, error: Error) => void) {
@@ -125,27 +150,29 @@ export function createWorkspaceDisks(options: {
           if (await options.containerExists(id)) throw new Error("Existing workspaces are not migrated to managed disks");
           await createImage(id);
         }
-        await mountAndRecover(id);
-        return usage(id);
+        return mountAndRecover(id);
       });
     },
     async inspect(id: string): Promise<WorkspaceDiskSnapshot | null> {
       validate(id);
       return lock(id, async () => await backing(id) ? usage(id) : null);
     },
-    async grow(id: string, limitGiB: number): Promise<WorkspaceDiskSnapshot> {
+    async grow(id: string, limitMiB: number): Promise<WorkspaceDiskSnapshot> {
       validate(id);
-      if (!Number.isInteger(limitGiB) || limitGiB < 1 || limitGiB > 1024) throw new Error("Enter a disk size between 1 and 1024 GiB");
+      if (!Number.isInteger(limitMiB) || limitMiB < minimumWorkspaceDiskMiB || limitMiB > maximumWorkspaceDiskMiB) {
+        throw new Error(`Enter a whole number between ${minimumWorkspaceDiskMiB} and ${maximumWorkspaceDiskMiB} MiB.`);
+      }
+      const limitBytes = limitMiB * MiB;
       return lock(id, async () => {
         const file = await backing(id);
         if (!file) throw new Error("This workspace does not have a managed disk");
-        if (limitGiB * GiB < file.size) throw new Error(`Workspace disks can only grow. Retry with at least ${file.size / GiB} GiB.`);
+        if (limitBytes < file.size) throw new Error(`Workspace disks can only grow. Retry with at least ${file.size / MiB} MiB.`);
         await mountDisk(id);
-        await truncate(image(id), limitGiB * GiB);
+        if (limitBytes % GiB !== 0) await markMiBResize(id);
+        await truncate(image(id), limitBytes);
         const fd = await open(image(id), "r+");
         try { await fd.sync(); } finally { await fd.close(); }
-        await mountAndRecover(id);
-        const applied = await usage(id);
+        const applied = await mountAndRecover(id);
         if (applied.requestedLimitGiB !== undefined) throw new Error("The disk did not finish growing. Try again.");
         return applied;
       });
@@ -155,12 +182,16 @@ export function createWorkspaceDisks(options: {
       return lock(id, async () => {
         const file = await backing(id);
         const unfinished = await lstat(temporaryImage(id), { throwIfNoEntry: false });
-        if (!file && !unfinished) return null;
+        if (!file && !unfinished) {
+          await rm(resizeReceipt(id), { force: true });
+          return null;
+        }
         if (await options.containerExists(id)) throw new Error("Remove the workspace container before removing its disk");
         if (await mountedDevice(id)) await run(["umount", path(id)]);
         if (await lstat(path(id), { throwIfNoEntry: false })) await rmdir(path(id));
         if (file) await rm(image(id));
         if (unfinished) await rm(temporaryImage(id));
+        await rm(resizeReceipt(id), { force: true });
         return null;
       });
     },

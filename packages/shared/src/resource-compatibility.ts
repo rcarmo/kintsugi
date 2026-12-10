@@ -1,10 +1,10 @@
-import { readFile, readdir } from "node:fs/promises";
+import { lstat, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { isNotFoundError } from "@kintsugi/core";
-import { workspaceDiskIdPattern, workspaceDiskImageDirectory, workspaceDiskImageSuffix } from "./workspace-disk.ts";
-import { parseSystemVersion, resourcePolicyVersionLabel, resourceControlSystemVersion, workspaceMemoryPolicySystemVersion, workspaceTaskLimitsSystemVersion, workspaceDiskSystemVersion, workspaceDiskResourceVersion, workspaceSwapResourceVersion, workspaceSwapSystemVersion, workspaceResourceDefaultsResourceVersion, workspaceResourceDefaultsSystemVersion, workspaceReplacementRecoverySystemVersion, workspaceReplacementRecoveryAppVersion, workspaceReplacementRecoveryAppVersionLabel, systemVersionLabel } from "./system-version.ts";
+import { GiB, MiB, workspaceDiskIdPattern, workspaceDiskImageDirectory, workspaceDiskImageSuffix } from "./workspace-disk.ts";
+import { parseSystemVersion, resourcePolicyVersionLabel, resourceControlSystemVersion, workspaceMemoryPolicySystemVersion, workspaceTaskLimitsSystemVersion, workspaceDiskSystemVersion, workspaceDiskResourceVersion, workspaceDiskMiBSystemVersion, workspaceDiskMiBResourceVersion, workspaceSwapResourceVersion, workspaceSwapSystemVersion, workspaceResourceDefaultsResourceVersion, workspaceResourceDefaultsSystemVersion, workspaceReplacementRecoverySystemVersion, workspaceReplacementRecoveryAppVersion, workspaceReplacementRecoveryAppVersionLabel, systemVersionLabel } from "./system-version.ts";
 
 const markerSchema=Type.Object({version:Type.Integer({minimum:1,maximum:2147483647})},{additionalProperties:false});
 export async function requiredAppResourceStateVersion(appData:string):Promise<number>{
@@ -21,12 +21,19 @@ export async function requiredAppResourceStateVersion(appData:string):Promise<nu
   return required;
 }
 export async function requiredResourceStateVersion(systemData: string): Promise<number> {
-  const required = await requiredAppResourceStateVersion(join(systemData, "app"));
-  if (required >= workspaceDiskResourceVersion) return required;
+  let required = await requiredAppResourceStateVersion(join(systemData, "app"));
+  if (required >= workspaceDiskMiBResourceVersion) return required;
   // Published disks can outlive the app's workspace records. A .new image has never held workspace data.
+  const diskRoot = join(systemData, "supervisor", workspaceDiskImageDirectory);
   try {
-    const entries = await readdir(join(systemData, "supervisor", workspaceDiskImageDirectory), { withFileTypes: true });
-    if (entries.some(entry => entry.isFile() && entry.name.endsWith(workspaceDiskImageSuffix) && workspaceDiskIdPattern.test(entry.name.slice(0, -workspaceDiskImageSuffix.length)))) return workspaceDiskResourceVersion;
+    const entries = await readdir(diskRoot, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith(workspaceDiskImageSuffix) || !workspaceDiskIdPattern.test(entry.name.slice(0, -workspaceDiskImageSuffix.length))) continue;
+      const image = await lstat(join(diskRoot, entry.name), { throwIfNoEntry: false });
+      if (!image?.isFile()) continue;
+      if (image.size % MiB === 0 && image.size % GiB !== 0) return workspaceDiskMiBResourceVersion;
+      required = Math.max(required, workspaceDiskResourceVersion);
+    }
   } catch (error) { if (!isNotFoundError(error)) throw error; }
   return required;
 }
@@ -50,7 +57,8 @@ export function assertWorkspaceReplacementStateCompatible(required: number, appL
 
 export function assertResourceStateCompatible(required:number,appLabels:Readonly<Record<string,string>>|null|undefined,systemLabels?:Readonly<Record<string,string>>|null):void{
   if(required===0)return;
-  const minimumSystem = required >= workspaceResourceDefaultsResourceVersion ? workspaceResourceDefaultsSystemVersion
+  const minimumSystem = required >= workspaceDiskMiBResourceVersion ? workspaceDiskMiBSystemVersion
+    : required >= workspaceResourceDefaultsResourceVersion ? workspaceResourceDefaultsSystemVersion
     : required >= workspaceSwapResourceVersion ? workspaceSwapSystemVersion
     : required >= workspaceDiskResourceVersion ? workspaceDiskSystemVersion
     : required >= 3 ? workspaceTaskLimitsSystemVersion

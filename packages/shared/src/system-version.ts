@@ -1,5 +1,6 @@
 /** Kintsugi's app/System contract, independent of image tags and upstream's version numbers. */
-export const systemVersion = 12;
+export const systemVersion = 13;
+export const workspaceDiskMiBSystemVersion = 13;
 export const workspaceDockerSystemVersion = 11;
 export const workspaceDockerToggleSystemVersion = 12;
 export const workspaceReplacementRecoverySystemVersion = 10;
@@ -17,7 +18,8 @@ export const networkPolicyVersionLabel = "org.kintsugi.network-policy-version";
 export const workspaceDiskResourceVersion = 4;
 export const workspaceSwapResourceVersion = 5;
 export const workspaceResourceDefaultsResourceVersion = 6;
-export const resourcePolicyVersion = workspaceResourceDefaultsResourceVersion;
+export const workspaceDiskMiBResourceVersion = 7;
+export const resourcePolicyVersion = workspaceDiskMiBResourceVersion;
 export const resourcePolicyVersionLabel = "org.kintsugi.resource-policy-version";
 export const resourceControlSystemVersion = 3;
 export const workspaceMemoryPolicySystemVersion = 4;
@@ -42,6 +44,7 @@ export const requiredSystemVersionLabel = "org.kintsugi.required-system-version"
 // 10: installation-wide defaults for new workspace resources and disks.
 // 11: recoverable container replacement to enable Docker in an existing workspace.
 // 12: recoverable two-way Docker enable/disable replacement for existing workspaces.
+// 13: managed disk growth in whole MiB, including recovery of sub-GiB disk images.
 const maximumVersion = 2_147_483_647;
 
 export function parseSystemVersion(value: string | undefined): number {
