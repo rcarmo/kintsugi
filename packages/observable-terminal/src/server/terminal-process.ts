@@ -193,15 +193,27 @@ const startScript = `root=$1 dir=$2 session=$3 digest=$4 cwd=$5 cols=$6 rows=$7 
 shift 9
 keep=$1 interactive=$2 pane=$3 hook=$4 expiry=$5
 shift 5
-${lockRoot}if ! mkdir "$dir" 2>/dev/null; then
-  if [ "$(cat "$dir/request" 2>/dev/null)" = "$digest" ]; then exit 0; fi
+${lockRoot}if ! mkdir_error=$(mkdir "$dir" 2>&1); then
+  # Do not let a broken stdin pipe hide the startup error for local callers.
+  cat >/dev/null
+  request="$dir/request"
+  if [ -f "$request" ] && saved=$(cat "$request"); then
+    if [ "$saved" = "$digest" ]; then exit 0; fi
+    case "$saved" in
+      ''|*[!0-9a-f]*) ;;
+      *) if [ "\${#saved}" = "\${#digest}" ]; then
+        echo "Terminal process \${dir##*/} was already started with different input" >&2
+        exit 3
+      fi ;;
+    esac
+  fi
   # Stopped before it started.
-  if [ -f "$dir/aborted" ] && [ ! -f "$dir/request" ]; then exit 0; fi
-  echo "Terminal process \${dir##*/} was already started with different input" >&2
-  exit 3
+  if [ -f "$dir/aborted" ] && [ ! -e "$request" ]; then exit 0; fi
+  printf 'Could not create terminal process %s: %s\\n' "\${dir##*/}" "$mkdir_error" >&2
+  exit 1
 fi
-printf '%s\\n' "$digest" > "$dir/request"
-cat > "$dir/command"
+printf '%s\\n' "$digest" > "$dir/request" || exit 1
+cat > "$dir/command" || exit 1
 if [ "$keep" = 1 ]; then touch "$dir/keep-text"; fi
 remaining=
 if [ -n "$deadline" ]; then
