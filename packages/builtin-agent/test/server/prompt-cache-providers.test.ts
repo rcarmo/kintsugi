@@ -49,10 +49,12 @@ test("append-only plans survive every provider serializer without transient mark
           const result = await serializer.stream(model, normalizeContext({ messages: [...messages] }), {
             apiKey: api === "openai-codex-responses" ? token : "offline-only", cacheRetention: retention, sessionId: "stable-session",
             async onPayload(payload) { captured.push(JSON.parse(JSON.stringify(payload))); throw new Error("STOP_BEFORE_NETWORK"); },
-            // Google rejects custom fetch outright; its onPayload also runs before send.
-            fetch: api.startsWith("google-") ? undefined : Object.assign(async () => { networkCalls++; throw new Error("Network forbidden"); }, { preconnect() {} }),
+            // Google and Bedrock reject custom fetch. Their onPayload runs before send.
+            fetch: api.startsWith("google-") || api === "bedrock-converse-stream"
+              ? undefined : Object.assign(async () => { networkCalls++; throw new Error("Network forbidden"); }, { preconnect() {} }),
           }).result();
           if (!captured.length) throw new Error(`${api}: ${result.errorMessage}`);
+          if (api === "bedrock-converse-stream") expect(result.errorMessage).toContain("STOP_BEFORE_NETWORK");
         }
         expect(captured.length, `${api}/${retention}: reached serializer`).toBe(3);
         expect(networkCalls, api).toBe(0);
