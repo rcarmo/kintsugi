@@ -948,7 +948,23 @@ test("live learned facts preserve the serialized system prefix and append only o
     const captured:JsonObject[]=[],serializer:ProviderStreams=await import(`@earendil-works/pi-ai/api/${api}`);let networkCalls=0;
     const model:Model<Api>={id:api==="bedrock-converse-stream"?"anthropic.claude-sonnet-4-20250514-v1:0":api==="anthropic-messages"?"claude-sonnet-4-20250514":"gpt-5.4",name:"Offline",provider:"offline",api,baseUrl:"https://never-contact.invalid",reasoning:false,input:["text"],contextWindow:200000,maxTokens:1024,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}};
     const token=`x.${Buffer.from(JSON.stringify({"https://api.openai.com/auth":{chatgpt_account_id:"offline"}})).toString("base64url")}.x`;
-    for(const request of requests){const result=await serializer.stream(model,normalizeContext(request),{apiKey:api==="openai-codex-responses"?token:"offline-only",cacheRetention:"short",sessionId:"offline-main-session",async onPayload(payload){const serialized:unknown=JSON.parse(JSON.stringify(payload));if(!isJsonObject(serialized))throw Error("Invalid payload");captured.push(serialized);throw Error("STOP_BEFORE_NETWORK");},fetch:api.startsWith("google-")?undefined:Object.assign(async()=>{networkCalls++;throw Error("Network forbidden");},{preconnect(){}})}).result();if(!captured.length)throw Error(`${api}: ${result.errorMessage}`);}
+    // Bedrock uses the AWS SDK handler and rejects custom fetch. Its onPayload runs before client.send().
+    const fetch = api.startsWith("google-") || api === "bedrock-converse-stream"
+      ? undefined : Object.assign(async()=>{networkCalls++;throw Error("Network forbidden");},{preconnect(){}});
+    for (const request of requests) {
+      const previous = captured.length;
+      const result = await serializer.stream(model, normalizeContext(request), {
+        apiKey: api === "openai-codex-responses" ? token : "offline-only", cacheRetention: "short", sessionId: "offline-main-session", fetch,
+        async onPayload(payload) {
+          const serialized: unknown = JSON.parse(JSON.stringify(payload));
+          if (!isJsonObject(serialized)) throw Error("Invalid payload");
+          captured.push(serialized);
+          throw Error("STOP_BEFORE_NETWORK");
+        },
+      }).result();
+      if (captured.length !== previous + 1) throw Error(`${api}: ${result.errorMessage}`);
+      if (api === "bedrock-converse-stream") expect(result.errorMessage).toContain("STOP_BEFORE_NETWORK");
+    }
     const systems=(payload:JsonObject)=>{
       const parts:string[]=[];
       function visit(value:import("@kintsugi/core").JsonValue):void {

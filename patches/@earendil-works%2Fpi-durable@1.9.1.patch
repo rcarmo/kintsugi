@@ -433,3 +433,56 @@ index 047a2a4e88a1c9f9bc8b8b34fef411e8d36595a4..d6be9f139d221a44c6af6a02ee589a2f
      }
      candidateNextId(writes) {
          let nextId = this.nextId;
+diff --git a/dist/harness/live.d.ts b/dist/harness/live.d.ts
+index d83366f..7f4d891 100644
+--- a/dist/harness/live.d.ts
++++ b/dist/harness/live.d.ts
+@@ -63,7 +63,7 @@ export type CompactionStatus = {
+     attempt: number;
+     /** Durable backoff before the next summarization attempt: scheduled `from`, due `at`, as `generation.retry`. */
+     retry?: {
+-        from: number;
++        from?: number;
+         at: number;
+         error: string;
+     };
+@@ -155,7 +155,7 @@ export type LiveState = {
+          * that joins during it can show how much of it has passed.
+          */
+         retry?: {
+-            from: number;
++            from?: number;
+             at: number;
+             error: string;
+         };
+diff --git a/dist/harness/live.js b/dist/harness/live.js
+index e0443c7..1cbd5d2 100644
+--- a/dist/harness/live.js
++++ b/dist/harness/live.js
+@@ -2,14 +2,15 @@ import { defineDoc } from "../documents.js";
+ import { convertPartial } from "./generation.js";
+ export const LiveDoc = defineDoc({
+     kind: "pi.live",
+-    version: 4,
++    // Keep the v3 journal readable by the retained App. New retry timestamps are additive.
++    version: 3,
+     scope: "conversation",
+     history: "latest",
+     fork: "initial",
+     initial: () => ({}),
+     // Version 1 named a compaction's trigger `reason`, in `compactions` and `compactionFailure`. Versions 1 and 2 (as
+     // builds before `run.turns` stored it) may lack `run.turns`: a run in flight across the upgrade counts its turns
+-    // from 0. Version 2 already names the trigger `trigger`, so renaming leaves it alone. Versions 1 to 3 stored a
++    // from 0. Version 2 already names the trigger `trigger`, so renaming leaves it alone. Versions 1 and 2 stored a
+     // retry backoff without its start `from`: a pending one gets `from = at`, a backoff of unknown length shown as due.
+     migrate: (value) => {
+         const live = value;
+@@ -37,7 +38,7 @@ export const LiveDoc = defineDoc({
+ function renameReason(value) {
+     return Object.fromEntries(Object.entries(value).map(([key, field]) => [key === "reason" ? "trigger" : key, field]));
+ }
+-/** A generation or compaction status whose pending retry, stored before version 4, gets `from = at`. */
++/** A generation or compaction status whose pending retry, stored without a start timestamp, gets `from = at`. */
+ function startRetry(value) {
+     const retry = value.retry;
+     if (retry === undefined)

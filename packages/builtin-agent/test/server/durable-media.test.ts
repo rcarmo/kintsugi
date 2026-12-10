@@ -76,6 +76,8 @@ test.each([2, 3])("schema %i keeps indexed writes and historical reads across a 
   await submission.wait(context);
   await workspace.close();
 
+  // The retained App's Pi Durable 1.8 checks pi.live separately from the SQLite schema.
+  expect(await db.all("SELECT DISTINCT r.version FROM timeline_document_revisions r JOIN timeline_documents d ON d.id=r.document_id WHERE json_extract(d.record,'$.kind')='pi.live'")).toEqual([{ version: 3 }]);
   const firstTask = await db.get<{ id: number; kind: string }>("SELECT id,json_extract(record,'$.kind') AS kind FROM timeline_tasks LIMIT 1");
   expect(firstTask).toBeDefined();
   async function checkHistory() {

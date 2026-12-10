@@ -45,6 +45,14 @@ bun run check
 
 Report the final ordered recommendations and confirm that the known-model baseline was refreshed in the same change.
 
+## Bundled catalogue changes in Pi AI 1.9.1
+
+Compared with 1.8.0, the bundled chat catalogue adds 77 provider/model IDs and
+removes 40. The removed GitHub Copilot IDs are `claude-fable-5`,
+`gemini-3.8-flash`, `gemini-4-argon`, `grok-4.6`, and `kimi-k3`. A live provider
+catalogue may still offer an ID absent from the bundled list. Saved selections
+are unchanged; choose an available model if yours no longer resolves.
+
 ## Removed in Pi AI 1.8.0
 
 The bundled Pi AI 1.8.0 catalogue dropped 77 provider/model IDs compared with
