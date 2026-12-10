@@ -69,6 +69,14 @@ change is pending, update and rollback checks require compatible recovery reader
 Wait for the change to finish before selecting an older App or System that cannot
 recover it.
 
+System capability 13 grows managed disks in whole MiB. The App still accepts
+multiples of 1024 MiB on an older disk-capable System. A resize to a size that
+isn't a whole GiB records resource reader 7 before changing the backing image.
+Use an App with reader 7 and System 13 or later for that workspace. Image rollback
+does not shrink the disk or restore its old size. Ext4 may leave a small tail
+unused at a block-group boundary; Properties shows that separately from a resize
+that has not completed.
+
 Kintsugi's Pi Durable 1.8 writer keeps Builtin Agent SQLite journals on schema 2,
 including new stores and imports of older JSONL journals. App-only and paired
 image rollback to the retained App using Pi Durable 1.7 can still read and write

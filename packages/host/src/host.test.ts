@@ -134,6 +134,17 @@ test("global RAM policy uses a private typed operation without workspace or comm
   expect(await service.handle({ operation: "resource-policy", action: "inspect" })).toMatchObject({ maximumMemory: 1024 ** 3 });
 });
 
+test("disk grow accepts one size in whole MiB or legacy GiB", () => {
+  const request = { operation: "disk", action: "grow", workspaceId: "fixture" } as const;
+  for (const size of [{ limitMiB: 8193 }, { limitGiB: 8 }]) {
+    const input = { ...request, ...size };
+    expect(parseHostRequest(JSON.stringify(input))).toEqual(input);
+  }
+  for (const size of [{}, { limitMiB: 1023 }, { limitMiB: 8193.5 }, { limitMiB: 1048577 }, { limitGiB: 8, limitMiB: 8193 }]) {
+    expect(() => parseHostRequest(JSON.stringify({ ...request, ...size }))).toThrow();
+  }
+});
+
 test("resource counter commands are bounded, read-only and dispatched separately from expensive diagnostics", async () => {
   expect(parseHostRequest('{"operation":"meters","workspaceIds":["a","b"]}')).toEqual({ operation: "meters", workspaceIds: ["a", "b"] });
   expect(() => parseHostRequest(JSON.stringify({ operation: "meters", workspaceIds: Array(33).fill("a") }))).toThrow();

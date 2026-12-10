@@ -5,7 +5,7 @@ import { Value } from "typebox/value";
 import { readJsonObject, type JsonObject } from "@kintsugi/core";
 import { domId, escapeHtml, errorMessage, workspaceModuleModalFrameId } from "@kintsugi/shared";
 import { workspaceDockerChangeSchema, workspaceResourceChangeSchema, type WorkspaceDockerChange, type WorkspaceResourceChange, type WorkspaceResourceSnapshot } from "@kintsugi/shared/workspace-resources";
-import { GiB, workspaceDiskSizeSchema, type WorkspaceDiskSnapshot } from "@kintsugi/shared/workspace-disk";
+import { GiB, MiB, MiBPerGiB, maximumWorkspaceDiskMiB, minimumWorkspaceDiskMiB, workspaceDiskSizeMiBSchema, type WorkspaceDiskSnapshot } from "@kintsugi/shared/workspace-disk";
 import { networkModeSchema, parseNetworkConfiguration } from "@kintsugi/shared/network-policy";
 import { inspectWorkspaceDisk, growWorkspaceDisk, inspectWorkspaceResources, configureWorkspaceResources, getWorkspaceNetworkMode, getAppliedWorkspaceNetwork, workspaceNetworkRestartRequired, setWorkspaceNetworkMode, getNetworkConfiguration, setNetworkConfiguration, workspaceActiveContainerIdentity, workspaceGpuProfiles, workspaceUsbProfiles } from "@kintsugi/workspace";
 import { buttonHtml } from "@kintsugi/design-system/button";
@@ -22,10 +22,9 @@ export interface WorkspaceResourceBackend {
   changeDevices?(id: string, change: WorkspaceDeviceChange): Promise<void>;
   enableDocker?(id: string, change: WorkspaceDockerChange): Promise<void>;
   inspectDisk?(id: string): Promise<WorkspaceDiskSnapshot | null>;
-  growDisk?(id: string, limitGiB: number): Promise<WorkspaceDiskSnapshot>;
+  growDisk?(id: string, limitMiB: number): Promise<WorkspaceDiskSnapshot>;
 }
 export const defaultWorkspaceResourceBackend: WorkspaceResourceBackend = { inspect: inspectWorkspaceResources, configure: configureWorkspaceResources, inspectDisk: inspectWorkspaceDisk, growDisk: growWorkspaceDisk, async changeDevices(id, change) { await hostRequest({ operation: "resources", action: "devices", workspaceId: id, change }); }, async enableDocker(id, change) { const minimum = change.confirm === "disable-docker-support" ? workspaceDockerToggleSystemVersion : workspaceDockerSystemVersion; if (!hostAvailable() || await readSystemVersion() < minimum) throw new Error("Update Kintsugi System before changing Docker support in an existing workspace."); const identity = await workspaceActiveContainerIdentity(id); if (identity.containerId !== change.containerId) throw new Error("The workspace container changed. Reopen Workspace Properties and confirm again."); await hostRequest({ operation: "resources", action: "docker", workspaceId: id, namespace: identity.namespace, change }); } };
-const MiB=1024**2;
 const e=escapeHtml;
 const bytes=(n:number|undefined)=>n===undefined?"Unavailable":`${(n/MiB).toLocaleString(undefined,{maximumFractionDigits:1})} MiB`;
 const dockerBytes=(n:number)=>n===0?"Unlimited at container level":n<0?"Unlimited":bytes(n);
@@ -161,10 +160,21 @@ async function renderProperties(id:string,title:string,backend:WorkspaceResource
   const base=`/workspaces/${encodeURIComponent(id)}/properties`;
   let disk: WorkspaceDiskSnapshot | null | undefined, diskError = "";
   try { disk = await backend.inspectDisk?.(id); } catch (failure) { diskError = errorMessage(failure); }
-  const gib = (n:number) => (n/GiB).toLocaleString(undefined,{maximumFractionDigits:2})+" GiB";
-  const diskTarget = disk?.requestedLimitGiB ?? disk?.limitGiB;
-  const pendingDisk = disk?.requestedLimitGiB ? `<p role="status">The requested ${disk.requestedLimitGiB} GiB limit is not applied yet. Retry to finish growing the disk.</p>` : "";
-  const diskForm = disk ? `<dl class="workspace-properties-readings">${row("Disk used / limit",`${gib(disk.usedBytes)} / ${gib(disk.limitGiB * GiB)}`)}${row("Free on workspace disk",gib(disk.availableBytes))}</dl>${pendingDisk}<form method="post" action="${base}/disk" data-turbo="true" class="form-stack"><label class="settings-field"><span class="settings-field-label">Disk limit (GiB)</span><input class="text-field" name="limitGiB" type="number" required min="${diskTarget}" max="1024" step="1" value="${diskTarget}"></label><p>Includes workspace files, local caches and workspace Docker data. Shared files and images are separate. Disks can grow, but not shrink.</p>${submit("Grow disk")}</form>` : `<p>${e(diskError || "No managed disk. This workspace keeps its existing storage.")}</p>`;
+  const diskTargetMiB = disk ? (disk.requestedLimitGiB ?? disk.limitGiB) * MiBPerGiB : 0;
+  const diskStepMiB = disk?.resizeStepMiB ?? MiBPerGiB;
+  const pendingDisk = disk?.requestedLimitGiB !== undefined ? `<p role="status">The requested ${bytes(disk.requestedLimitGiB * GiB)} limit is not applied yet. Retry to finish growing the disk.</p>` : "";
+  const diskForm = disk ? `
+    ${readings(row("Disk used / limit", `${bytes(disk.usedBytes)} / ${bytes(disk.limitGiB * GiB)}`), row("Free on workspace disk", bytes(disk.availableBytes)))}
+    ${pendingDisk}
+    ${disk.unusedTailBytes ? `<p>Ext4 leaves ${bytes(disk.unusedTailBytes)} unused at this size. Free space shows what the workspace can use.</p>` : ""}
+    <form method="post" action="${base}/disk" data-turbo="true" class="form-stack">
+      <label class="settings-field"><span class="settings-field-label">Disk limit (MiB)</span>
+        <input class="text-field" name="limitMiB" type="number" required min="${diskTargetMiB}" max="${maximumWorkspaceDiskMiB}" step="${diskStepMiB}" value="${diskTargetMiB}">
+      </label>
+      ${diskStepMiB > 1 ? `<p>Update Kintsugi System to resize in 1 MiB increments. This System accepts multiples of ${MiBPerGiB} MiB.</p>` : ""}
+      <p>Includes workspace files, local caches and workspace Docker data. Shared files and images are separate. Disks can grow, but not shrink.</p>
+      ${submit("Grow disk")}
+    </form>` : `<p>${e(diskError || "No managed disk. This workspace keeps its existing storage.")}</p>`;
   const refresh=actionLinkHtml({href:base,variant:"secondary",content:{kind:"caption",caption:"Refresh"},attributesHtml:'data-turbo-stream="true"'});
   const usage = s ? readings(
     row("State",s.state.status),
@@ -246,12 +256,12 @@ export async function handleWorkspaceProperties(request:Request,url:URL,id:strin
   if(request.method==="POST")try{
     if(url.pathname.endsWith("/resources")){proposal=await resourceInput(request);const applied=await backend.configure(id,proposal);if(applied.pending)error=applied.failure??"Desired settings saved but not applied.";else notice="Resource limits applied without restarting the workspace.";}
     else if(url.pathname.endsWith("/disk")){
-      const limit = Number((await request.formData()).get("limitGiB"));
-      if (!Value.Check(workspaceDiskSizeSchema,limit)) throw Error("Enter a whole number between 1 and 1024 GiB.");
+      const limit = Number((await request.formData()).get("limitMiB"));
+      if (!Value.Check(workspaceDiskSizeMiBSchema, limit)) throw Error(`Enter a whole number between ${minimumWorkspaceDiskMiB} and ${maximumWorkspaceDiskMiB} MiB.`);
       if (!backend.growDisk) throw Error("Workspace disk control is unavailable.");
       const disk = await backend.growDisk(id, limit);
-      if (disk.requestedLimitGiB) throw Error("The disk did not finish growing. Try again.");
-      notice = `Disk limit: ${disk.limitGiB} GiB.`;
+      if (disk.requestedLimitGiB !== undefined) throw Error("The disk did not finish growing. Try again.");
+      notice = `Disk limit: ${bytes(disk.limitGiB * GiB)}.`;
     }
     else if (url.pathname.endsWith("/docker")) {
       if (!dockerReady) throw new Error("Finish or retry workspace setup before enabling Docker support.");

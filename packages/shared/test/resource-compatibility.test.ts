@@ -1,7 +1,8 @@
 import { expect,test } from "bun:test";
-import { mkdir,mkdtemp,rm,writeFile } from "node:fs/promises";
+import { mkdir,mkdtemp,rm,truncate,writeFile } from "node:fs/promises";
 import {join} from "node:path";
 import {tmpdir} from "node:os";
+import { GiB, MiB } from "../src/workspace-disk.ts";
 import { requiredWorkspaceReplacementSystemVersion, assertWorkspaceReplacementStateCompatible, requiredAppResourceStateVersion,requiredResourceStateVersion,assertResourceStateCompatible } from "../src/resource-compatibility.ts";
 import {resourcePolicyVersionLabel,systemVersionLabel,workspaceReplacementRecoveryAppVersionLabel,workspaceReplacementRecoverySystemVersion,workspaceResourceDefaultsResourceVersion,workspaceResourceDefaultsSystemVersion} from "../src/system-version.ts";
 
@@ -104,5 +105,26 @@ test("managed disk state requires disk-aware app and System images", async () =>
     expect(() => assertResourceStateCompatible(required, { [resourcePolicyVersionLabel]: "3" })).toThrow();
     expect(() => assertResourceStateCompatible(required, { [resourcePolicyVersionLabel]: "4" }, { [systemVersionLabel]: "7" })).toThrow();
     expect(() => assertResourceStateCompatible(required, { [resourcePolicyVersionLabel]: "4" }, { [systemVersionLabel]: "8" })).not.toThrow();
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("a MiB-sized disk requires reader 7 and System 13 even without its original workspace record", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mib-disk-compatibility-"));
+  const diskRoot = join(root, "supervisor/workspace-disks");
+  const image = join(diskRoot, "orphan.ext4");
+  try {
+    await mkdir(diskRoot, { recursive: true });
+    await writeFile(image, "");
+    await truncate(image, 8 * GiB);
+    expect(await requiredResourceStateVersion(root)).toBe(4);
+    await truncate(image, 8 * GiB + MiB);
+    expect(await requiredResourceStateVersion(root)).toBe(7);
+    const metadata = join(root, "app/workspaces/existing/metadata");
+    await mkdir(metadata, { recursive: true });
+    await writeFile(join(metadata, "resource-policy.json"), '{"version":7}');
+    expect(await requiredAppResourceStateVersion(join(root, "app"))).toBe(7);
+    expect(() => assertResourceStateCompatible(7, { [resourcePolicyVersionLabel]: "6" })).toThrow();
+    expect(() => assertResourceStateCompatible(7, { [resourcePolicyVersionLabel]: "7" }, { [systemVersionLabel]: "12" })).toThrow();
+    expect(() => assertResourceStateCompatible(7, { [resourcePolicyVersionLabel]: "7" }, { [systemVersionLabel]: "13" })).not.toThrow();
   } finally { await rm(root, { recursive: true, force: true }); }
 });

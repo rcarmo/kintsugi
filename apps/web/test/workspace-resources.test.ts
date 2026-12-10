@@ -54,3 +54,32 @@ test("resource forms retain fractional limits and never treat a missing swap fie
   expect((await handleWorkspaceResources(form({ ...fields, additionalSwapMiB: "128.25" }), "fixture", backend)).status).toBe(200);
   expect(changes).toEqual([{ memory: 1024.5 * 1024 ** 2, additionalSwap: 128.25 * 1024 ** 2, cpus: 1.125, acknowledgeMemoryReduction: false }]);
 });
+
+test("disk resize POST passes through the exact MiB target", async () => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { handleWorkspaceProperties } = await import("../src/server/workspace-properties.ts");
+  const directory = await mkdtemp("/tmp/properties-disk-test-");
+  const previous = process.env.KINTSUGI_DATA_DIR;
+  process.env.KINTSUGI_DATA_DIR = directory;
+  const sizes: number[] = [];
+  const backend: WorkspaceResourceBackend = {
+    inspect: async () => snapshot(), configure: async () => snapshot(),
+    async growDisk(_id, limitMiB) {
+      sizes.push(limitMiB);
+      return { resizeStepMiB: 1, limitGiB: limitMiB / 1024, usedBytes: 0, availableBytes: 0 };
+    },
+  };
+  const url = new URL("http://test.local/workspaces/fixture/properties/disk");
+  const submit = (limitMiB: string) => handleWorkspaceProperties(new Request(url, {
+    method: "POST", headers: { Accept: "text/vnd.turbo-stream.html" }, body: new URLSearchParams({ limitMiB }),
+  }), url, "fixture", "Fixture", async () => new Response("page"), backend);
+  try {
+    expect((await submit("8193.5")).status).toBe(422);
+    expect((await submit("8193")).status).toBe(200);
+    expect(sizes).toEqual([8193]);
+  } finally {
+    if (previous === undefined) delete process.env.KINTSUGI_DATA_DIR;
+    else process.env.KINTSUGI_DATA_DIR = previous;
+    await rm(directory, { recursive: true, force: true });
+  }
+});

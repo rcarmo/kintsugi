@@ -812,9 +812,16 @@ if (operation === 'auth-check') {
   let version=globalPolicy.version??0;
   for(const entry of directories){if(!entry.isDirectory())continue;const marker=await read('/data/app/workspaces/'+entry.name+'/metadata/resource-policy.json');if(!Object.keys(marker).length)continue;if(!Number.isSafeInteger(marker.version)||marker.version<1)throw Error('Invalid resource-policy marker');version=Math.max(version,marker.version);}
   // Keep this portable check in step with requiredResourceStateVersion in the System.
-  if (version < 4) {
-    const images = await fs.readdir('/data/supervisor/workspace-disks', {withFileTypes:true}).catch(error => {if (error.code !== 'ENOENT') throw error; return [];});
-    if (images.some(entry => entry.isFile() && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}\.ext4$/.test(entry.name))) version = 4;
+  if (version < 7) {
+    const diskRoot = '/data/supervisor/workspace-disks';
+    const images = await fs.readdir(diskRoot, {withFileTypes:true}).catch(error => {if (error.code !== 'ENOENT') throw error; return [];});
+    for (const entry of images) {
+      if (!entry.isFile() || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}\.ext4$/.test(entry.name)) continue;
+      const image = await fs.lstat(diskRoot+'/'+entry.name).catch(error => {if (error.code !== 'ENOENT') throw error;});
+      if (!image?.isFile()) continue;
+      if (image.size % (1024 ** 2) === 0 && image.size % (1024 ** 3) !== 0) { version = 7; break; }
+      version = Math.max(version, 4);
+    }
   }
   process.stdout.write(String(version)+"\n");
 } else if (operation === 'replacement-data-version') {
@@ -955,7 +962,7 @@ case "$action" in
       network_data_version="$(release_plan "$old_system_image" network-data-version 2>>"$log_file")" || fail "Cannot verify network policy compatibility; nothing was replaced"
       case "$network_data_version" in 0|2) ;; *) fail "Invalid network policy compatibility state; nothing was replaced" ;; esac
       resource_data_version="$(release_plan "$old_system_image" resource-data-version 2>>"$log_file")" || fail "Cannot verify resource policy compatibility; nothing was replaced"
-      case "$resource_data_version" in 0|1|2|3|4|5|6) ;; *) fail "Resource settings require a newer installer; nothing was replaced" ;; esac
+      case "$resource_data_version" in 0|1|2|3|4|5|6|7) ;; *) fail "Resource settings require a newer installer; nothing was replaced" ;; esac
       replacement_data_version="$(release_plan "$old_system_image" replacement-data-version 2>>"$log_file")" || fail "Cannot verify pending workspace replacement compatibility; nothing was replaced"
       case "$replacement_data_version" in 0|10) ;; *) fail "Pending workspace replacement state requires a newer installer; nothing was replaced" ;; esac
       plan_operation=plan; if [ "$action" = rollback ]; then plan_operation=rollback-plan; fi
@@ -1157,7 +1164,7 @@ UPDATER_TMPFILES
     if [ "$installed" -eq 1 ] && [ "${resource_data_version:-0}" -gt 0 ]; then
       resource_system_version="$(docker image inspect --format '{{index .Config.Labels "org.kintsugi.system-version"}}' "$system_image")"
       required_resource_system=3
-      if [ "$resource_data_version" -ge 6 ]; then required_resource_system=10; elif [ "$resource_data_version" -ge 5 ]; then required_resource_system=9; elif [ "$resource_data_version" -ge 4 ]; then required_resource_system=8; elif [ "$resource_data_version" -ge 3 ]; then required_resource_system=5; elif [ "$resource_data_version" -ge 2 ]; then required_resource_system=4; fi
+      if [ "$resource_data_version" -ge 7 ]; then required_resource_system=13; elif [ "$resource_data_version" -ge 6 ]; then required_resource_system=10; elif [ "$resource_data_version" -ge 5 ]; then required_resource_system=9; elif [ "$resource_data_version" -ge 4 ]; then required_resource_system=8; elif [ "$resource_data_version" -ge 3 ]; then required_resource_system=5; elif [ "$resource_data_version" -ge 2 ]; then required_resource_system=4; fi
       [[ "$resource_system_version" =~ ^[0-9]+$ ]] && [ "$resource_system_version" -ge "$required_resource_system" ] || fail "Saved resource limits require resource-aware installation images; nothing was replaced"
       if [ "$(docker inspect --format '{{.State.Running}}' "$system_name")" = true ]; then
         resource_app_version="$(docker exec "$system_name" docker image inspect --format '{{index .Config.Labels "org.kintsugi.resource-policy-version"}}' "$pinned_app")" || fail "Cannot inspect resource reader compatibility; nothing was replaced"

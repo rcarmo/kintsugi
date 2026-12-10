@@ -947,6 +947,20 @@ test("saved workspace resource defaults require System 10 and app reader 6", () 
   }
 });
 
+test("MiB disk state requires System 13 and app reader 7 on update and rollback", () => {
+  for (const action of ["update", "rollback"]) {
+    const args = ["--non-interactive", "--confirm-replace", "--action", action];
+    const saved = { installed: true, resourceDataVersion: 7, finalResourceDataVersion: 7 };
+    for (const target of [{ systemCompatibility: "12", appResourceCompatibility: "7" }, { systemCompatibility: "13", appResourceCompatibility: "6" }]) {
+      const incompatible = run({ ...saved, ...target }, args);
+      expect(incompatible.status).not.toBe(0);
+      expect(incompatible.output).toContain("resource-aware");
+      expect(incompatible.output).not.toContain("DOCKER stop --time 120");
+    }
+    expect(run({ ...saved, systemCompatibility: "13", appResourceCompatibility: "7" }, args).status).toBe(0);
+  }
+});
+
 test("installer rechecks resource compatibility after shutdown and retains the original System when settings changed", () => {
   const result = run({ installed: true, resourceDataVersion: 4, finalResourceDataVersion: 5, systemCompatibility: "8", appResourceCompatibility: "4" }, ["--non-interactive", "--confirm-replace", "--action", "rollback"]);
   expect(result.status).not.toBe(0);
