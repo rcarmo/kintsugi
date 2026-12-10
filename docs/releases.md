@@ -69,15 +69,18 @@ change is pending, update and rollback checks require compatible recovery reader
 Wait for the change to finish before selecting an older App or System that cannot
 recover it.
 
-Kintsugi's Pi Durable 1.8 writer keeps Builtin Agent SQLite journals on schema 2,
-including new stores and imports of older JSONL journals. App-only and paired
-image rollback to the retained App using Pi Durable 1.7 can still read and write
-those journals. This adds no System requirement. A store already opened with
-schema 3 is an exception: Kintsugi 1.8-based Apps still read and write it, but a
-1.7-based App cannot open it. Do not roll back an App with a schema-3 store without
-a compatible backup. Image rollback does not convert or restore journal data.
-See [model catalogue changes](model-update-sync.md#removed-in-pi-ai-180) before
-upgrading saved model selections.
+Kintsugi's Pi Durable 1.8 and 1.9 writers keep Builtin Agent SQLite journals on
+schema 2, including new stores and imports of older JSONL journals. The 1.9 writer
+also keeps `pi.live` at document version 3. Its retry start timestamp is an
+optional field, so the retained 1.8 App can still open and write the journal,
+including after an interrupted retry. Neither change adds a System requirement.
+
+Kintsugi's 1.8 and 1.9 writers can still read and write stores already opened on
+schema 3; an App using Pi Durable 1.7 cannot open them. A `pi.live` version 4
+written by unpatched Pi Durable 1.9 is outside this compatibility guarantee.
+Keep a compatible backup before rolling back. Image rollback does not convert
+or restore journal data. See [model catalogue changes](model-update-sync.md#bundled-catalogue-changes-in-pi-ai-191)
+if a saved selection no longer resolves.
 
 Token telemetry is app-owned and opt-in. It introduces no new System operation or
 compatibility-counter change. Updating source does not enable an exporter or

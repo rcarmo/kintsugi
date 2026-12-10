@@ -1,5 +1,5 @@
 diff --git a/dist/api/openai-completions.js b/dist/api/openai-completions.js
-index add29251fd9bef7ff0b15d151328905548f24f40..b6e158bf9e8739b919efbee7e8d5084b5f99db62 100644
+index add2925..b6e158b 100644
 --- a/dist/api/openai-completions.js
 +++ b/dist/api/openai-completions.js
 @@ -144,6 +144,7 @@ export const stream = (model, context, options) => {
@@ -143,7 +143,7 @@ index add29251fd9bef7ff0b15d151328905548f24f40..b6e158bf9e8739b919efbee7e8d5084b
      if (reason === null)
          return { stopReason: "stop" };
 diff --git a/dist/utils/overflow.js b/dist/utils/overflow.js
-index 505e404bc7e6a1d03dc7fd20a6f0f368eb0b6dba..8d57c147108a48d3a778260a278f35599a290fb9 100644
+index 505e404..8d57c14 100644
 --- a/dist/utils/overflow.js
 +++ b/dist/utils/overflow.js
 @@ -139,16 +139,27 @@ const NON_OVERFLOW_PATTERNS = [
@@ -179,10 +179,10 @@ index 505e404bc7e6a1d03dc7fd20a6f0f368eb0b6dba..8d57c147108a48d3a778260a278f3559
              }
          }
 diff --git a/dist/utils/retry.js b/dist/utils/retry.js
-index 10ac5feffddd8868480fda78440995e11df5c8bc..4d0ef7799e44b5dc375a44b286e8d7930f7ff8ae 100644
+index ddbcc38..e2f8603 100644
 --- a/dist/utils/retry.js
 +++ b/dist/utils/retry.js
-@@ -258,10 +258,20 @@ export async function retryAssistantCall(produce, policy, signal, callbacks) {
+@@ -264,10 +264,20 @@ export async function retryAssistantCall(produce, policy, signal, callbacks) {
   * overflow separately, then apply their own retry budget, backoff, and reporting
   * before restarting the assistant turn.
   */
