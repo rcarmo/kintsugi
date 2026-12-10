@@ -17,7 +17,7 @@ function fakePi() {
   const executions: unknown[][] = [];
   const notices: string[] = [];
   let active: string[] = [];
-  const partial: Pick<ExtensionAPI, "on" | "registerMcpServer" | "getMcpServers" | "registerCommand" | "registerTool" | "registerToolRenderer" | "getAllTools" | "getActiveTools" | "setActiveTools" | "exec"> = {
+  const partial: Pick<ExtensionAPI, "on" | "registerMcpServer" | "getMcpServers" | "registerCommand" | "registerTool" | "registerToolRenderer" | "getAllTools" | "getActiveTools" | "setActiveTools" | "getSettings" | "exec"> = {
     on(name: string, handler: FakeHandler) {
       handlers.set(name, [...(handlers.get(name) ?? []), handler]);
       return () => { handlers.set(name, handlers.get(name)!.filter((entry) => entry !== handler)); };
@@ -30,6 +30,7 @@ function fakePi() {
     getAllTools(): ToolInfo[] { return [...tools.values()].map((tool) => ({ ...tool, exposure: tool.exposure ?? "direct", sourceInfo: { source: "extension", path: "pi-kintsugi", scope: "temporary", origin: "top-level" } })); },
     getActiveTools() { return active; },
     setActiveTools(names: string[]) { active = names; },
+    getSettings() { return {}; },
     async exec(...args: unknown[]) { executions.push(args); return { code: 0, stdout: "", stderr: "", killed: false, truncated: false }; },
   };
   // SAFETY: The protocol integrations under test use only the API members implemented here.
