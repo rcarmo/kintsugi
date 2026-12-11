@@ -14,10 +14,11 @@ function fakePi() {
   const handlers = new Map<string, FakeHandler[]>();
   const tools = new Map<string, ToolDefinition<any, any>>();
   const servers = new Map<string, McpServerConfig>();
+  const pending = new Map<string, ReturnType<ExtensionAPI["getPendingNamespaces"]>[number]>();
   const executions: unknown[][] = [];
   const notices: string[] = [];
   let active: string[] = [];
-  const partial: Pick<ExtensionAPI, "on" | "registerMcpServer" | "getMcpServers" | "registerCommand" | "registerTool" | "registerToolRenderer" | "getAllTools" | "getActiveTools" | "setActiveTools" | "getSettings" | "exec"> = {
+  const partial: Pick<ExtensionAPI, "on" | "registerMcpServer" | "getMcpServers" | "registerCommand" | "registerTool" | "registerToolRenderer" | "getAllTools" | "getActiveTools" | "setActiveTools" | "getSettings" | "registerPendingNamespace" | "getPendingNamespaces" | "exec"> = {
     on(name: string, handler: FakeHandler) {
       handlers.set(name, [...(handlers.get(name) ?? []), handler]);
       return () => { handlers.set(name, handlers.get(name)!.filter((entry) => entry !== handler)); };
@@ -31,6 +32,13 @@ function fakePi() {
     getActiveTools() { return active; },
     setActiveTools(names: string[]) { active = names; },
     getSettings() { return {}; },
+    registerPendingNamespace(namespace, ready) {
+      const entry = { namespace, ready: ready.then(() => undefined) };
+      pending.set(namespace.name, entry);
+      const clear = () => { if (pending.get(namespace.name) === entry) pending.delete(namespace.name); };
+      void entry.ready.then(clear, clear);
+    },
+    getPendingNamespaces() { return [...pending.values()]; },
     async exec(...args: unknown[]) { executions.push(args); return { code: 0, stdout: "", stderr: "", killed: false, truncated: false }; },
   };
   // SAFETY: The protocol integrations under test use only the API members implemented here.
@@ -43,7 +51,7 @@ function fakePi() {
   return { pi, tools, servers, handlers, executions, notices, emit };
 }
 
-function fixture() {
+function fixture(ready: Promise<void>) {
   const identity = { workspaceId: "workspace-a", agentId: "agent-a", instructionDelivery: "system-prompt" as const };
   const token = "secret-token";
   const endpoint = createAgentMcpServer({
@@ -64,7 +72,7 @@ function fixture() {
       }),
     ],
   });
-  const server = Bun.serve({ port: 0, fetch: (request) => endpoint.fetch(request) });
+  const server = Bun.serve({ port: 0, async fetch(request) { await ready; return endpoint.fetch(request); } });
   cleanup.push(async () => { await endpoint.revoke({ workspaceId: identity.workspaceId }); server.stop(true); });
   return {
     url: new URL("/mcp", server.url).href, token, turnSignalCommand: "/session/turn-signal.sh", instructions: "Use present to show interactive work.",
@@ -87,16 +95,23 @@ test("pi-kintsugi registers a native MCP server, and appends full guidance to th
 });
 
 test("Pi native MCP discovers Kintsugi tools and does not duplicate native prompt guidance in their namespace", async () => {
-  const mcp = fixture();
+  const connecting = Promise.withResolvers<void>();
+  const mcp = fixture(connecting.promise);
   const f = fakePi();
   registerPiKintsugi(f.pi, mcp);
   createCodemodeExtension()(f.pi);
   createMcpExtension({ loadConfig: () => ({ servers: [], errors: [] }) })(f.pi);
-  cleanup.push(() => f.emit("session_shutdown"));
+  cleanup.push(() => f.emit("session_shutdown"), () => connecting.resolve());
   await f.emit("session_start");
   await f.emit("before_agent_start");
-  // Pi 0.99.2 connects codemode MCP servers in the background until a script or resource tool needs them.
-  await f.emit("tool_call", { toolName: "codemode", input: { code: "searchTools('present')" } });
+  // Pi 1.10 leaves discovery pending while the first prompt and scripts start.
+  const [discovery] = f.pi.getPendingNamespaces();
+  expect(discovery?.namespace.name).toBe("mcp__kintsugi");
+  expect(f.tools.has("mcp__kintsugi__present")).toBe(false);
+  expect(f.tools.get("codemode")?.reachesTools?.({ code: "searchTools('present')" })).toEqual([]);
+  connecting.resolve();
+  await discovery!.ready;
+  expect(f.pi.getPendingNamespaces()).toEqual([]);
 
   expect(f.notices.filter((message) => message.startsWith("MCP failed"))).toEqual([]);
   expect([...f.tools.keys()].filter((name) => name.startsWith("mcp__"))).toEqual(["mcp__kintsugi__present", "mcp__kintsugi__fail"]);

@@ -77,18 +77,20 @@ does not shrink the disk or restore its old size. Ext4 may leave a small tail
 unused at a block-group boundary; Properties shows that separately from a resize
 that has not completed.
 
-Kintsugi's Pi Durable 1.8 and 1.9 writers keep Builtin Agent SQLite journals on
-schema 2, including new stores and imports of older JSONL journals. The 1.9 writer
-also keeps `pi.live` at document version 3. Its retry start timestamp is an
-optional field, so the retained 1.8 App can still open and write the journal,
-including after an interrupted retry. Neither change adds a System requirement.
+Kintsugi's Pi Durable 1.8 through 1.10 writers keep Builtin Agent SQLite
+journals on schema 2, including new stores and imports of older JSONL journals.
+The 1.9 and 1.10 writers keep `pi.live` at document version 3. They store the
+retry start timestamp as an optional field, so retained 1.8 and 1.9 Apps can
+still open and write the journal, including after an interrupted retry. This
+adds no System requirement.
 
-Kintsugi's 1.8 and 1.9 writers can still read and write stores already opened on
-schema 3; an App using Pi Durable 1.7 cannot open them. A `pi.live` version 4
-written by unpatched Pi Durable 1.9 is outside this compatibility guarantee.
-Keep a compatible backup before rolling back. Image rollback does not convert
-or restore journal data. See [model catalogue changes](model-update-sync.md#bundled-catalogue-changes-in-pi-ai-191)
-if a saved selection no longer resolves.
+Kintsugi's 1.8 through 1.10 writers can still read and write stores already
+opened on schema 3; an App using Pi Durable 1.7 cannot open them. A `pi.live`
+version 4 written by unpatched Pi Durable 1.9 or 1.10 is outside this
+compatibility guarantee. Keep a compatible backup before rolling back. Image
+rollback does not convert or restore journal data. See the [1.10.0 model catalogue
+changes](model-update-sync.md#bundled-catalogue-changes-in-pi-ai-1100) if a saved
+selection no longer resolves.
 
 Token telemetry is app-owned and opt-in. It introduces no new System operation or
 compatibility-counter change. Updating source does not enable an exporter or

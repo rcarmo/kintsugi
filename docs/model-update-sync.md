@@ -146,3 +146,39 @@ zai-coding-cn/glm-5.3-highspeed
 ```
 
 </details>
+
+## Bundled catalogue changes in Pi AI 1.10.0
+
+The offline bundled chat catalogue adds 9 provider/model IDs and removes 19
+(1,703 → 1,693). It adds GPT-6.3 Astra on six providers, including OpenAI
+and Codex. The OpenAI and Codex entries do not support thinking `off`.
+The removed IDs are all on OpenRouter and Vercel AI Gateway. Kintsugi does not
+rewrite saved selections; a connected provider may still list an ID that is
+absent from the bundle.
+
+<details>
+<summary>Removed bundled IDs</summary>
+
+```text
+openrouter/openai/gpt-5-mini:batch
+openrouter/openai/gpt-5-nano:batch
+openrouter/openai/gpt-5-pro
+openrouter/openai/gpt-5-pro:batch
+openrouter/openai/gpt-5:batch
+openrouter/openai/o3
+openrouter/openai/o3-pro
+openrouter/openai/o3:batch
+openrouter/tencent/hy3
+vercel-ai-gateway/openai/gpt-5-batch
+vercel-ai-gateway/openai/gpt-5-fast
+vercel-ai-gateway/openai/gpt-5-mini-batch
+vercel-ai-gateway/openai/gpt-5-mini-fast
+vercel-ai-gateway/openai/gpt-5-nano-batch
+vercel-ai-gateway/openai/gpt-5-pro
+vercel-ai-gateway/openai/gpt-5-pro-batch
+vercel-ai-gateway/openai/o3
+vercel-ai-gateway/openai/o3-fast
+vercel-ai-gateway/openai/o3-pro
+```
+
+</details>
