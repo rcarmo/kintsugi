@@ -46,7 +46,7 @@ for (const agent of ["codex", "pi", "agy"] as const) {
     await rm(binary(agent));
     await executable(`${home}/tools/curl`, `printf '%s\n' "$2" >> "$HOME/downloads"
 cat > "$4" <<'INSTALLER'
-set -eu
+${agent === "agy" ? "set -euo pipefail" : "set -eu"}
 if ( : <> /dev/tty ) 2>/dev/null || [ -t 0 ]; then echo unexpected-installer-terminal >&2; exit 1; fi
 case "$PATH" in "${home}/${binDirectories[agent]}":*/tools:/usr/bin:/bin) ;; *) echo "unexpected-installer-path $PATH" >&2; exit 1 ;; esac
 sleep .1

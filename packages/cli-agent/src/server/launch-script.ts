@@ -79,8 +79,8 @@ export function managedCliLaunchScript(options: { agent: keyof typeof managedCli
   const { label, binDirectory, binary, installerUrl } = cli;
   const argumentScript = [...configOverrides.map((file) => `-c "$(cat ${shellQuote(file)})"`), ...args.map(shellQuote)].join(" ");
   // An installer that edits the shell profile in HOME anyway does so in the staging
-  // directory instead, and installs into the real bin directory with --dir.
-  const installer = cli.installerEditsShellProfile ? `env HOME="$staging" sh "$staging/install.sh" --dir "${binDirectory}"` : `sh "$staging/install.sh"`;
+  // directory instead. The Antigravity bootstrapper requires Bash for pipefail.
+  const installer = cli.installerEditsShellProfile ? `env HOME="$staging" bash "$staging/install.sh" --dir "${binDirectory}"` : `sh "$staging/install.sh"`;
   return `set -eu
 failure_message=${shellQuote(`\n${label} failed (exit %s). See the error above.\n`)}
 trap 'code=$?; if [ "$code" -ne 0 ]; then printf "$failure_message" "$code"; fi' EXIT
