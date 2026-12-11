@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { cachedAccountSummaries, codexAccountSummary, fetchAnthropicAccountSummary, fetchOpenAIAccountSummary, fetchRadiusAccountSummary, fetchXaiAccountSummary, providerAccountSummary } from "../../src/server/provider-accounts.ts";
+import { cachedAccountSummaries, codexAccountSummary, fetchAnthropicAccountSummary, fetchAntigravityAccountSummary, fetchOpenAIAccountSummary, fetchRadiusAccountSummary, fetchXaiAccountSummary, providerAccountSummary } from "../../src/server/provider-accounts.ts";
 
 function jwt(claims: Record<string, Record<string, string | boolean>>): string {
   return `header.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.signature`;
@@ -55,6 +55,14 @@ test("Radius accounts show the organization", async () => {
     expect(url).toBe("https://radius.pi.dev/v1/context");
     return Response.json({ ok: true, actor: { principal_id: "p", principal_kind: "user" }, organization: { id: "o", name: "Acme", slug: null, role: "owner" }, scopes: [] });
   })).toBe("Acme");
+});
+
+test("Antigravity accounts show the email from Google userinfo", async () => {
+  expect(await fetchAntigravityAccountSummary("token", async (url, init) => {
+    expect(url).toBe("https://www.googleapis.com/oauth2/v2/userinfo");
+    expect(new Headers(init.headers).get("authorization")).toBe("Bearer token");
+    return Response.json({ email: "someone@example.com" });
+  })).toBe("someone@example.com");
 });
 
 test("one profile lookup serves an access token until it rotates", async () => {

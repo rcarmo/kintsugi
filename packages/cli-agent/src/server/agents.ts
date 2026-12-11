@@ -3,13 +3,12 @@ import { publishWorkspaceAgentBusy, prepareCliAgentConnection, revokeAgentMcp, t
 import { suggestAgentSlug } from "@kintsugi/agent/server/slug-suggestion";
 import { parseModelRef } from "@kintsugi/llm/server";
 import { cliHistoryAgentIds, cliHistoryResetPaths, exportCliHistory } from "./history.ts";
-import { getKintsugiRuntimeContext } from "@kintsugi/core";
 import { agentAttachmentDraftId } from "@kintsugi/prompt/server";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { removeCliResetPaths, resetPathExists, validateCliResetPaths, type CliAgentResetPath } from "./reset-paths.ts";
 import { emptyAgentInput } from "./launch-script.ts";
-import { KintsugiCoreError, createKeyedOperationQueue, shellQuote } from "@kintsugi/core";
+import { KintsugiCoreError, createKeyedOperationQueue, getKintsugiRuntimeContext, shellQuote } from "@kintsugi/core";
 import type { TerminalProcessState } from "@kintsugi/observable-terminal/server";
 import { imageMimeByExtension } from "@kintsugi/shared/file-metadata";
 import { errorMessage, type AgentWorkspaceParameters, type WorkspaceAgentInput } from "@kintsugi/shared";
@@ -56,6 +55,12 @@ function cliSession(workspaceId: string, id: string): CliAgentSession {
 export async function checkedWorkspaceShell(workspaceId: string, command: string, stdin?: string): Promise<void> {
   const result = await execWorkspaceShell(workspaceId, command, { stdin });
   if (result.exitCode !== 0) throw new Error(result.stderr.trim() || result.stdout.trim() || `Command failed (exit ${result.exitCode})`);
+}
+
+const sessionsHomePath = ".local/share/kintsugi-agents";
+
+export function cliSessionHostDirectory(workspaceId: string, id: string): string {
+  return join(getKintsugiRuntimeContext().kintsugiDataDir, "workspaces", workspaceId, "home-local", sessionsHomePath, id);
 }
 
 /** Write private session files in one workspace command, keeping contents off its command line. */
@@ -124,7 +129,7 @@ export function createCliAgents(adapter: CliAgentAdapter, onTitleChanged: (works
         imagePaths.push(path);
       }
       const connection = await prepareCliAgentConnection(workspaceId, id);
-      const sessionDirectory = `/home/agent/.local/share/kintsugi-agents/${id}`;
+      const sessionDirectory = `/home/agent/${sessionsHomePath}/${id}`;
       const turnSignalCommand = `${sessionDirectory}/turn-signal.sh`;
       const launchSession: CliAgentSession = { id, directory: sessionDirectory, turnSignalCommand };
       // $1 is the TurnBoundary the CLI reports.

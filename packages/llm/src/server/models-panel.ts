@@ -1,5 +1,6 @@
 import { disclosureHtml } from "@kintsugi/design-system/disclosure";
 import { connectCustomOpenAIEndpoint, customOpenAIProtocols, customOpenAIDefaults, CustomEndpointInputError, type CustomOpenAIProtocol, type CustomOpenAIEndpointInput } from "./custom-openai-endpoint.ts";
+import { forgetAntigravityModelCatalog } from "./antigravity-models.ts";
 import { availableProviderModels } from "./known-model-provider-incorrectness.ts";
 import { anthropicSubscriptionNotice } from "./subscription.ts";
 import { listAccounts, modelsByDisplayName, providerLabel, providerNamesById, sortByPopularity, type Account } from "./accounts.ts";
@@ -598,7 +599,8 @@ function oauthBrowserRedirectBody(flow: PendingOAuthFlow): string {
 
 function oauthCompleteBody(flow: PendingOAuthFlow): string {
   if (flow.verificationUri) return oauthDeviceCodeBody(flow, true);
-  return `<div class="settings-oauth-card">${oauthStatus("done", `${flow.label} connected`, "Pick the models you want below.")}</div>`;
+  const detail = flow.provider === "antigravity" ? "Antigravity CLI is ready to use." : "Pick the models you want below.";
+  return `<div class="settings-oauth-card">${oauthStatus("done", `${flow.label} connected`, detail)}</div>`;
 }
 
 function canSwitchToBrowserAuth(flow: PendingOAuthFlow): boolean {
@@ -713,6 +715,7 @@ export async function handleModelsRequest(request: Request, url: URL, renderPick
   if (url.pathname === "/models/catalogue/refresh" && request.method === "POST") {
     let feedback: Pick<CustomModelsView, "error" | "status">;
     try {
+      forgetAntigravityModelCatalog();
       const result = await refreshPiModelCatalogue();
       const errors = [...result.errors].map(([provider, error]) => `${provider}: ${error.message}`);
       if (result.aborted) errors.push("Refresh timed out or was interrupted. Try again.");

@@ -1,0 +1,20 @@
+{
+  "name": "@kintsugi/antigravity-agent",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./server": "./src/server/index.ts"
+  },
+  "dependencies": {
+    "@kintsugi/agent": "workspace:*",
+    "@kintsugi/antigravity-cli-agent": "workspace:*",
+    "@kintsugi/builtin-agent": "workspace:*",
+    "@kintsugi/cli-agent": "workspace:*",
+    "@kintsugi/core": "workspace:*",
+    "@kintsugi/llm": "workspace:*",
+    "@kintsugi/native-agent": "workspace:*",
+    "@kintsugi/shared": "workspace:*",
+    "@kintsugi/workspace": "workspace:*",
+    "typebox": "^1.0.57"
+  }
+}

@@ -11,14 +11,14 @@
   },
   "dependencies": {
     "@kintsugi/core": "workspace:*",
-    "@kintsugi/observable-terminal": "workspace:*",
-    "@kintsugi/shared": "workspace:*",
-    "@kintsugi/workspace-image": "workspace:*",
-    "typebox": "^1.0.57",
     "@kintsugi/design-system": "workspace:*",
     "@kintsugi/host": "workspace:*",
     "@kintsugi/workspace-templates": "workspace:*",
     "@kintsugi/git-hosting": "workspace:*",
-    "@kintsugi/workspace-helper": "workspace:*"
+    "@kintsugi/observable-terminal": "workspace:*",
+    "@kintsugi/shared": "workspace:*",
+    "@kintsugi/workspace-helper": "workspace:*",
+    "@kintsugi/workspace-image": "workspace:*",
+    "typebox": "^1.0.57"
   }
 }

@@ -11,6 +11,9 @@ import type { CliModelSettings, createCliModelSettings } from "@kintsugi/cli-age
 
 export interface NativeAgentRecord { id: string; title: string; model?: string; thinkingLevel?: string }
 
+export type NativeAgentSendMode = "send" | "steer" | "followUp";
+export type NativeAgentSendResult = void | { submissionId?: string };
+
 /** A harness that runs in the workspace and renders into Kintsugi's own transcript and composer. */
 export interface NativeAgentRuntime {
   readonly workspaceId: string;
@@ -28,7 +31,9 @@ export interface NativeAgentRuntime {
   readonly presentation: ReturnType<typeof createLivePresentation>;
   refreshCompletionCatalog(): Promise<void>;
   reconnect(): Promise<void>;
-  send(input: WorkspaceAgentInput, requestId: string): Promise<void>;
+  send(input: WorkspaceAgentInput, requestId: string, options?: { mode?: NativeAgentSendMode }): Promise<NativeAgentSendResult>;
+  cancelQueuedInput?(submissionId: string): Promise<boolean>;
+  steerQueuedInput?(submissionId: string): Promise<boolean>;
   stop(): Promise<void>;
   configure(parameters: { model?: string; thinkingLevel?: string }): Promise<void>;
   rename(title: string): Promise<void>;
@@ -171,10 +176,11 @@ export function createNativeAgents<Record extends NativeAgentRecord, Runtime ext
       store().remove(workspaceId, agentId);
     });
   }
-  async function rename(runtime: Runtime, title: string) {
+  async function rename(runtime: Runtime, title: string, expectedTitle?: string) {
     const workspaceNamed = await serialize(runtime.workspaceId, async () => {
       store().get(runtime.workspaceId, runtime.agentId);
       const previousTitle = runtime.record.title;
+      if (expectedTitle !== undefined && expectedTitle !== previousTitle) return false;
       await runtime.rename(title);
       // Like other Agents, an unnamed Workspace (or one still named after this Agent) follows the Agent's name.
       const workspaceTitle = await getWorkspaceTitle(runtime.workspaceId);

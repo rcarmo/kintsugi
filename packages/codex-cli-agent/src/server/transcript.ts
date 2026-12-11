@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { basename, isAbsolute, join, normalize } from "node:path";
 import { getKintsugiRuntimeContext } from "@kintsugi/core";
-import { loadNativeTranscriptFiles, loadNativeTranscriptImage, nativeImageTypes, nativeJsonlRows, nativeSessionFiles, nativeTimestamp, readCliResetFile, type CliAgentResetPath, type CliAgentSession } from "@kintsugi/cli-agent/server";
+import { cliSessionHostDirectory, loadNativeTranscriptFiles, loadNativeTranscriptImage, nativeImageTypes, nativeJsonlRows, nativeSessionFiles, nativeTimestamp, readCliResetFile, type CliAgentResetPath, type CliAgentSession } from "@kintsugi/cli-agent/server";
 import type { TranscriptRecord } from "@kintsugi/agent/server/transcript";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
@@ -100,7 +100,7 @@ export function codexTranscriptRecords(jsonl: string, fallbackPrefix = "codex"):
 }
 
 function sessionDirectory(workspaceId: string, sessionId: string): string {
-  return join(getKintsugiRuntimeContext().kintsugiDataDir, "workspaces", workspaceId, "home-local", ".local", "share", "kintsugi-agents", sessionId, "codex", "sessions");
+  return join(cliSessionHostDirectory(workspaceId, sessionId), "codex", "sessions");
 }
 const codexResetMetadataSchema = Type.Object({ id: Type.String(), transcript: Type.String(), private: Type.Optional(Type.Boolean()) });
 const codexNativeId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

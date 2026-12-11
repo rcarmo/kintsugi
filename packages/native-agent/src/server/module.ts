@@ -1,3 +1,4 @@
+import { registerAgentToolPresentations, type AgentToolPresentation } from "@kintsugi/agent/server";
 import type { KintsugiEventBus, JsonObject } from "@kintsugi/core";
 import type { WorkspaceAgentSettings, WorkspaceModule } from "@kintsugi/shared";
 import type { createCliModelSettings } from "@kintsugi/cli-agent/server";
@@ -17,6 +18,7 @@ export function createNativeAgentModule<Runtime extends NativeAgentRuntime>(opti
   requireSetup(): Promise<void>;
   settings: ReturnType<typeof createCliModelSettings>;
   openApiPaths: Record<string, JsonObject>;
+  toolPresentations?: ReadonlyMap<string, AgentToolPresentation>;
 }): WorkspaceModule {
   const { channelName } = options.rendering;
   let events: KintsugiEventBus;
@@ -46,6 +48,7 @@ export function createNativeAgentModule<Runtime extends NativeAgentRuntime>(opti
     id: options.id,
     initialize(context) {
       events = context.events;
+      if (options.toolPresentations) registerAgentToolPresentations(options.toolPresentations);
       context.events.on("kintsugi_host_stopping", () => agents.disposeAll());
       context.events.on("workspace_deleting", ({ workspaceId }) => agents.disposeWorkspace(workspaceId));
       context.events.on("workspace_agent_turn_finished", ({ workspaceId, agentId }) => {

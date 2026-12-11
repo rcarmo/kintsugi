@@ -49,6 +49,10 @@
 .status-list__marker > svg { display: block; width: 12px; height: 12px; stroke-width: 2.5; }
 .status-list__item[data-status="warning"] .status-list__marker { border-color: var(--warning); color: var(--warning); }
 .status-list__item[data-status="failed"] .status-list__marker { border-color: var(--danger); color: var(--danger); }
+.status-list__item[data-status="skipped"] { color: var(--text-muted); }
+.status-list__item[data-status="skipped"] .status-list__marker { border-style: dashed; border-color: var(--line-strong); color: var(--text-faint); }
+.status-list__item[data-status="skipped"] > :not(.status-list__marker) { text-decoration: line-through; }
+.status-list__item[data-status="paused"] .status-list__marker { border-color: var(--line-strong); border-top-color: var(--accent); color: transparent; }
 .status-list__item[aria-busy="true"] .status-list__marker { border-color: var(--line-strong); border-top-color: var(--accent); color: transparent; animation: status-list-marker-spin 750ms linear infinite; }
 /* Dense progress histories retain the same semantic markers and states. */
 .status-list--compact { gap: 4px; margin-block: 0; }

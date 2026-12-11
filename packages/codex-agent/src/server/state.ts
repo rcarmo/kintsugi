@@ -1,9 +1,17 @@
+import { isAgentStepsFinished, type AgentStep } from "@kintsugi/agent/server/steps";
 import type {
   Turn,
   ThreadItem,
   ThreadTokenUsageUpdatedNotification,
+  TurnPlanStepStatus,
 } from "../protocol.ts";
 import type { CodexNotification } from "./protocol.ts";
+
+function mapCodexStepStatus(status: TurnPlanStepStatus): AgentStep["status"] {
+  if (status === "inProgress") return "in_progress";
+  if (status === "completed") return "done";
+  return "pending";
+}
 
 /** A projection of Codex's native state. Final item snapshots replace streamed deltas. */
 export class CodexState {
@@ -13,13 +21,16 @@ export class CodexState {
   readonly itemStarts = new Map<string, number>();
   private reviewTurnId?: string;
   private readonly reviewWorkerTurns = new Set<string>();
+  private plan?: { turnId: string; steps: AgentStep[] };
   usage?: ThreadTokenUsageUpdatedNotification["tokenUsage"];
   readonly notices: string[] = [];
   get activeTurn() { return this.turns.findLast(turn => turn.status === "inProgress"); }
+  get currentSteps(): readonly AgentStep[] { return this.plan?.steps ?? []; }
   hydrate(turns: Turn[]) {
     this.completedItems.clear();
     this.reviewTurnId = undefined;
     this.reviewWorkerTurns.clear();
+    this.plan = undefined;
     this.turns.splice(0, this.turns.length, ...turns);
     for (const turn of turns) if (turn.status !== "inProgress") for (const item of turn.items) this.completedItems.add(item.id);
   }
@@ -62,6 +73,9 @@ export class CodexState {
       case "turn/started": case "turn/completed": {
         const { turn } = notification.params;
         this.upsertTurn(turn);
+        if (notification.method === "turn/started" && !this.reviewTurnId && this.plan && this.plan.turnId !== turn.id && isAgentStepsFinished(this.plan.steps)) {
+          this.plan = undefined;
+        }
         // Inline review workers start their own turns in this thread, but Codex
         // closes the owning review turn rather than emitting worker completions.
         if (notification.method === "turn/started" && this.reviewTurnId && turn.id !== this.reviewTurnId) this.reviewWorkerTurns.add(turn.id);
@@ -80,6 +94,12 @@ export class CodexState {
         if (notification.method === "turn/completed") for (const item of this.turn(turn.id).items) this.completedItems.add(item.id);
         break;
       }
+      case "turn/plan/updated":
+        this.plan = {
+          turnId: notification.params.turnId,
+          steps: notification.params.plan.map(entry => ({ title: entry.step, status: mapCodexStepStatus(entry.status) })),
+        };
+        break;
       case "item/started": case "item/completed": {
         const { turnId, item } = notification.params;
         // Review mode precedes turn/started. Its turnId is canonical; the

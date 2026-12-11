@@ -16,6 +16,42 @@ async function setup() {
   return { registry, attentionStore };
 }
 
+test("deletions remain discoverable after their container has already been removed", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "workspace-deletion-orphans-"));
+  try {
+    const store = createFileWorkspaceDeletionStore(join(directory, "deletions.json"));
+    await store.save({
+      interrupted: { status: "deleting", forced: true },
+      failed: { status: "failed", forced: true, operation: "deleting", error: "read-only directory" },
+    });
+    const registry = createWorkspaceRegistry({ deletionStore: store });
+    await registry.seed([{ id: "live", title: "Live workspace" }]);
+    expect(registry.get("interrupted")?.phase).toEqual({ kind: "deletingPhase", busy: true, deletion: { status: "deleting", forced: true } });
+    expect(registry.get("failed")?.phase.kind).toBe("deletingPhase");
+    expect(registry.get("interrupted")?.parked).toBe(true);
+    expect(Object.keys(await store.load()).sort()).toEqual(["failed", "interrupted"]);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test("setting deletion state waits for durable storage", async () => {
+  const committed = Promise.withResolvers<void>();
+  let block = false;
+  const registry = createWorkspaceRegistry({ deletionStore: {
+    async load() { return {}; },
+    async save() { if (block) await committed.promise; },
+  } });
+  await registry.seed([{ id: "workspace", title: null }]);
+  block = true;
+  let complete = false;
+  const pending = registry.setDeletion("workspace", { status: "deleting", forced: true }).then(() => { complete = true; });
+  expect(registry.get("workspace")?.phase.kind).toBe("deletingPhase");
+  await Promise.resolve();
+  expect(complete).toBe(false);
+  committed.resolve();
+  await pending;
+  expect(complete).toBe(true);
+});
+
 describe("phase-owned workspace activity", () => {
   test("provisioning is busy only while working and requests attention for decisions and failure", async () => {
     const { registry } = await setup();

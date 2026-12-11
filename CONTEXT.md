@@ -129,7 +129,7 @@ The feature for inspecting the active Agent’s Subagents, their activity, and t
 _Avoid_: Delegation dashboard, child-agent view
 
 **Agent type**:
-The coding-agent implementation an Agent uses: Builtin, Claude Code, Codex, or Pi. An Agent type is distinct from the Model provider supplying its models.
+The coding-agent implementation an Agent uses: Builtin, Claude Code, Codex, Pi, or Antigravity. An Agent type is distinct from the Model provider supplying its models.
 _Avoid_: Agent provider, agent backend
 
 **Model provider**:

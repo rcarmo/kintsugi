@@ -5,7 +5,7 @@ import { resolveNewWorkspaceAgentModel } from "@kintsugi/agent/server/model-stat
 import { cheapestAvailableProviderModel, claudeCodeHeaders, createPiModelRuntime, type ModelRef } from "@kintsugi/llm/server";
 import { listWorkspaceAgents, setWorkspaceAgentTitle, untitledAgentTitle, type WorkspaceAgentInfo } from "./agent-store.ts";
 import { throttleProviderModels } from "./provider-throttle.ts";
-import { agentTitleRequestOptions, normalizeSlug, promptFor, textFromResponse } from "@kintsugi/agent/server/slug-suggestion";
+import { agentTitleRequestOptions, normalizeSlug, promptFor, textFromResponse, titleModel } from "@kintsugi/agent/server/slug-suggestion";
 import { assertBuiltinWorkspaceAgentGeneration, builtinWorkspaceAgentGeneration, serializeBuiltinWorkspaceAgentReset } from "./builtin-agent-reset-storage.ts";
 
 export function createAutomaticWorkspaceNamingGate() {
@@ -101,10 +101,9 @@ function suggestAgentTitle(agent: { workspaceId: string; agentId?: string }, use
         if (currentAgent.title !== untitledAgentTitle) return true;
       } else if (await getWorkspaceTitle(agent.workspaceId) !== null) return true;
       if (!titleModelRef && !agent.agentId) titleModelRef = await resolveNewWorkspaceAgentModel();
-      if (!titleModelRef) return fail(undefined, "agent model is not selected");
       const runtime = throttleProviderModels(await createPiModelRuntime());
-      const model = await cheapestAvailableProviderModel(runtime, titleModelRef.provider);
-      if (!model) return fail(titleModelRef, "provider has no models available");
+      const model = await titleModel(runtime, titleModelRef);
+      if (!model) return fail(titleModelRef, "no connected model can name it");
       titleModelRef = { provider: model.provider, id: model.id };
       if (!(await runtime.checkAuth(model.provider))) return fail(titleModelRef, "model authentication is not configured");
       const response = await runtime.completeSimple(model, {

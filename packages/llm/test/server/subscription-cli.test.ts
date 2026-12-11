@@ -138,10 +138,11 @@ test("Codex placeholders use legacy OAuth when both OpenAI subscriptions are con
 test("a nested installation's Pi gets subscription placeholders the parent's proxy keeps current", async () => {
   const codexToken = `header.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "account-123" } })).toString("base64url")}.signature`;
   // SAFETY: registerSubscriptionCli only calls getAuth on the runtime.
-  registerSubscriptionCli(async () => ({ getAuth: async (provider: string) => ({ source: "OAuth", auth: { apiKey: provider === "anthropic" ? "sk-ant-oat01-real" : codexToken } }) }) as any);
+  registerSubscriptionCli(async () => ({ getAuth: async (provider: string) => ({ source: "OAuth", auth: { apiKey: provider === "anthropic" ? "sk-ant-oat01-real" : provider === "antigravity" ? "ya29.real-antigravity" : codexToken } }) }) as any);
   const seeded = seededPiAuth({
     anthropic: { type: "oauth", access: "sk-ant-oat01-real", refresh: "real-refresh", expires: 1 },
     "openai-codex": { type: "oauth", access: codexToken, refresh: "real-refresh", expires: 1, accountId: "account-123" },
+    antigravity: { type: "oauth", access: "ya29.real-antigravity", refresh: "real-refresh", expires: 1 },
     xai: { type: "oauth", access: "xai-access", refresh: "xai-refresh", expires: 1 },
     openai: { type: "api_key", key: "sk-openai" },
   });
@@ -149,11 +150,12 @@ test("a nested installation's Pi gets subscription placeholders the parent's pro
   expect(seeded).toEqual({
     anthropic: { type: "oauth", access: expect.stringContaining("sk-ant-oat"), refresh: "", expires: 4070908800000 },
     "openai-codex": { type: "oauth", access: expect.any(String), refresh: "", expires: 4070908800000, accountId: "kintsugi-subscription-codex-account" },
+    antigravity: { type: "oauth", access: expect.stringContaining("antigravity"), refresh: "", expires: 4070908800000 },
     xai: { type: "oauth", access: "xai-access", refresh: "xai-refresh", expires: 1 },
     openai: { type: "api_key", key: "sk-openai" },
   });
-  // SAFETY: The equality check above proves both subscriptions carry string access tokens.
-  const { anthropic, "openai-codex": codex } = seeded as Record<"anthropic" | "openai-codex", { access: string }>;
+  // SAFETY: The equality check above proves all three subscriptions carry string access tokens.
+  const { anthropic, "openai-codex": codex, antigravity } = seeded as Record<"anthropic" | "openai-codex" | "antigravity", { access: string }>;
 
   const context = await createWorkspaceSecretContext("nested-pi-seed-test");
   // SAFETY: The workspace secret context always returns a rewritten Request for matched hosts.
@@ -163,4 +165,45 @@ test("a nested installation's Pi gets subscription placeholders the parent's pro
   const codexRequest = await context.hooks.onRequest!(new Request("https://chatgpt.com/backend-api/codex/responses", { headers: { authorization: `Bearer ${codex.access}`, "chatgpt-account-id": codexAccountId(codex.access) } })) as Request;
   expect(codexRequest.headers.get("authorization")).toBe(`Bearer ${codexToken}`);
   expect(codexRequest.headers.get("chatgpt-account-id")).toBe("account-123");
+  // SAFETY: The workspace secret context always returns a rewritten Request for matched hosts.
+  const antigravityRequest = await context.hooks.onRequest!(new Request("https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary", { headers: { authorization: `Bearer ${antigravity.access}` } })) as Request;
+  expect(antigravityRequest.headers.get("authorization")).toBe("Bearer ya29.real-antigravity");
+});
+
+test("Antigravity CLI receives placeholder credentials and proxy swaps tokens only for Google Antigravity hosts", async () => {
+  const file = subscriptionCliFiles().find((entry) => entry.provider === "antigravity")!;
+  expect(file.path).toBe(".gemini/antigravity-cli/antigravity-oauth-token");
+  const auth = JSON.parse(file.content);
+  expect(auth.token.access_token).toBe(file.marker);
+  expect(auth.token.refresh_token).toBe("");
+  expect(auth.auth_method).toBe("consumer");
+  expect(Date.parse(auth.token.expiry)).toBeGreaterThan(Date.now());
+
+  // SAFETY: registerSubscriptionCli only calls getAuth on the runtime.
+  registerSubscriptionCli(async () => ({ getAuth: async () => ({ source: "OAuth", auth: { apiKey: "ya29.real-token" } }) }) as any);
+  const context = await createWorkspaceSecretContext("antigravity-proxy-test");
+  for (const host of ["daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com", "aicode.googleapis.com", "www.googleapis.com"]) {
+    // SAFETY: The workspace secret context always returns a rewritten Request for matched hosts.
+    const rewritten = await context.hooks.onRequest!(new Request(`https://${host}/v1internal:loadCodeAssist`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${file.marker}` },
+    })) as Request;
+    expect(rewritten.headers.get("authorization")).toBe("Bearer ya29.real-token");
+  }
+  await expect(context.hooks.onRequest!(new Request("https://example.com/", {
+    headers: { authorization: `Bearer ${file.marker}` },
+  }))).rejects.toThrow("not allowed for host");
+
+  forgetSubscriptionInference("antigravity");
+  const inference = new Request("https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent", {
+    method: "POST",
+    headers: { authorization: "Bearer ya29.real-token" },
+  });
+  await context.hooks.onResponse!(new Response("error", { status: 429 }), inference);
+  expect(providersInLastInferenceWindow()).toEqual([]);
+  await context.hooks.onResponse!(new Response("ok"), new Request(inference.url, { method: "POST", headers: { authorization: "Bearer other-token" } }));
+  expect(providersInLastInferenceWindow()).toEqual([]);
+  await context.hooks.onResponse!(new Response("ok"), inference);
+  expect(providersInLastInferenceWindow()).toContain("antigravity");
+  forgetSubscriptionInference("antigravity");
 });

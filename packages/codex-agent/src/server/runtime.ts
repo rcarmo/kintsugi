@@ -4,7 +4,7 @@ import { workspaceRoot } from "@kintsugi/workspace";
 import { createLivePresentation, type WorkspaceAgentInput } from "@kintsugi/shared";
 import { parseModelRef, setAgentModelPreference } from "@kintsugi/llm/server";
 import { publishWorkspaceAgentBusy } from "@kintsugi/agent/server";
-import { createNativeAgents } from "@kintsugi/native-agent/server";
+import { createNativeAgents, type NativeAgentSendMode } from "@kintsugi/native-agent/server";
 import { renderWorkspaceCompletionCatalog } from "@kintsugi/agent/server/completion-catalog";
 import type {
   UserInput,
@@ -125,11 +125,11 @@ export class CodexRuntime {
       throw error;
     }
   }
-  async send(input: WorkspaceAgentInput, requestId: string, skill?: Pick<SkillMetadata, "name" | "path">) {
+  async send(input: WorkspaceAgentInput, requestId: string, options?: { mode?: NativeAgentSendMode; skill?: Pick<SkillMetadata, "name" | "path"> }) {
     return this.serialize(this.agentId, async () => {
       this.assertOpen();
       const parts: UserInput[] = [{ type: "text", text: [input.text, ...input.attachmentNotes].filter(Boolean).join("\n\n"), text_elements: [] }, ...input.images.map(image => ({ type: "image" as const, url: `data:${image.mimeType};base64,${image.data}` }))];
-      if (skill) parts.push({ type: "skill", name: skill.name, path: skill.path });
+      if (options?.skill) parts.push({ type: "skill", name: options.skill.name, path: options.skill.path });
       const digest = createHash("sha256").update(JSON.stringify(parts)).digest("hex");
       if (this.record.commandSubmissions?.some(entry => entry.id === requestId)) throw invalidArguments("This request ID was already used for a command");
       const previous = this.record.submissions.find(entry => entry.id === requestId);
@@ -172,7 +172,7 @@ export class CodexRuntime {
       const matches = inventory.data.flatMap(entry => entry.skills).filter(skill => skill.enabled && skill.name === command.name && (!command.path || skill.path === command.path));
       if (matches.length !== 1) throw invalidArguments(matches.length ? "More than one enabled skill has that name" : "Choose an enabled Codex skill");
       const skill = matches[0]!;
-      await this.send({ text: `Use the ${skill.name} skill.`, images: [], attachmentNotes: [] }, requestId, skill);
+      await this.send({ text: `Use the ${skill.name} skill.`, images: [], attachmentNotes: [] }, requestId, { skill });
       return { kind: "done", message: `Using ${skill.name}.` };
     }
     return this.serialize(this.agentId, async () => {

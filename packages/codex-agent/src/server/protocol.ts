@@ -34,6 +34,7 @@ export interface Requests {
 interface Notifications {
   "turn/started": Protocol.TurnStartedNotification;
   "turn/completed": Protocol.TurnCompletedNotification;
+  "turn/plan/updated": Protocol.TurnPlanUpdatedNotification;
   "item/started": Protocol.ItemStartedNotification;
   "item/completed": Protocol.ItemCompletedNotification;
   "item/agentMessage/delta": Protocol.AgentMessageDeltaNotification;
@@ -48,6 +49,7 @@ export type CodexNotification = { [M in keyof Notifications]: { method: M; param
 const notifications = {
   "turn/started": true,
   "turn/completed": true,
+  "turn/plan/updated": true,
   "item/started": true,
   "item/completed": true,
   "item/agentMessage/delta": true,

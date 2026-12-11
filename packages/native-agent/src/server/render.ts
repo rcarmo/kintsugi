@@ -3,6 +3,7 @@ import { renderIdleSeparator, renderLazyTranscriptEntry, renderTranscriptItem } 
 import { ids, type AgentRenderContext } from "@kintsugi/agent/server/render-context";
 import type { TranscriptItem } from "@kintsugi/agent/server/transcript";
 import { renderBackgroundActivities, type BackgroundActivity } from "@kintsugi/agent/server/background-activity";
+import { renderAgentSteps, type AgentStep } from "@kintsugi/agent/server/steps";
 import { renderAgentPane, renderAgentPaneComposerFooter, renderPromptActions, type AgentStatsView } from "@kintsugi/builtin-agent/server/render-composer";
 import { escapeHtml, liveCollection, type LiveRegion } from "@kintsugi/shared";
 import type { NativeAgentRuntime } from "./agents.ts";
@@ -12,7 +13,9 @@ export function createNativeAgentRendering<Runtime extends NativeAgentRuntime>(o
   channelName: string;
   /** Path segment under the workspace for this Agent type's routes, such as `codex-agents`. */
   routeSegment: string;
+  busyMode?: "steer" | "followUp";
   transcript(runtime: Runtime): TranscriptItem[];
+  steps?(runtime: Runtime): readonly AgentStep[];
   stats(runtime: Runtime): AgentStatsView;
   /** Work the harness runs beside the conversation, shown in a bar above it. */
   background?: {
@@ -61,8 +64,9 @@ export function createNativeAgentRendering<Runtime extends NativeAgentRuntime>(o
     return [
       transcriptRegion(ctx, runtime),
       { target: ids.background(ctx), html: renderBackgroundActivities(ctx, options.background?.activities(runtime) ?? []) },
-      { target: ids.actions(ctx), html: renderPromptActions(ctx, runtime.isTurnRunning, runtime.isBusy) },
-      { target: ids.stats(ctx), html: renderAgentPaneComposerFooter(ctx, options.stats(runtime)) },
+      { target: ids.steps(ctx), html: renderAgentSteps(ctx, options.steps?.(runtime) ?? [], runtime.isTurnRunning) },
+      { target: ids.actions(ctx), html: renderPromptActions(ctx, runtime.isTurnRunning, runtime.isBusy, options.busyMode) },
+      { target: ids.stats(ctx), html: renderAgentPaneComposerFooter(ctx, options.stats(runtime)), morph: false },
       { target: ids.completionCatalog(ctx), html: runtime.completionCatalog },
     ];
   }

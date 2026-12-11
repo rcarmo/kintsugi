@@ -7,13 +7,17 @@
   height: 100%; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto;
   background: var(--bg); position: relative; container-type: inline-size;
 }
-/* Background activity: a fixed bar above the transcript, and drill-in pages over the whole pane. */
-.agent-composer-pane { grid-template-rows: auto minmax(0, 1fr) auto; }
+/* Background activity: a fixed bar above the transcript, and drill-in pages over the whole pane.
+   Agent steps: a fixed bar docked right above the composer. */
+.agent-composer-pane { grid-template-rows: auto minmax(0, 1fr) auto auto; }
 .agent-background { max-height: 40vh; overflow-y: auto; padding: 4px var(--agent-inline-gutter); border-bottom: 1px solid var(--line); }
-.agent-background:empty { padding: 0; border: 0; }
+.agent-steps { max-height: 35vh; overflow-y: auto; padding: 4px var(--agent-inline-gutter); border-top: 1px solid var(--line); }
+.agent-background:empty, .agent-steps:empty { padding: 0; border: 0; }
+.agent-steps-list { padding: 4px 0; }
+.agent-steps-tool-detail { padding: 6px 10px; }
 /* Leave room for the pane's notification control, which sits over its top edge. */
 .agent-composer-pane:has(> .agent-body-controls) > .agent-background { padding-inline-end: calc(var(--agent-inline-gutter) + 44px); }
-.agent-background-meta { color: var(--text-faint); font-size: var(--text-code); white-space: nowrap; }
+.agent-background-meta, .agent-steps-meta { color: var(--text-faint); font-size: var(--text-code); white-space: nowrap; }
 .agent-background-activity { padding-inline-start: calc(var(--agent-background-depth) * 20px); }
 .agent-background-chevron { display: inline-flex; color: var(--text-faint); }
 /* A finished activity's answer takes the room its name leaves, cut short to one line. */

@@ -10,12 +10,13 @@ export { recordSubscriptionInference, providersInLastInferenceWindow, selectSubs
 export type { ReportedAllowance } from "./subscription-usage.ts";
 export { connectedUsageProviders, getProviderUsageOverview, hasUsageLimits, providerUsageFrameId, supportedUsageProviders, type ProviderUsageOverview } from "./provider-usage.ts";
 
-export { installSubscriptionCli, installCodexSubscriptionAuth, installClaudeSubscriptionAuth } from "./subscription-cli.ts";
+export { installSubscriptionCli, installCodexSubscriptionAuth, installClaudeSubscriptionAuth, installAntigravitySubscriptionAuth } from "./subscription-cli.ts";
 export { renderSharedComposerSelections, renderLaunchModelSettings, renderReadOnlyLaunchModelSettings, modelThinkingLevels, type ComposerModelOption } from "./model-picker.ts";
 export { modelUnavailableReason, providerAvailability } from "./provider-availability.ts";
 export { anthropicSubscriptionUnavailableReason, requireProviderSubscription, usesProviderSubscription } from "./subscription.ts";
 
 export { availableProviderModels, cheapestAvailableProviderModel } from "./known-model-provider-incorrectness.ts";
+export { getAntigravityModelCatalog } from "./antigravity-models.ts";
 export { codexAccountId } from "./codex-token.ts";
 
 export { tokenTelemetry, type TelemetryCounter, type TelemetrySnapshotSource } from "./token-telemetry.ts";

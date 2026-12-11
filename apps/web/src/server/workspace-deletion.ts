@@ -25,16 +25,16 @@ export function createWorkspaceDeletion(options: {
     return entry.phase.deletion.status === "blocked" || entry.phase.deletion.status === "failed";
   }
 
-  function setState(id: string, state: WorkspaceDeletionState): void | Promise<void> {
-    registry.setDeletion(id, state);
-    return options.changed(id, state);
+  async function setState(id: string, state: WorkspaceDeletionState): Promise<void> {
+    await registry.setDeletion(id, state);
+    await options.changed(id, state);
   }
 
   async function destroy(id: string, forced: boolean): Promise<string | undefined> {
-    await setState(id, { status: "deleting", forced });
     try {
+      await setState(id, { status: "deleting", forced });
       await options.cancelPreparation(id);
-      await withCommandSignal(AbortSignal.timeout(60_000), () => options.destroy(id));
+      await withCommandSignal(AbortSignal.timeout(30 * 60_000), () => options.destroy(id));
       evidence.delete(id);
       registry.remove(id);
       return undefined;
@@ -47,7 +47,7 @@ export function createWorkspaceDeletion(options: {
   }
 
   function schedule(id: string, forced: boolean): WorkspaceDeletionResult {
-    void destroy(id, forced);
+    void destroy(id, forced).catch(error => console.error(`Could not persist workspace ${id} deletion failure`, error));
     return { deleted: true, blocked: false };
   }
 

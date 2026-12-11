@@ -67,6 +67,7 @@ export async function renderAgentPane(ctx: AgentRenderContext, agent: Pick<Works
         </div>
         ${state.readOnly ? "" : `${renderFloatingStack({ openComposer: renderOpenComposerButton(), followLatest: renderFollowLatestButton('data-agent-pane-target="transcriptEnd" data-action="agent-pane#scrollToTranscriptEnd"') })}${renderTranscriptQuoteAction()}`}
       </div>
+      <div class="agent-steps" id="${ids.steps(ctx)}"></div>
       ${state.readOnly ? '<p class="agent-noticeline">This Agent is read-only. Start a new Agent to continue.</p>' : renderAgentPaneComposer({
         ctx,
         action: agentPath(ctx, "/messages"),

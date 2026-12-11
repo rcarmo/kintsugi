@@ -169,6 +169,11 @@ export function claudeText(content: ClaudeBlock[]): string {
   return content.filter(block => block.type === "text").map(block => block.text ?? "").join("\n");
 }
 
+export function claudeToolResultText(block: ClaudeBlock): string {
+  if (!Array.isArray(block.content)) return block.content ?? "";
+  return block.content.filter(part => part.type === "text").map(part => part.text ?? "").filter(Boolean).join("\n");
+}
+
 function tag(value: string, name: string): string | undefined {
   return value.match(new RegExp(`<${name}>([\\s\\S]*?)</${name}>`))?.[1];
 }

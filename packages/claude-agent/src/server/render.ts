@@ -1,13 +1,20 @@
 import { promptCacheHitPercent } from "@kintsugi/agent/server/prompt-usage";
-import { claudeBackgroundActivities, claudeBackgroundDetail, claudeBackgroundRoute } from "./background.ts";
+import { createAgentStepsToolPresentation } from "@kintsugi/agent/server/steps";
 import { createNativeAgentRendering } from "@kintsugi/native-agent/server";
 import { projectClaudeTranscript } from "./transcript.ts";
 import type { ClaudeRuntime } from "./runtime.ts";
+import { claudeBackgroundActivities, claudeBackgroundDetail, claudeBackgroundRoute } from "./background.ts";
+import { parseClaudeTodoWriteTool, projectClaudeSteps } from "./steps.ts";
+
+export const claudeToolPresentations = new Map([
+  ["TodoWrite", createAgentStepsToolPresentation(parseClaudeTodoWriteTool)],
+]);
 
 export const rendering = createNativeAgentRendering<ClaudeRuntime>({
   channelName: "claude-agent",
   routeSegment: "claude-code-agents",
   transcript: runtime => projectClaudeTranscript(runtime.state, runtime.isTurnRunning),
+  steps: runtime => projectClaudeSteps(runtime.state.rows),
   background: { activities: claudeBackgroundActivities, detail: claudeBackgroundDetail, route: claudeBackgroundRoute, stop: (runtime, activity) => runtime.stopTask(activity.key) },
   stats(runtime) {
     // Claude reports one usage per API message, repeated on each of its content blocks.

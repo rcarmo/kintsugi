@@ -67,3 +67,55 @@ test("inline review mode owns nested worker turns and completes their lifecycle"
   state.receive({ method: "turn/started", params: { threadId: "thread", turn: turn("ordinary") } });
   expect(state.activeTurn?.id).toBe("ordinary");
 });
+
+test("tracks turn/plan/updated steps, keeps finished plans at turn end, and clears them on the next turn", () => {
+  const state = new CodexState();
+  expect(state.currentSteps).toEqual([]);
+
+  state.receive({ method: "turn/started", params: { threadId: "thread", turn: turn("t1") } });
+  state.receive({
+    method: "turn/plan/updated",
+    params: {
+      threadId: "thread",
+      turnId: "t1",
+      explanation: null,
+      plan: [
+        { step: "Inspect code", status: "completed" },
+        { step: "Edit files", status: "inProgress" },
+        { step: "Run tests", status: "pending" },
+      ],
+    },
+  });
+  expect(state.currentSteps).toEqual([
+    { title: "Inspect code", status: "done" },
+    { title: "Edit files", status: "in_progress" },
+    { title: "Run tests", status: "pending" },
+  ]);
+
+  state.receive({ method: "turn/completed", params: { threadId: "thread", turn: { ...turn("t1"), status: "completed" } } });
+  state.receive({ method: "turn/started", params: { threadId: "thread", turn: turn("t2") } });
+  expect(state.currentSteps).toHaveLength(3);
+
+  state.receive({
+    method: "turn/plan/updated",
+    params: {
+      threadId: "thread",
+      turnId: "t2",
+      explanation: null,
+      plan: [
+        { step: "Inspect code", status: "completed" },
+        { step: "Edit files", status: "completed" },
+        { step: "Run tests", status: "completed" },
+      ],
+    },
+  });
+  state.receive({ method: "turn/completed", params: { threadId: "thread", turn: { ...turn("t2"), status: "completed" } } });
+  expect(state.currentSteps).toEqual([
+    { title: "Inspect code", status: "done" },
+    { title: "Edit files", status: "done" },
+    { title: "Run tests", status: "done" },
+  ]);
+
+  state.receive({ method: "turn/started", params: { threadId: "thread", turn: turn("t3") } });
+  expect(state.currentSteps).toEqual([]);
+});

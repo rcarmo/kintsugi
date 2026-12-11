@@ -105,7 +105,7 @@ export interface WorkspaceRegistry {
   startProvisioning(id: string): void;
   setProvisioningState(id: string, status: "working" | "waiting" | "failed", error?: string): void;
   startRunning(id: string): void;
-  setDeletion(id: string, deletion: WorkspaceDeletionState): void;
+  setDeletion(id: string, deletion: WorkspaceDeletionState): Promise<void>;
   cancelDeletion(id: string): void;
   setWarning(id: string, kind: WorkspaceWarningKind, message?: string): void;
   setImageOutdated(id: string, outdated: boolean): void;
@@ -148,7 +148,8 @@ export function createWorkspaceRegistry(options: WorkspaceRegistryOptions = {}):
   }
   function persistAttention(): void { void options.attentionStore?.save(attention).catch((error) => console.error("could not persist workspace attention", error)); }
   function persistActivity(): void { void options.activityStore?.save(activity).catch((error) => console.error("could not persist workspace activity", error)); }
-  function persistDeletions(): void { void options.deletionStore?.save(deletions).catch((error) => console.error("could not persist workspace deletion", error)); }
+  function saveDeletions(): Promise<void> { return options.deletionStore?.save({ ...deletions }) ?? Promise.resolve(); }
+  function persistDeletions(): void { void saveDeletions().catch((error) => console.error("could not persist workspace deletion", error)); }
   function visible(id: string, surfaceKey?: string): boolean {
     return [...visibility.values()].some((value) => value.workspaceId === id && (surfaceKey === undefined || value.surfaceKeys.includes(surfaceKey)));
   }
@@ -189,6 +190,12 @@ export function createWorkspaceRegistry(options: WorkspaceRegistryOptions = {}):
       attention = await options.attentionStore?.load() ?? attention;
       deletions = await options.deletionStore?.load() ?? {};
       const ids = new Set(workspaces.map((workspace) => workspace.id));
+      workspaces = [...workspaces];
+      for (const id of Object.keys(deletions)) {
+        if (ids.has(id)) continue;
+        ids.add(id);
+        workspaces.push({ id, title: null, parked: true });
+      }
       for (const values of [activity, attention.workspaces, attention.surfaces, deletions]) {
         for (const id of Object.keys(values)) if (!ids.has(id)) delete values[id];
       }
@@ -205,7 +212,7 @@ export function createWorkspaceRegistry(options: WorkspaceRegistryOptions = {}):
           requestingAttention: attentionAt !== undefined, attentionAt, lastActivityAt: activity[workspace.id] ?? 0,
           parked: workspace.parked ?? false, imageOutdated: workspace.imageOutdated ?? false });
       }
-      persistActivity(); persistAttention(); persistDeletions();
+      persistActivity(); persistAttention(); await saveDeletions();
       callbacks.listChanged?.();
     },
     list: sorted,
@@ -241,9 +248,9 @@ export function createWorkspaceRegistry(options: WorkspaceRegistryOptions = {}):
         : entry.phase.deletion?.provisioningError;
       deletion = { ...deletion, provisioningError };
       deletions[id] = deletion;
-      persistDeletions();
       changePhase(entry, { kind: "deletingPhase", deletion, busy: deletion.status === "checking" || deletion.status === "deleting" });
       if (deletion.status === "blocked" || deletion.status === "failed") requestAttention(id);
+      return saveDeletions();
     },
     cancelDeletion(id) {
       const entry = requireEntry(id);

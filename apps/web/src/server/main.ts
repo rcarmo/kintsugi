@@ -57,6 +57,7 @@ const provisioningHooks: WorkspaceServerProvisioningHook[] = [workspaceSetupProv
 const workspaceRemovedHandlers: Array<(workspaceId: string) => void | Promise<void>> = [];
 
 const runtimeContext = getKintsugiRuntimeContext();
+const defaultWorkspaceImage = await ensureDefaultWorkspaceImage({ buildOutput: "inherit" });
 
 
 const parentOriginPublisher = await detectParentOriginPublisher(defaultPublicOriginPortRange);
@@ -95,7 +96,7 @@ app = createWebApp({
   devReload: devReloadFile !== undefined,
   workspaceRemovedHandlers,
   async provisionWorkspace(id, options) {
-    await createWorkspace({ id, events: kintsugiEvents, init: options.init, context: options.context, gpu: options.gpu, usb: options.usb, run: options.run });
+    await createWorkspace({ id, helperImage: defaultWorkspaceImage, events: kintsugiEvents, init: options.init, context: options.context, gpu: options.gpu, usb: options.usb, run: options.run });
     for (const hook of provisioningHooks) {
       const work = () => hook.run({ workspaceId: id, creationContext: options.context, events: kintsugiEvents });
       await options.run.step(hook.id, hook.label, work, hook.failurePolicy);
@@ -120,7 +121,7 @@ app = createWebApp({
     }
   },
   destroyWorkspace: async (id) => {
-    await deleteWorkspace(id, { force: true, events: kintsugiEvents });
+    await deleteWorkspace(id, { helperImage: defaultWorkspaceImage, force: true, events: kintsugiEvents });
   },
 });
 
@@ -321,7 +322,6 @@ async function validateSocket(request: Request, url: URL): Promise<SocketData | 
   return undefined;
 }
 
-const defaultWorkspaceImage = await ensureDefaultWorkspaceImage({ buildOutput: "inherit" });
 await ensureHostInotifyLimit(defaultWorkspaceImage);
 for (const workspace of persistedWorkspaces) await ingressSockets.ensure(workspace.id);
 await workspaceIngress.initialize();

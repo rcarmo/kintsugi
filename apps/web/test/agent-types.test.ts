@@ -22,13 +22,13 @@ test("builtin is the initial default and successful choices persist", async () =
   expect((await defaultAgentType()).id).toBe("builtin");
   await rememberAgentType("codex");
   expect(JSON.parse(await Bun.file(join(directory, "default-agent-type.json")).text())).toBe("codex");
-  expect((await orderedAgentTypes()).map(({ id }) => id)).toEqual(["codex", "builtin", "claude", "claude-cli", "codex-cli", "pi"]);
+  expect((await orderedAgentTypes()).map(({ id }) => id)).toEqual(["codex", "antigravity", "antigravity-cli", "builtin", "claude", "claude-cli", "codex-cli", "pi"]);
   await rememberAgentType("claude");
   expect((await defaultAgentType()).id).toBe("claude");
-  expect((await orderedAgentTypes()).map(({ id }) => id)).toEqual(["claude", "builtin", "claude-cli", "codex", "codex-cli", "pi"]);
+  expect((await orderedAgentTypes()).map(({ id }) => id)).toEqual(["claude", "antigravity", "antigravity-cli", "builtin", "claude-cli", "codex", "codex-cli", "pi"]);
   await rememberAgentType("pi");
   expect((await defaultAgentType()).id).toBe("pi");
-  expect((await orderedAgentTypes()).map(({ id }) => id)).toEqual(["pi", "builtin", "claude", "claude-cli", "codex", "codex-cli"]);
+  expect((await orderedAgentTypes()).map(({ id }) => id)).toEqual(["pi", "antigravity", "antigravity-cli", "builtin", "claude", "claude-cli", "codex", "codex-cli"]);
   await rememberAgentType("codex-cli");
   expect((await defaultAgentType()).id).toBe("codex-cli");
   await rememberAgentType("builtin");

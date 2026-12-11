@@ -29,12 +29,13 @@ export function createNativeAgentRoutes<Runtime extends NativeAgentRuntime, Comm
   renderCommandDialog(runtime: Runtime, result: Result): string;
   /** The user's prompts, for suggesting an Agent name. */
   promptText(runtime: Runtime): string;
+  untitledTitle?: string;
   /** Whether a prompt with this request ID already reached the harness. */
   delivered(runtime: Runtime, requestId: string): boolean;
   /** Slash commands the harness runs itself are sent as typed, never expanded as prompt templates. */
   isHarnessCommand?(runtime: Runtime, text: string): boolean;
   newConversation?(runtime: Runtime): Promise<void>;
-  sessionImage(runtime: Runtime, entryId: string, index: number): Response;
+  sessionImage(runtime: Runtime, entryId: string, index: number): Response | Promise<Response>;
 }) {
   const verbatim = (runtime: Runtime, text: string) => options.parseCommand(text) !== undefined || options.isHarnessCommand?.(runtime, text) === true;
   return async (request: Request, url: URL): Promise<Response | undefined> => {
@@ -44,6 +45,18 @@ export function createNativeAgentRoutes<Runtime extends NativeAgentRuntime, Comm
     const agentId = decodeURIComponent(match[2]!);
     const operation = match[3]!;
     const runtime = await agents.ready(workspaceId, agentId);
+    const queued = operation.match(/^queued-inputs\/([^/]+)\/(steer|cancel)$/);
+    if (queued && request.method === "POST") {
+      const submissionId = decodeURIComponent(queued[1]!);
+      if (queued[2] === "cancel" && runtime.cancelQueuedInput) {
+        const cancelled = await runtime.cancelQueuedInput(submissionId);
+        return requestAcceptsJson(request) ? Response.json({ input: { submissionId, cancelled } }) : turboStreamResponse("");
+      }
+      if (queued[2] === "steer" && runtime.steerQueuedInput) {
+        const steered = await runtime.steerQueuedInput(submissionId);
+        return requestAcceptsJson(request) ? Response.json({ input: { submissionId, steered } }) : turboStreamResponse("");
+      }
+    }
     const json = request.method === "POST" && requestAcceptsJson(request) ? await readJsonObject(request) : undefined;
     const form = request.method === "POST" && !json ? await request.formData() : undefined;
     const field: NativeAgentField = key => json?.[key] ?? form?.get(key) ?? undefined;
@@ -74,6 +87,8 @@ export function createNativeAgentRoutes<Runtime extends NativeAgentRuntime, Comm
         setTitle: title => agents.rename(runtime, title),
       });
       if (named) { if (named === "no-title") throw invalidArguments("Send a prompt before asking for an Agent name"); return success(); }
+      const mode = field("mode") ?? "steer";
+      if (mode !== "send" && mode !== "steer" && mode !== "followUp") throw invalidArguments("Mode must be send, steer, or followUp");
       const id = requestId();
       const draft = agentAttachmentDraftId(workspaceId, agentId);
       if (form && field("attachmentDraft") !== draft) throw invalidArguments("Invalid attachment draft");
@@ -84,9 +99,18 @@ export function createNativeAgentRoutes<Runtime extends NativeAgentRuntime, Comm
       const attachments = await deliverAttachmentDraft(workspaceId, draft, attachmentIds);
       const expanded = options.isHarnessCommand?.(runtime, text) ? text.trim() : await expandSlashCommand(workspaceId, text);
       if (!expanded.trim() && !attachments.images.length && !attachments.attachmentNotes.length) throw invalidArguments("Write a prompt or attach a file");
-      await runtime.send({ text: expanded, ...attachments }, id);
+      const sent = await runtime.send({ text: expanded, ...attachments }, id, { mode });
+      if (options.untitledTitle && runtime.record.title === options.untitledTitle && !verbatim(runtime, text)) {
+        const prompts = [options.promptText(runtime), expanded].filter(Boolean).join("\n\n");
+        const model = runtime.record.model ? parseModelRef(runtime.record.model) : undefined;
+        void suggestAgentSlug(prompts, model).then(title => title ? agents.rename(runtime, title, options.untitledTitle) : undefined)
+          .catch(error => console.error(`Could not name ${agentId}`, error));
+      }
       await removeStagedAttachments(draft, attachmentIds);
-      return success(true, consumedHeaders);
+      const responseHeaders = sent?.submissionId
+        ? { ...consumedHeaders, "x-kintsugi-submission-id": sent.submissionId }
+        : consumedHeaders;
+      return success(true, responseHeaders);
     }
     if (operation === "abort" && request.method === "POST") { await runtime.stop(); return success(); }
     if (operation === "model" && request.method === "POST") { await runtime.configure({ model: String(field("model") ?? "") }); return success(); }

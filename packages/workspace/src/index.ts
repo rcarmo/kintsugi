@@ -22,6 +22,7 @@ import { gitCredentialHelperShellBody } from "@kintsugi/git-hosting";
 import { prepareWorkspaceSystemd, prepareWorkspaceTaskDefaults } from "./systemd.ts";
 import { closeWorkspaceHelperConnection, refreshWorkspaceHelper, requireRootInWorkspace, runInWorkspace, workspaceParentSocketDirectory } from "./helper.ts";
 import { createWorkspaceContainerLifecycle, workspaceConfigurationLabel } from "./container-lifecycle.ts";
+import { removeWorkspaceFiles, removeWorkspaceResources } from "./deletion.ts";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { applySeedConfigManifest } from "./seed-config.ts";
@@ -71,7 +72,7 @@ interface WorkspaceListResult { workspaces: Array<{ id: string; title: string | 
 export interface WorkspaceExecResult { exitCode: number; stdout: string; stderr: string; durationMs: number }
 type WorkspaceExecBufferResult = Omit<WorkspaceExecResult, "stdout"> & { stdout: Buffer }
 export interface WorkspaceCommandOptions { workdir?: string; user?: "agent" | "root"; stdin?: CommandInput; maxOutputBytes?: number }
-interface DeleteWorkspaceOptions { force?: boolean; events?: KintsugiEventBus }
+interface DeleteWorkspaceOptions { helperImage?: string; force?: boolean; events?: KintsugiEventBus }
 
 export function workspaceNamespace(): string { return kintsugiEnv("NAMESPACE") || "host"; }
 function namespace(): string { return workspaceNamespace(); }
@@ -98,9 +99,11 @@ async function createWorkspaceWorkDir(id: string): Promise<{ worktreePath: strin
   return { worktreePath, dockerHostWorktreePath };
 }
 
-async function deleteWorkspaceWorkDir(id: string): Promise<void> {
-  const runtime = getKintsugiRuntimeContext();
+async function deleteWorkspaceWorkDir(id: string, helperImage?: string): Promise<void> {
   await removeWorkspaceDisk(id);
+  if (helperImage) return removeWorkspaceFiles(id, helperImage);
+  const runtime = getKintsugiRuntimeContext();
+  await rm(kintsugiDataPath(runtime, "workspace-sockets", id), { recursive: true, force: true });
   await rm(kintsugiDataPath(runtime, "workspaces", id), { recursive: true, force: true });
 }
 
@@ -456,7 +459,7 @@ function workspaceInitScript(plan: WorkspaceDockerPlan): string {
   ].join("\n");
 }
 
-export async function createWorkspace(options: { id: string; events: KintsugiEventBus; init?: WorkspaceInitInstruction; context?: WorkspaceCreationContext; gpu?: string; usb?: string; run: WorkspaceProvisionRun }): Promise<void> {
+export async function createWorkspace(options: { id: string; helperImage?: string; events: KintsugiEventBus; init?: WorkspaceInitInstruction; context?: WorkspaceCreationContext; gpu?: string; usb?: string; run: WorkspaceProvisionRun }): Promise<void> {
   const { id, events, run } = options;
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(id)) throw invalidArguments(`invalid workspace id: ${id}`);
   if (await isRetiredWorkspaceId(id)) throw invalidArguments(`workspace id has been permanently retired and cannot be reused: ${id}`);
@@ -531,11 +534,10 @@ export async function createWorkspace(options: { id: string; events: KintsugiEve
       if (removed.exitCode !== 0 && !removed.stderr.includes("No such container")) throw new Error(removed.stderr.trim() || "could not remove failed workspace container");
       const networks = await requireDocker(["network", "ls", "--quiet", "--filter", `name=^${workspaceNetworkName(id).replaceAll(".", "\\.")}$`]);
       if (networks.stdout.trim()) await requireDocker(["network", "rm", workspaceNetworkName(id)]);
-      await events.emit("workspace_deleted", { workspaceId: id });
-      await rm(kintsugiDataPath(getKintsugiRuntimeContext(), "workspace-sockets", id), { recursive: true, force: true });
       closeWorkspaceHelperConnection(id);
       await Promise.all((plan?.cleanup ?? []).map((cleanup) => cleanup()));
-      await deleteWorkspaceWorkDir(id);
+      await deleteWorkspaceWorkDir(id, options.helperImage);
+      await events.emit("workspace_deleted", { workspaceId: id });
     } catch (cleanupError) {
       throw new AggregateError([error, cleanupError], `workspace ${id} provisioning and cleanup failed; ownership records retained`);
     }
@@ -673,30 +675,26 @@ export async function deleteWorkspace(id: string, options: DeleteWorkspaceOption
     await options.events?.emit("workspace_delete_inspect", { workspaceId: id, issues });
     if (issues.length > 0) throw new KintsugiCoreError("workspace_delete_blocked", formatDeleteBlockedMessage(id, issues), { workspaceId: id, issues });
   }
-  // Join workspace consumers while their container and persisted files still exist.
-  await options.events?.emit("workspace_deleting", { workspaceId: id });
-  if (containerExists) {
-    const labels = await inspectLabels(id);
-    const snapshot = labels[workspaceDeviceSnapshotLabel];
-    await requireDocker(["rm", "-f", "--volumes", workspaceContainerName(id)]);
-    for (const volume of workspaceDeviceVolumeNames(labels[workspaceDeviceVolumesLabel])) {
-      const retired = await runDocker(["volume", "rm", volume]);
-      if (retired.exitCode !== 0) console.error(`Could not remove an anonymous volume for workspace ${id}: ${retired.stderr.trim()}`);
-    }
-    if (snapshot && workspaceDeviceSnapshotPattern.test(snapshot)) {
-      const retired = await runDocker(["image", "rm", snapshot]);
-      if (retired.exitCode !== 0) console.error(`Could not remove the private image for workspace ${id}: ${retired.stderr.trim()}`);
-    }
-  }
-  const networks = await requireDocker(["network", "ls", "--quiet", "--filter", `name=^${workspaceNetworkName(id).replaceAll(".", "\\.")}$`]);
-  if (networks.stdout.trim()) await requireDocker(["network", "rm", workspaceNetworkName(id)]);
-  await revokeWorkspaceNetwork(id);
-  await retireWorkspaceId(id);
-  workspaceGatewayCache.delete(workspaceGatewayCacheKey(id));
-  await options.events?.emit("workspace_deleted", { workspaceId: id });
-  await rm(kintsugiDataPath(getKintsugiRuntimeContext(), "workspace-sockets", id), { recursive: true, force: true });
-  closeWorkspaceHelperConnection(id);
-  await deleteWorkspaceWorkDir(id);
+  await removeWorkspaceResources(id, {
+    containerExists, container: workspaceContainerName(id), network: workspaceNetworkName(id), docker: requireDocker,
+    async removeContainer() {
+      const labels = await inspectLabels(id);
+      const snapshot = labels[workspaceDeviceSnapshotLabel];
+      await requireDocker(["rm", "-f", "--volumes", workspaceContainerName(id)]);
+      for (const volume of workspaceDeviceVolumeNames(labels[workspaceDeviceVolumesLabel])) {
+        const retired = await runDocker(["volume", "rm", volume]);
+        if (retired.exitCode !== 0) console.error(`Could not remove an anonymous volume for workspace ${id}: ${retired.stderr.trim()}`);
+      }
+      if (snapshot && workspaceDeviceSnapshotPattern.test(snapshot)) {
+        const retired = await runDocker(["image", "rm", snapshot]);
+        if (retired.exitCode !== 0) console.error(`Could not remove the private image for workspace ${id}: ${retired.stderr.trim()}`);
+      }
+    },
+    async retire() { await revokeWorkspaceNetwork(id); await retireWorkspaceId(id); },
+    disconnect() { workspaceGatewayCache.delete(workspaceGatewayCacheKey(id)); closeWorkspaceHelperConnection(id); },
+    removeFiles: () => deleteWorkspaceWorkDir(id, options.helperImage),
+    events: options.events,
+  });
   return null;
 }
 

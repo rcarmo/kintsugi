@@ -1,12 +1,7 @@
 import type { ToolView, TranscriptItem, WorkingTranscriptItem } from "@kintsugi/agent/server/transcript";
 import { claudeToolCall } from "@kintsugi/claude-cli-agent/transcript";
-import { claudeImageSources, claudeText, claudeUserIntent, type ClaudeBlock } from "./rows.ts";
+import { claudeImageSources, claudeText, claudeToolResultText, claudeUserIntent } from "./rows.ts";
 import type { ClaudeState } from "./state.ts";
-
-function resultText(block: ClaudeBlock): string {
-  if (!Array.isArray(block.content)) return block.content ?? "";
-  return block.content.filter(part => part.type === "text").map(part => part.text ?? "").filter(Boolean).join("\n");
-}
 
 /** Claude retries failed requests itself and records an error only once it gives up, ending the turn. */
 interface Turn { prompt?: TranscriptItem; command: boolean; working: WorkingTranscriptItem; endedAt: number; interrupted: boolean; error?: TranscriptItem }
@@ -86,7 +81,7 @@ export function projectClaudeTranscript(state: Pick<ClaudeState, "rows" | "strea
         const tool = block.type === "tool_result" && block.tool_use_id ? tools.get(block.tool_use_id) : undefined;
         if (!tool) continue;
         tool.status = block.is_error ? "error" : "ok";
-        tool.resultText = resultText(block);
+        tool.resultText = claudeToolResultText(block);
         const images = claudeImageSources([block]);
         if (images.length) {
           const offset = claudeImageSources(row.content.slice(0, row.content.indexOf(block))).length;

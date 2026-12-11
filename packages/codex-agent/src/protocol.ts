@@ -1583,6 +1583,15 @@ export type TurnInterruptResponse = Record<string, never>;
 // Source: v2/TurnItemsView.ts
 export type TurnItemsView = "notLoaded" | "summary" | "full";
 
+// Source: v2/TurnPlanStep.ts
+export type TurnPlanStep = { step: string, status: TurnPlanStepStatus, };
+
+// Source: v2/TurnPlanStepStatus.ts
+export type TurnPlanStepStatus = "pending" | "inProgress" | "completed";
+
+// Source: v2/TurnPlanUpdatedNotification.ts
+export type TurnPlanUpdatedNotification = { threadId: string, turnId: string, explanation: string | null, plan: Array<TurnPlanStep>, };
+
 // Source: v2/TurnStartedNotification.ts
 export type TurnStartedNotification = { threadId: string, turn: Turn, };
 

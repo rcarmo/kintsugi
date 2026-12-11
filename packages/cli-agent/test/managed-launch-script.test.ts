@@ -5,8 +5,12 @@ import { join } from "node:path";
 import { managedCliLaunchScript } from "../src/server/launch-script.ts";
 
 let home: string;
-const binary = (agent: "codex" | "pi") => `${home}/${agent === "codex" ? ".codex/packages/standalone/current/bin/codex" : ".pi/agent/bin/pi"}`;
-const script = (agent: "codex" | "pi" = "codex") => managedCliLaunchScript({ agent, args: [] });
+type Agent = "codex" | "pi" | "agy";
+const binaries = { codex: ".codex/packages/standalone/current/bin/codex", pi: ".pi/agent/bin/pi", agy: ".local/bin/agy" } satisfies Record<Agent, string>;
+const installers = { codex: "https://chatgpt.com/codex/install.sh", pi: "https://pi.dev/install.sh", agy: "https://antigravity.google/cli/install.sh" } satisfies Record<Agent, string>;
+const binDirectories = { codex: ".local/bin", pi: ".pi/agent/bin", agy: ".local/bin" } satisfies Record<Agent, string>;
+const binary = (agent: Agent) => `${home}/${binaries[agent]}`;
+const script = (agent: Agent = "codex") => managedCliLaunchScript({ agent, args: [] });
 async function executable(path: string, content: string) {
   await mkdir(join(path, ".."), { recursive: true });
   await writeFile(path, `#!/bin/sh\n${content}`);
@@ -18,7 +22,7 @@ function run(command: string) {
   });
   return Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
 }
-async function installed(agent: "codex" | "pi") {
+async function installed(agent: Agent) {
   await executable(binary(agent), `if [ "$1" = update ]; then
   printf '%s\n' "$*" >> "$HOME/updates"
   if [ -f "$HOME/fail-update" ]; then echo download-unavailable >&2; exit 42; fi
@@ -35,7 +39,7 @@ beforeEach(async () => {
 });
 afterEach(async () => { await rm(home, { recursive: true, force: true }); });
 
-for (const agent of ["codex", "pi"] as const) {
+for (const agent of ["codex", "pi", "agy"] as const) {
   test(`${agent}: concurrent first launches use the official installer once, without a terminal or npm settings changes`, async () => {
     await installed(agent);
     await writeFile(`${home}/installer-binary`, await readFile(binary(agent)));
@@ -44,14 +48,18 @@ for (const agent of ["codex", "pi"] as const) {
 cat > "$4" <<'INSTALLER'
 set -eu
 if ( : <> /dev/tty ) 2>/dev/null || [ -t 0 ]; then echo unexpected-installer-terminal >&2; exit 1; fi
+case "$PATH" in "${home}/${binDirectories[agent]}":*/tools:/usr/bin:/bin) ;; *) echo "unexpected-installer-path $PATH" >&2; exit 1 ;; esac
 sleep .1
 mkdir -p "$(dirname "${binary(agent)}")"
-cp "$HOME/installer-binary" "${binary(agent)}"
+cp "${home}/installer-binary" "${binary(agent)}"
 chmod +x "${binary(agent)}"
+printf '%s\\n' "$*" >> "${home}/installer-args"
+${agent === "agy" ? `echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$HOME/.bashrc"` : ""}
 INSTALLER`);
     const results = await Promise.all([run(script(agent)), run(script(agent))]);
     for (const [code, output] of results) { expect(code).toBe(0); expect(output).toContain("INSTALLED"); }
-    expect((await readFile(`${home}/downloads`, "utf8")).trim().split("\n")).toEqual([agent === "codex" ? "https://chatgpt.com/codex/install.sh" : "https://pi.dev/install.sh"]);
+    expect((await readFile(`${home}/downloads`, "utf8")).trim().split("\n")).toEqual([installers[agent]]);
+    expect(await readFile(`${home}/installer-args`, "utf8")).toBe(agent === "agy" ? `--dir ${home}/.local/bin\n` : "\n");
     expect(await readFile(`${home}/.npmrc`, "utf8")).toBe("prefix=/my/custom/tools\n");
     expect(await readFile(`${home}/.bashrc`, "utf8")).toBe("# user preferences\n");
     if (agent === "pi") expect(await readlink(`${home}/.local/bin/pi`)).toBe(binary(agent));

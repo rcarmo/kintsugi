@@ -5,6 +5,7 @@ import { usageWindowTiming, type PacedUsageWindow } from "./usage-window.ts";
 import { fetchCodexSubscriptionUsage } from "./codex-subscription-usage.ts";
 import { fetchXaiSubscriptionUsage } from "./xai-subscription-usage.ts";
 import { fetchOpenCodeGoSubscriptionUsage } from "./opencode-go-subscription-usage.ts";
+import { fetchAntigravitySubscriptionUsage } from "./antigravity-subscription-usage.ts";
 import { fetchGitHubCopilotSubscriptionUsage } from "./github-copilot-subscription-usage.ts";
 import { fetchRadiusUsage } from "./radius-usage.ts";
 import { cheapestProviderModel, createPiModelRuntime, readGitHubCopilotUsageCredentials } from "./pi-config-models.ts";
@@ -19,6 +20,7 @@ export const supportedUsageProviders = [
   { id: "radius", label: "Radius", credential: "oauth" },
   { id: "github-copilot", label: "GitHub Copilot", credential: "oauth" },
   { id: "opencode-go", label: "OpenCode Go", credential: "api_key" },
+  { id: "antigravity", label: "Antigravity", credential: "oauth" },
 ] as const;
 export type UsageProvider = typeof supportedUsageProviders[number];
 
@@ -34,6 +36,7 @@ const subscriptionAdapters = {
   xai: (token) => fetchXaiSubscriptionUsage(token),
   "opencode-go": (token) => fetchOpenCodeGoSubscriptionUsage(token),
   radius: (token) => fetchRadiusUsage(token),
+  antigravity: (token) => fetchAntigravitySubscriptionUsage(token),
   anthropic: (token, { runtime, refresh }) => {
     const model = cheapestProviderModel(runtime, "anthropic");
     if (!model) throw new SubscriptionUsageError("Anthropic has no available model to check usage. Enable a subscription model or reconnect Anthropic.");

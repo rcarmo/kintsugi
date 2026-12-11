@@ -37,6 +37,49 @@ async function setup(options: {
 }
 
 describe("workspace deletion", () => {
+  test("restart finishes cleanup even when no container remains in the workspace listing", async () => {
+    const registry = createWorkspaceRegistry({ deletionStore: {
+      async load() { return { workspace: { status: "deleting", forced: true } }; },
+      async save() {},
+    } });
+    await registry.seed([]);
+    const removed = Promise.withResolvers<void>();
+    registry.setCallbacks({ removed: () => removed.resolve() });
+    const destroyed: string[] = [];
+    const deletion = createWorkspaceDeletion({ registry,
+      inspect: async () => { throw new Error("must not inspect a removed container"); },
+      async cancelPreparation() {}, async changed() {},
+      async destroy(id) { destroyed.push(id); },
+    });
+    deletion.resume();
+    await removed.promise;
+    expect(destroyed).toEqual(["workspace"]);
+    expect(registry.get("workspace")).toBeUndefined();
+  });
+
+  test("destructive cleanup cannot begin until the deletion journal is committed", async () => {
+    const committed = Promise.withResolvers<void>();
+    const removed = Promise.withResolvers<void>();
+    let block = false;
+    const registry = createWorkspaceRegistry({ deletionStore: {
+      async load() { return {}; },
+      async save() { if (block) await committed.promise; },
+    } });
+    await registry.seed([{ id: "workspace", title: null }]);
+    registry.setCallbacks({ removed: () => removed.resolve() });
+    let destroyed = false;
+    const deletion = createWorkspaceDeletion({ registry,
+      inspect: async () => ({ status: "clear" }), async cancelPreparation() {}, async changed() {},
+      async destroy() { destroyed = true; },
+    });
+    block = true;
+    await deletion.request("workspace", { force: true });
+    expect(destroyed).toBe(false);
+    committed.resolve();
+    await removed.promise;
+    expect(destroyed).toBe(true);
+  });
+
   test("destruction waits for state notification while exposing deleting immediately", async () => {
     const notified = Promise.withResolvers<void>();
     const { registry, deletion, destroyed, removed } = await setup({

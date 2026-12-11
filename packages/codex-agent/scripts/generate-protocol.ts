@@ -13,7 +13,7 @@ const roots = [
   "v2/TurnInterruptParams", "v2/TurnInterruptResponse", "v2/ThreadReadParams", "v2/ThreadReadResponse", "v2/ModelListParams",
   "v2/ModelListResponse", "v2/ThreadTokenUsageUpdatedNotification",
   "v2/ItemStartedNotification", "v2/ItemCompletedNotification",
-  "v2/TurnStartedNotification", "v2/TurnCompletedNotification",
+  "v2/TurnStartedNotification", "v2/TurnCompletedNotification", "v2/TurnPlanUpdatedNotification",
   "v2/AgentMessageDeltaNotification", "v2/PlanDeltaNotification", "v2/ErrorNotification", "v2/ReasoningSummaryTextDeltaNotification",
   "v2/CommandExecutionOutputDeltaNotification",
   ...["ThreadSettingsUpdate", "ThreadCompactStart", "ReviewStart", "ThreadFork", "ThreadList", "ThreadGoalGet", "ThreadGoalSet", "ThreadGoalClear", "SkillsList", "ListMcpServerStatus", "HooksList", "PluginList", "PluginInstall", "PluginUninstall", "SkillsConfigWrite", "AppsList"].flatMap(name => [`v2/${name}Params`, `v2/${name}Response`]),

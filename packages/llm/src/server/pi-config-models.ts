@@ -3,7 +3,10 @@ import { refreshGitHubCopilotModelAvailability } from "./copilot-model-catalogue
 import { providerAvailability } from "./provider-availability.ts";
 import type { ModelRef } from "./model-reference.ts";
 import { readJsonSettings, updateJsonSettings } from "@kintsugi/core/json-settings";
-import { syncSubscriptionClis } from "./subscription-cli.ts";
+import { createAntigravityProvider } from "./antigravity-oauth.ts";
+import { forgetAntigravityModelCatalog } from "./antigravity-models.ts";
+import { supportedUsageProviders } from "./provider-usage.ts";
+import { hasSubscriptionCli, syncSubscriptionClis } from "./subscription-cli.ts";
 import { SubscriptionUsageError } from "./subscription-usage.ts";
 import { anthropicUsageSource } from "./anthropic-subscription-usage.ts";
 import { forgetSubscriptionInference } from "./recent-subscription-activity.ts";
@@ -231,7 +234,10 @@ export function createPiModelRuntime(): Promise<ModelRuntime> {
   return modelRuntime ??= (async () => {
     modelRuntimeConfigDir = piConfigDir();
     await preparePiModelsJson();
-    return identifyAsKintsugi(await ModelRuntime.create({ authPath: piAuthJsonPath(), modelsPath: piModelsJsonPath() }));
+    const runtime = identifyAsKintsugi(await ModelRuntime.create({ authPath: piAuthJsonPath(), modelsPath: piModelsJsonPath() }));
+    runtime.registerNativeProvider(createAntigravityProvider());
+    await runtime.refresh({ allowNetwork: false });
+    return runtime;
   })();
 }
 
@@ -298,7 +304,9 @@ async function refreshConnectedProviderCatalogue(runtime: ModelRuntime, provider
 
 function forgetSubscriptionState(provider: string): void {
   if (provider === "anthropic") anthropicUsageSource.forget();
-  if (provider === "anthropic" || provider === "openai-codex" || provider === "github-copilot" || provider === "opencode-go") forgetSubscriptionInference(provider);
+  if (provider === "antigravity") forgetAntigravityModelCatalog();
+  const usageProvider = supportedUsageProviders.find((candidate) => candidate.id === provider);
+  if (usageProvider) forgetSubscriptionInference(usageProvider.id);
 }
 
 export async function loginPiOAuthProvider(providerId: string, interaction: AuthInteraction): Promise<void> {
@@ -306,7 +314,7 @@ export async function loginPiOAuthProvider(providerId: string, interaction: Auth
   const deviceId = await piDeviceId();
   await runtime.login(providerId, "oauth", interaction, { getDeviceId: () => deviceId, agentName: "Kintsugi" });
   forgetSubscriptionState(providerId);
-  if (providerId === "openai" || providerId === "anthropic") await syncSubscriptionClis(runtime);
+  if (hasSubscriptionCli(providerId)) await syncSubscriptionClis(runtime);
   await refreshConnectedProviderCatalogue(runtime, providerId, interaction.signal);
 }
 
@@ -344,14 +352,14 @@ export async function connectModelProviderApiKey(provider: string, key: string, 
     notify: () => {},
   });
   forgetSubscriptionState(provider);
-  if (provider === "openai" || provider === "anthropic") await syncSubscriptionClis(runtime);
+  if (hasSubscriptionCli(provider)) await syncSubscriptionClis(runtime);
   await refreshConnectedProviderCatalogue(runtime, provider);
 }
 export async function disconnectModelProvider(provider: string): Promise<void> {
   const runtime = await createPiModelRuntime();
   await runtime.logout(provider);
   forgetSubscriptionState(provider);
-  if (provider === "openai" || provider === "anthropic") await syncSubscriptionClis(runtime);
+  if (hasSubscriptionCli(provider)) await syncSubscriptionClis(runtime);
   await updateModelSettings((settings) => {
     settings.enabledModels = (settings.enabledModels ?? []).filter((model) => model.provider !== provider);
   });

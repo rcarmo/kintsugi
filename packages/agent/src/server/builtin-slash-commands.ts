@@ -1,4 +1,4 @@
-export type SlashCommandSource = "kintsugi" | "codex" | "claude";
+export type SlashCommandSource = "kintsugi" | "codex" | "claude" | "antigravity";
 
 export interface BuiltinSlashCommand {
   source: SlashCommandSource;

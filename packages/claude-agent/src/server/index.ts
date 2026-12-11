@@ -2,12 +2,13 @@ import { providerBrandIconHtml } from "@kintsugi/shared";
 import { createNativeAgentModule, nativeAgentParameters as agentParameters } from "@kintsugi/native-agent/server";
 import { createClaudeAgents } from "./runtime.ts";
 import { claudeRoutes } from "./routes.ts";
-import { rendering } from "./render.ts";
+import { claudeToolPresentations, rendering } from "./render.ts";
 import { agentTypeId, label, requireSetup, settings } from "./setup.ts";
 
 export const kintsugiServerModule = createNativeAgentModule({
   id: "claude-agent", agentTypeId, label, iconHtml: providerBrandIconHtml("anthropic"),
   createAgents: createClaudeAgents, rendering, routes: claudeRoutes, requireSetup, settings,
+  toolPresentations: claudeToolPresentations,
   openApiPaths: {
     "/workspaces/{id}/claude-code-agents/{agentId}/messages": { post: { summary: "Send or steer a prompt, or run a Claude Code slash command", parameters: agentParameters, requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["text"], properties: { text: { type: "string" }, requestId: { type: "string" } } } } } }, responses: { "200": { description: "Command picker data" }, "202": { description: "Claude Code accepted the message or command" } } } },
     "/workspaces/{id}/claude-code-agents/{agentId}/commands": {

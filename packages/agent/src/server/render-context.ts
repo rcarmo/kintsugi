@@ -60,6 +60,8 @@ export const ids = {
   backgroundList: (ctx: AgentRenderContext) => `${prefix(ctx)}_background_list`,
   backgroundDetail: (ctx: AgentRenderContext, key: string) => domId(`${prefix(ctx)}_background_detail`, key),
   backgroundPage: (ctx: AgentRenderContext) => `${prefix(ctx)}_background_page`,
+  steps: (ctx: AgentRenderContext) => `${prefix(ctx)}_steps`,
+  stepsList: (ctx: AgentRenderContext) => `${prefix(ctx)}_steps_list`,
 };
 
 export function agentPath(ctx: AgentRenderContext, suffix: string): string {
