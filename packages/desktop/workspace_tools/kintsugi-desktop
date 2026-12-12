@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import resource
 import select
 import signal
 import socket
@@ -75,6 +76,25 @@ def port_ready(port):
         return False
 
 
+def vnc_ready():
+    # A connection in the TCP backlog does not mean the VNC server can serve it.
+    try:
+        with socket.create_connection(("127.0.0.1", VNC_PORT), timeout=1) as client, client.makefile("rb") as stream:
+            greeting = stream.read(12)
+            return len(greeting) == 12 and greeting.startswith(b"RFB ") and greeting.endswith(b"\n")
+    except (ConnectionRefusedError, TimeoutError):
+        return False
+
+
+def x11vnc_command(auth):
+    args = ["x11vnc", "-display", DISPLAY, "-auth", str(auth), "-listen", "127.0.0.1", "-rfbport", str(VNC_PORT), "-forever", "-shared", "-nopw", "-noxdamage", "-xkb"]
+    # LibVNCServer scans every descriptor up to the soft limit before accepting a client.
+    soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft == resource.RLIM_INFINITY or soft > 1024:
+        return ["/usr/bin/prlimit", "--nofile=1024:", "--", *args]
+    return args
+
+
 def stop_children(children):
     # Each child owns a process group, including Chromium's subprocesses.
     for _, process in reversed(children):
@@ -130,8 +150,8 @@ def supervise(ready_fd):
             # provides isolation. Suppress the Chrome for Testing banner and flag warnings.
             launch("Chromium", ["dbus-run-session", "--", "/opt/kintsugi/bin/chromium", "--no-sandbox", "--test-type=gpu", "--gtk-version=3", f"--user-data-dir={ROOT / 'profile'}", "--class=KintsugiDesktop", "--no-first-run", "--no-default-browser-check", "--disable-dev-shm-usage", "--start-maximized", "--remote-debugging-address=127.0.0.1", f"--remote-debugging-port={CDP_PORT}", "about:blank"])
             wait_ready(cdp_ready, children, "Chromium CDP")
-            launch("x11vnc", ["x11vnc", "-display", DISPLAY, "-auth", str(auth), "-listen", "127.0.0.1", "-rfbport", str(VNC_PORT), "-forever", "-shared", "-nopw", "-noxdamage", "-xkb"])
-            wait_ready(lambda: port_ready(VNC_PORT), children, "VNC")
+            launch("x11vnc", x11vnc_command(auth))
+            wait_ready(vnc_ready, children, "VNC protocol greeting")
             launch("websockify", ["websockify", "--heartbeat", "30", f"127.0.0.1:{WEB_PORT}", f"127.0.0.1:{VNC_PORT}"])
             wait_ready(lambda: port_ready(WEB_PORT), children, "VNC WebSocket")
             status = {"phase": "running", "pid": os.getpid(), "xauthority": str(auth), **DETAILS}

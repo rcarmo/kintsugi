@@ -1,6 +1,7 @@
 import importlib.util
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
+import resource
 import signal
 import sys
 import socket
@@ -66,6 +67,27 @@ class SupervisorTests(unittest.TestCase):
             self.assertIn("--no-sandbox", chromium)
             self.assertIn("--remote-debugging-address=127.0.0.1", chromium)
             self.assertIn('"phase": "failed"', result.read())
+
+    def test_vnc_readiness_rejects_a_listening_socket_that_does_not_send_a_greeting(self):
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            port = listener.getsockname()[1]
+            self.assertTrue(desktop.port_ready(port))
+            with patch.object(desktop, "VNC_PORT", port):
+                self.assertFalse(desktop.vnc_ready())
+
+    def test_vnc_launch_caps_high_and_unlimited_soft_limits(self):
+        for soft in (1_073_741_816, resource.RLIM_INFINITY):
+            with self.subTest(soft=soft), patch.object(resource, "getrlimit", return_value=(soft, soft)) as limits:
+                args = desktop.x11vnc_command(desktop.ROOT / "Xauthority")
+                limits.assert_called_once_with(resource.RLIMIT_NOFILE)
+                self.assertEqual(args[:4], ["/usr/bin/prlimit", "--nofile=1024:", "--", "x11vnc"])
+
+    def test_vnc_launch_does_not_raise_an_existing_soft_limit(self):
+        for soft in (256, 1024):
+            with self.subTest(soft=soft), patch.object(resource, "getrlimit", return_value=(soft, 1_073_741_816)):
+                self.assertEqual(desktop.x11vnc_command(desktop.ROOT / "Xauthority")[0], "x11vnc")
 
     def test_cleanup_terminates_all_owned_groups_in_reverse_order(self):
         children = [("Xvfb", Mock(pid=100)), ("Chromium", Mock(pid=200))]
