@@ -1,6 +1,4 @@
-import { isJsonObject, type JsonObject, type JsonValue } from "@kintsugi/core";
 import { Type, type Static } from "typebox";
-import { Value } from "typebox/value";
 
 const configOptionChoiceSchema = Type.Object({
   value: Type.String(),
@@ -101,7 +99,7 @@ export const acpSessionUpdateSchema = Type.Union([
 ]);
 export type AcpSessionUpdate = Static<typeof acpSessionUpdateSchema>;
 
-const sessionUpdateParamsSchema = Type.Object({
+export const acpSessionUpdateParamsSchema = Type.Object({
   sessionId: Type.String(),
   update: acpSessionUpdateSchema,
 });
@@ -110,65 +108,20 @@ export type AcpNotification =
   | { method: "session/update"; sessionId: string; update: AcpSessionUpdate }
   | { method: "client/unsupportedRequest"; requestMethod: string };
 
-export class AcpRpcError extends Error {}
+export const acpProtocolVersion = 1;
 
-export class AcpRpc {
-  private nextId = 0;
-  private readonly pending = new Map<number, { resolve(value: JsonValue): void; reject(error: Error): void }>();
-  private failure?: Error;
+export const acpInitializeResultSchema = Type.Object({
+  protocolVersion: Type.Integer(),
+  agentCapabilities: Type.Optional(Type.Object({ loadSession: Type.Optional(Type.Boolean()) })),
+});
 
-  constructor(
-    private readonly write: (line: string) => void,
-    private readonly onNotification: (notification: AcpNotification) => void,
-  ) {}
-
-  request(method: string, params: JsonObject): Promise<JsonValue> {
-    if (this.failure) return Promise.reject(this.failure);
-    const id = ++this.nextId;
-    const result = new Promise<JsonValue>((resolve, reject) => this.pending.set(id, { resolve, reject }));
-    try {
-      this.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
-    } catch (error) {
-      this.fail(error instanceof Error ? error : new Error(String(error)));
-    }
-    return result;
-  }
-
-  notify(method: string, params: JsonObject): void {
-    if (this.failure) return;
-    this.write(JSON.stringify({ jsonrpc: "2.0", method, params }) + "\n");
-  }
-
-  receive(line: string): void {
-    const message: unknown = JSON.parse(line);
-    if (!isJsonObject(message)) throw new Error("Invalid Antigravity ACP message");
-    if (Value.Check(Type.String(), message.method)) {
-      if (message.id !== undefined) {
-        this.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: `Kintsugi does not support ${message.method} yet` } }) + "\n");
-        this.onNotification({ method: "client/unsupportedRequest", requestMethod: message.method });
-        return;
-      }
-      if (message.method === "session/update" && Value.Check(sessionUpdateParamsSchema, message.params)) {
-        this.onNotification({ method: "session/update", sessionId: message.params.sessionId, update: message.params.update });
-      }
-      return;
-    }
-    if (!Value.Check(Type.Number(), message.id)) throw new Error("Invalid Antigravity ACP response ID");
-    const pending = this.pending.get(message.id);
-    if (!pending) throw new Error(`Unknown Antigravity ACP response: ${message.id}`);
-    this.pending.delete(message.id);
-    if (message.error !== undefined) {
-      if (!isJsonObject(message.error) || !Value.Check(Type.String(), message.error.message)) throw new Error("Invalid Antigravity ACP error");
-      pending.reject(new AcpRpcError(message.error.message));
-    } else {
-      if (!("result" in message)) throw new Error("Missing Antigravity ACP result");
-      pending.resolve(message.result);
-    }
-  }
-
-  fail(error: Error): void {
-    this.failure = error;
-    for (const pending of this.pending.values()) pending.reject(error);
-    this.pending.clear();
-  }
-}
+export const acpPermissionRequestSchema = Type.Object({
+  sessionId: Type.String(),
+  toolCall: Type.Object({ toolCallId: Type.String(), title: Type.Optional(Type.String()) }),
+  options: Type.Array(Type.Object({
+    optionId: Type.String(),
+    name: Type.String(),
+    kind: Type.Union([Type.Literal("allow_once"), Type.Literal("allow_always"), Type.Literal("reject_once"), Type.Literal("reject_always")]),
+  })),
+});
+export type AcpPermissionRequest = Static<typeof acpPermissionRequestSchema>;

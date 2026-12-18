@@ -1,0 +1,15 @@
+{
+  "name": "@kintsugi/acp",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./protocol": "./src/protocol.ts",
+    "./rpc": "./src/rpc.ts",
+    "./workspace": "./src/workspace.ts"
+  },
+  "dependencies": {
+    "@kintsugi/core": "workspace:*",
+    "@kintsugi/workspace": "workspace:*",
+    "typebox": "^1.0.57"
+  }
+}

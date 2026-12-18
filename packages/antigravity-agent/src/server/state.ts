@@ -3,7 +3,7 @@ import { isAgentStepsFinished, type AgentStep } from "@kintsugi/agent/server/ste
 import type { ToolView, TranscriptItem, WorkingTranscriptItem } from "@kintsugi/agent/server/transcript";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
-import type { AcpConfigOption, AcpPromptResult, AcpSessionUpdate } from "./acp.ts";
+import type { AcpConfigOption, AcpPromptResult, AcpSessionUpdate } from "@kintsugi/acp/protocol";
 
 export interface StoredImage {
   data: string;

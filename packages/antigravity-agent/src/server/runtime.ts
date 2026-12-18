@@ -11,7 +11,8 @@ import { createNativeAgents, type NativeAgentRuntime, type NativeAgentSendMode, 
 import { createLivePresentation, type WorkspaceAgentInput } from "@kintsugi/shared";
 import { readFileInWorkspace, workspaceRoot } from "@kintsugi/workspace";
 import { Value } from "typebox/value";
-import { acpConfigResultSchema, acpPromptResultSchema, acpSessionResultSchema, type AcpNotification } from "./acp.ts";
+import { acpConfigResultSchema, acpPromptResultSchema, acpSessionResultSchema, type AcpNotification } from "@kintsugi/acp/protocol";
+import { initializeAcp } from "@kintsugi/acp/rpc";
 import { antigravityHostAppDataDirectory, loadAntigravityBackgroundActivities } from "./background.ts";
 import { liveRegions } from "./render.ts";
 import { agentTypeId, label, prepareAntigravity, settings } from "./setup.ts";
@@ -214,11 +215,7 @@ export class AntigravityRuntime implements NativeAgentRuntime {
         );
         this.transport = transport;
 
-        await transport.rpc.request("initialize", {
-          protocolVersion: 1,
-          clientCapabilities: {},
-          clientInfo: { name: "kintsugi", version: "1.0.0" },
-        });
+        await initializeAcp(transport.rpc);
 
         const mcpServers: JsonValue[] = [{
           type: "http",
@@ -248,9 +245,13 @@ export class AntigravityRuntime implements NativeAgentRuntime {
         await this.refreshBackground();
         this.presentation.invalidate();
       } catch (error) {
-        this.failure = error instanceof Error ? error : new Error(String(error));
+        const failure = error instanceof Error ? error : new Error(String(error));
+        const transport = this.transport;
+        this.transport = undefined;
+        this.failure = failure;
         this.presentation.invalidate();
-        throw this.failure;
+        await transport?.close().catch(closeError => console.error("Could not close the failed Antigravity connection", closeError));
+        throw failure;
       } finally {
         this.connecting = undefined;
       }

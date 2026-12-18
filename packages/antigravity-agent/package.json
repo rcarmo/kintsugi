@@ -6,6 +6,7 @@
     "./server": "./src/server/index.ts"
   },
   "dependencies": {
+    "@kintsugi/acp": "workspace:*",
     "@kintsugi/agent": "workspace:*",
     "@kintsugi/antigravity-cli-agent": "workspace:*",
     "@kintsugi/builtin-agent": "workspace:*",

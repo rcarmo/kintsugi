@@ -57,6 +57,14 @@
         "typebox": "^1.0.57",
       },
     },
+    "packages/acp": {
+      "name": "@kintsugi/acp",
+      "dependencies": {
+        "@kintsugi/core": "workspace:*",
+        "@kintsugi/workspace": "workspace:*",
+        "typebox": "^1.0.57",
+      },
+    },
     "packages/agent": {
       "name": "@kintsugi/agent",
       "dependencies": {
@@ -84,6 +92,7 @@
     "packages/antigravity-agent": {
       "name": "@kintsugi/antigravity-agent",
       "dependencies": {
+        "@kintsugi/acp": "workspace:*",
         "@kintsugi/agent": "workspace:*",
         "@kintsugi/antigravity-cli-agent": "workspace:*",
         "@kintsugi/builtin-agent": "workspace:*",
@@ -797,6 +806,8 @@
     "@jridgewell/trace-mapping": ["@jridgewell/trace-mapping@0.3.31", "", { "dependencies": { "@jridgewell/resolve-uri": "^3.1.0", "@jridgewell/sourcemap-codec": "^1.4.14" } }, "sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw=="],
 
     "@js-sdsl/ordered-map": ["@js-sdsl/ordered-map@4.4.2", "", {}, "sha512-iUKgm52T8HOE/makSxjqoWhe95ZJA1/G1sYsGev2JDKUSS14KAgg1LHb+Ba+IPow0xflbnSkOsZcO08C7w1gYw=="],
+
+    "@kintsugi/acp": ["@kintsugi/acp@workspace:packages/acp"],
 
     "@kintsugi/agent": ["@kintsugi/agent@workspace:packages/agent"],
 
