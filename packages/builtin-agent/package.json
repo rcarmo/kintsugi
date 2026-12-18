@@ -13,6 +13,7 @@
     "./client": "./src/client/index.ts",
     "./server/render-composer": "./src/server/render-composer.ts",
     "./server/native-notifications": "./src/server/native-notifications.ts",
+    "./server/native-mcp": "./src/server/native-mcp.ts",
     "./server/model-tool-usage": "./src/server/durable-model-tool-usage.ts",
     "./server/codemode-worker-admission": "./src/server/codemode-worker-admission.ts",
     "./server/codemode-call": "./src/server/codemode-call.ts",

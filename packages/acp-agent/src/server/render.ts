@@ -48,6 +48,7 @@ function renderControls(runtime: GenericAcpRuntime, base: string): string {
 export const rendering = createNativeAgentRendering<GenericAcpRuntime>({
   channelName: "acpAgent",
   permissionNotifications: true,
+  backgroundControl: true,
   routeSegment,
   busyMode: "stopOnly",
   transcript(runtime) {
@@ -56,6 +57,11 @@ export const rendering = createNativeAgentRendering<GenericAcpRuntime>({
       key: `approval-${approval.id}`,
       render: (ctx: Parameters<typeof agentPath>[0]) => renderApproval(approval, agentPath(ctx, `/approvals/${approval.id}`)),
     }))];
+  },
+  background: {
+    activities: runtime => runtime.installActivity ? [runtime.installActivity] : [],
+    async detail(_runtime, activity) { return `<pre>${escapeHtml(activity.result || activity.details.Status || "Running")}</pre>`; },
+    async stop(runtime) { runtime.stopInstall(); },
   },
   steps: runtime => runtime.configuration.steps,
   stats: runtime => ({ contextPercent: runtime.configuration.context ? runtime.configuration.context.used / runtime.configuration.context.size * 100 : null, compactAvailable: false, inputTokens: runtime.record.usage?.input ?? null, outputTokens: runtime.record.usage?.output ?? null, cost: null, modelName: undefined, modelManagedByHarness: true, thinkingLevel: "", thinkingLevels: [], models: [] }),

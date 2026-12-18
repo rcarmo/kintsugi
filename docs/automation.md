@@ -503,7 +503,11 @@ Add a definition in **Settings → ACP agents**. Give it an absolute path to a t
 
 `agent.create.acp` creates a tab using the Workspace default: the first definition for its template, or the first global definition. To choose another eligible definition in an existing Workspace, send `{"definitionId":"…"}` to `POST /workspaces/:id/commands/acp.create`. Copy the ID from the definition in Settings. Existing tabs retain the definition used at creation; close those tabs to stop their processes.
 
-The Agent tab shows the settings and sign-in options advertised by the executable. An optional install script runs only when an operator clicks **Run install script in this Workspace**. Image prompts and session restore require those capabilities from the executable. Kintsugi’s Workspace MCP tools require an explicit grant on the definition and HTTP MCP support from the executable. The client does not grant ACP file or terminal access, or forward external MCP credentials.
+The Agent tab shows the settings and sign-in options advertised by the executable. An optional install script runs only when an operator clicks **Run install script in this Workspace**; its status, output and Stop action appear in Background. Image prompts and session restore require those capabilities from the executable.
+
+The Workspace MCP grant requires HTTP MCP support from the executable. Through that bridge, an ACP agent can call tools from external MCP connections already granted to its Workspace and Agent. The App keeps upstream credentials and checks the grant again before invoking each tool. External calls use a fresh connection, so tools that require a shared upstream session between calls are not supported.
+
+`search_native_history` searches recent completed ACP transcript items across Agents in the current Workspace. It does not start a process or include private thoughts, pending approvals, or unfinished output. Kintsugi does not advertise the optional ACP file or terminal RPCs.
 
 ## Arrange Work views
 

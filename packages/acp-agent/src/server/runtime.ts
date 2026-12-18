@@ -1,3 +1,6 @@
+import { createNativeHistoryStore, type NativeHistoryRow } from "@kintsugi/agent/server/native-history";
+import type { BackgroundActivity } from "@kintsugi/agent/server/background-activity";
+import { grantedNativeMcpTools } from "@kintsugi/builtin-agent/server/native-mcp";
 import { currentNotificationTurn, finishNotificationTurn, sendTurnNotification, startNotificationTurn } from "@kintsugi/builtin-agent/server/native-notifications";
 import { acpPromptResultSchema, acpSessionResultSchema, type AcpAuthMethod, type AcpNotification, type AcpPromptResult } from "@kintsugi/acp/protocol";
 import { AcpRpcError, initializeAcp } from "@kintsugi/acp/rpc";
@@ -38,9 +41,10 @@ interface RuntimeOptions {
   events: KintsugiEventBus;
   regions(runtime: GenericAcpRuntime): LiveRegion[];
   launch?: typeof openWorkspaceAcpTransport;
+  retainHistory?: boolean;
 }
 
-interface AcpTurn { cancelled: boolean; promptSent: boolean; work?: Promise<void>; stopTimer?: ReturnType<typeof setTimeout> }
+interface AcpTurn { previousKeys?: Set<string>; cancelled: boolean; promptSent: boolean; work?: Promise<void>; stopTimer?: ReturnType<typeof setTimeout> }
 
 async function deadline<Result>(pending: Promise<Result>, ms: number, message: string): Promise<Result> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -63,7 +67,9 @@ export class GenericAcpRuntime implements NativeAgentRuntime {
   authUrl?: string;
   private imageSupported = false;
   private mcpGranted = false;
+  private mcpLifetime?: AbortController;
   private operation?: AbortController;
+  installActivity?: BackgroundActivity;
   private stopTelemetry?: () => Promise<void>;
   transcript = new AcpTranscript();
   failure?: Error;
@@ -136,6 +142,8 @@ export class GenericAcpRuntime implements NativeAgentRuntime {
     this.approvals.cancelAll();
     const connection = this.connection;
     this.connection = undefined;
+    this.mcpLifetime?.abort();
+    this.mcpLifetime = undefined;
     const revokeMcp = this.mcpGranted;
     this.mcpGranted = false;
     try { await connection?.close(); }
@@ -196,8 +204,12 @@ export class GenericAcpRuntime implements NativeAgentRuntime {
       }
       const mcpServers: JsonValue[] = [];
       if (definition.workspaceMcp && init.agentCapabilities?.mcpCapabilities?.http) {
+        const lifetime = new AbortController();
+        this.mcpLifetime = lifetime;
+        const tools = await grantedNativeMcpTools(this.workspaceId, this.agentId, lifetime.signal);
+        if (lifetime.signal.aborted) throw new Error("ACP agent is closed");
         this.mcpGranted = true;
-        const mcp = await prepareCliAgentConnection(this.workspaceId, this.agentId);
+        const mcp = await prepareCliAgentConnection(this.workspaceId, this.agentId, undefined, tools);
         if (epoch !== this.epoch || this.disposed) { await revokeAgentMcp(this.workspaceId, this.agentId); throw new Error("ACP agent is closed"); }
         mcpServers.push({ type: "http", name: "kintsugi", url: mcp.url, headers: [{ name: "Authorization", value: `Bearer ${mcp.token}` }] });
       }
@@ -241,6 +253,7 @@ export class GenericAcpRuntime implements NativeAgentRuntime {
       const content = acpPrompt(input, this.imageSupported);
       this.received.add(requestId);
       if (this.received.size > 256) this.received.delete(this.received.values().next().value!);
+      turn.previousKeys = new Set(this.transcript.items.map(item => item.key));
       this.transcript.user(content.text);
       this.presentation.invalidate();
       turn.promptSent = true;
@@ -254,7 +267,11 @@ export class GenericAcpRuntime implements NativeAgentRuntime {
 
   private async awaitResult(turn: AcpTurn, pending: ReturnType<WorkspaceAcpTransport["rpc"]["request"]>): Promise<void> {
     try {
-      this.recordUsage(Value.Parse(acpPromptResultSchema, await deadline(pending, promptDeadlineMs, "ACP prompt timed out")));
+      const result = Value.Parse(acpPromptResultSchema, await deadline(pending, promptDeadlineMs, "ACP prompt timed out"));
+      this.recordUsage(result);
+      if (this.options.retainHistory && !turn.cancelled && result.stopReason !== "cancelled") {
+        try { this.recordHistory(turn); } catch { console.error("Could not retain ACP search history"); }
+      }
     } catch (error) {
       if (!this.disposed && !turn.cancelled) this.failure = error instanceof Error ? error : new Error(String(error));
       await this.disconnect().catch(closeError => console.error("Could not close the ACP connection", closeError));
@@ -319,7 +336,16 @@ export class GenericAcpRuntime implements NativeAgentRuntime {
     await this.exclusive(async abort => {
       await this.connecting?.catch(() => {});
       await this.disconnect();
-      await installAcpExecutable(this.workspaceId, this.record.definition, AbortSignal.any([signal, abort]));
+      const activity: BackgroundActivity = { key: crypto.randomUUID(), kind: "install", title: "ACP install script", running: true, startedAt: Date.now(), details: {}, stoppable: true, opens: "inline" };
+      this.installActivity = activity;
+      this.presentation.invalidate();
+      try {
+        activity.result = await installAcpExecutable(this.workspaceId, this.record.definition, AbortSignal.any([signal, abort]));
+        activity.details.Status = "Completed";
+      } catch (error) {
+        activity.details.Status = abort.aborted || signal.aborted ? "Stopped" : "Failed";
+        throw error;
+      } finally { activity.running = false; activity.stoppable = false; this.presentation.invalidate(); }
       this.state.notices.push("The ACP install script finished.");
       void this.reconnect().catch(() => {}); // Show sign-in or connection errors in the pane.
     });
@@ -335,12 +361,24 @@ export class GenericAcpRuntime implements NativeAgentRuntime {
     });
   }
 
+  stopInstall(): void { if (this.installActivity?.running) this.operation?.abort(); }
+
   async configure(parameters: { model?: string; thinkingLevel?: string }): Promise<void> {
     const kind = parameters.model ? "model" : "thought_level";
     const value = parameters.model || parameters.thinkingLevel;
     const option = this.configuration.selections.find(selection => selection.id === kind);
     if (!option || !value) throw invalidArguments("Choose a configuration option advertised by the ACP agent");
     return this.changeOption(option.kind, option.id, value);
+  }
+
+  private recordHistory(turn: AcpTurn): void {
+    const base = { agentId: this.agentId, title: this.record.title };
+    createNativeHistoryStore().record(this.workspaceId, this.transcript.items.flatMap<NativeHistoryRow>(item => {
+      if (turn.previousKeys?.has(item.key)) return [];
+      if (item.type === "user" || item.type === "text") return [{ ...base, role: item.type === "user" ? "user" as const : "assistant" as const, text: item.text.slice(0, 12_000) }];
+      if (item.type === "tool" && item.tool.resultText && (item.tool.status === "ok" || item.tool.status === "error")) return [{ ...base, role: "tool" as const, text: item.tool.resultText.slice(0, 12_000) }];
+      return [];
+    }));
   }
 
   private recordUsage(result: AcpPromptResult): void {

@@ -13,6 +13,7 @@ import type { NativeAgentRuntime } from "./agents.ts";
 export function createNativeAgentRendering<Runtime extends NativeAgentRuntime>(options: {
   channelName: string;
   permissionNotifications?: boolean;
+  backgroundControl?: boolean;
   /** Path segment under the workspace for this Agent type's routes, such as `codex-agents`. */
   routeSegment: string;
   busyMode?: "steer" | "followUp" | "stopOnly";
@@ -75,7 +76,7 @@ export function createNativeAgentRendering<Runtime extends NativeAgentRuntime>(o
   }
   async function paneHtml(runtime: Runtime) {
     await runtime.refreshCompletionCatalog();
-    return renderAgentPane(renderContext(runtime), { agentId: runtime.agentId }, { regions: () => liveRegions(runtime) }, { moduleChannel: options.channelName, notifications: options.permissionNotifications ?? false, background: false, initialPromptDraft: false });
+    return renderAgentPane(renderContext(runtime), { agentId: runtime.agentId }, { regions: () => liveRegions(runtime) }, { moduleChannel: options.channelName, notifications: options.permissionNotifications ?? false, background: options.backgroundControl ?? false, initialPromptDraft: false });
   }
   return { channelName: options.channelName, routeSegment: options.routeSegment, background: options.background, renderContext, transcriptItems, liveRegions, paneHtml };
 }

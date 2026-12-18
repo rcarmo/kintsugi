@@ -29,7 +29,7 @@ const module = createNativeAgentModule({
         return { id: crypto.randomUUID(), title: definition.name, definition };
       },
       async open(workspaceId, record, save, events) {
-        const runtime = new GenericAcpRuntime({ workspaceId, record, save, events, regions: rendering.liveRegions });
+        const runtime = new GenericAcpRuntime({ workspaceId, record, save, events, regions: rendering.liveRegions, retainHistory: true });
         await runtime.registerTelemetry();
         if (record.sessionId || !record.definition.installScript) {
           // Connect in the background so a slow or unavailable agent cannot hold the Workspace pane.

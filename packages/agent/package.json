@@ -32,6 +32,7 @@
     "./server/workspace-agents-files": "./src/server/workspace-agents-files.ts",
     "./server/workspace-file-tools": "./src/server/workspace-file-tools.ts",
     "./server/workspace-tool": "./src/server/workspace-tool.ts",
+    "./server/native-history": "./src/server/native-history.ts",
     "./client/agent-controllers": "./src/client/agent-controllers.ts",
     "./client/composer-state": "./src/client/composer-state.ts",
     "./client/transcript-navigation": "./src/client/transcript-navigation.ts",
