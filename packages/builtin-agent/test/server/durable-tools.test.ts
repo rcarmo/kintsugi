@@ -69,7 +69,7 @@ test("assembly opts only the observational read into replay and excludes legacy 
   try {
     const tools = createDurableWorkspaceTools("workspace");
     expect(tools.map((tool) => [tool.name, tool.replay])).toEqual([
-      ["read", "safe"], ["write", "unsafe"], ["edit", "unsafe"], ["present", "unsafe"],
+      ["read", "safe"], ["write", "unsafe"], ["edit", "unsafe"], ["present", "unsafe"], ["search_native_history", "unsafe"],
     ]);
     expect(tools.find((tool) => tool.name === "present")!.description).toContain("artifact-preview:");
   } finally {
