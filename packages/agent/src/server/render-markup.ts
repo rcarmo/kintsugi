@@ -19,6 +19,11 @@ export function transcriptRow(html: string): string {
   return `<div class="agent-row">${html}</div>`;
 }
 
+/** Keep carriage returns through HTML parsing so the clipboard gets the original source. */
+export function transcriptMarkdownSource(text: string): string {
+  return escapeHtml(text).replaceAll("\r", "&#13;");
+}
+
 export function transcriptRowContent(label: ContentRowLabel, options: { leadingHtml?: string; trailingHtml?: string; labelId?: string } = {}): ContentRowContent {
   return {
     kind: "compact",

@@ -8,9 +8,15 @@ export class CopyButtonController extends Controller<HTMLButtonElement> {
   async copy(event: MouseEvent): Promise<void> {
     event.preventDefault();
     event.stopPropagation();
-    const source = this.element.closest(".copy-region")?.querySelector<HTMLElement>("[data-copy-source]");
-    const text = this.element.hasAttribute("data-copy-text") ? this.element.dataset.copyText! : source?.innerText;
-    if (text === undefined || (source && !text)) return;
+    const region = this.element.closest<HTMLElement>(".copy-region");
+    // A reply can contain its own code-block copy actions. Ignore those nested sources.
+    const source = region && [...region.querySelectorAll<HTMLElement>("[data-copy-source]")]
+      .find(candidate => candidate.closest(".copy-region") === region);
+    // Raw Markdown can live in an existing source attribute or a streamed text node.
+    const sourceAttribute = region?.dataset.copySourceAttribute;
+    const text = this.element.dataset.copyText ?? (sourceAttribute ? region?.getAttribute(sourceAttribute)
+      : source?.dataset.copySource === "text" ? source.textContent : source?.innerText);
+    if (text == null || (source && !text)) return;
     await copyTextToClipboard(text);
     showButtonConfirmation(this.element);
   }

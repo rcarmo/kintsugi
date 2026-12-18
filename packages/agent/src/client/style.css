@@ -73,8 +73,17 @@
 /* User message: matches the Composer surface, right aligned. */
 .agent-user { display: flex; justify-content: flex-end; }
 .agent-user-bubble {
-  max-width: 100%; width: fit-content; margin-left: auto; color: var(--text-bright); background: var(--elev); border: 1px solid var(--line); border-radius: var(--radius-surface);
+  max-width: 100%; min-width: 0; width: fit-content; color: var(--text-bright); background: var(--elev); border: 1px solid var(--line); border-radius: var(--radius-surface);
   padding: 8px 12px;
+}
+.copy-region.agent-copy-region { display: flex; align-items: flex-start; gap: 6px; }
+.agent-copy-region > .agent-copy-content { flex: 1; min-width: 0; }
+.copy-region.agent-copy-region > .copy-button { position: static; flex: none; }
+.agent-copy-region:has(> .agent-copy-markdown:empty) > .copy-button { display: none; }
+.agent-tool-copy > .copy-button { margin: 4px 4px 0 0; }
+@media (hover: hover) and (pointer: fine) {
+  .agent-copy-region > .copy-button { opacity: 0; pointer-events: none; }
+  .agent-copy-region:is(:hover, :focus-within) > .copy-button { opacity: 1; pointer-events: auto; }
 }
 .agent-user-label { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--text-muted); font-size: var(--text-code); margin-bottom: 4px; }
 .agent-user-queued-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
@@ -263,7 +272,7 @@
 .agent-tool-term .gespenst { pointer-events: none; }
 .agent-tool-result { margin: 0; padding: 8px; max-height: 330px; overflow: auto; color: var(--text-bright); background: var(--output-surface); font-family: var(--font-mono); font-size: var(--text-code); }
 .agent-tail-output { max-height: 330px; overflow: auto; background: var(--output-surface); }
-.agent-tail-output > .agent-tool-result, .agent-tail-output > .agent-tool-code { max-height: none; overflow: visible; }
+.agent-tail-output > [data-copy-source] > :is(.agent-tool-result, .agent-tool-code) { max-height: none; overflow: visible; }
 .agent-region-pane { display: none; }
 .agent-region-tabs:has([name="agent-region-view"][value="primary"][aria-pressed="true"]) ~ .region-primary-pane { display: block; }
 .agent-region-tabs:has([name="agent-region-view"][value="model"][aria-pressed="true"]) ~ .region-model-pane { display: block; }

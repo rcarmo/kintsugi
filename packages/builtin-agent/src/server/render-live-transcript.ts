@@ -1,5 +1,6 @@
 import { escapeHtml, liveCollection, type LiveRegion } from "@kintsugi/shared";
 import { agentPath, commentaryContext, ids, type AgentRenderContext } from "@kintsugi/agent/server/render-context";
+import { transcriptMarkdownSource } from "@kintsugi/agent/server/render-markup";
 import { renderIdleSeparator, renderModelContextEntries, renderTranscriptItem, renderWorkingSection, workingCommentaryItems, type AgentModelContextView } from "@kintsugi/agent/server/render-transcript";
 import type { TranscriptItem, WorkingTranscriptItem } from "@kintsugi/agent/server/transcript";
 import { buttonHtml } from "@kintsugi/design-system/button";
@@ -26,9 +27,10 @@ export class LiveTranscriptRenderer {
         : item.type === "working" && commentaryIslands !== undefined ? renderWorkingSection(ctx, item, commentaryIslands)
         : renderTranscriptItem(rendering ? { ...ctx, streamingText: () => ({ stableHtml: "", tailHtml: "" }) } : ctx, item);
       if (fingerprint !== undefined) this.cache.set(key, { fingerprint, html });
-      if (rendering) children.push(
+      if (rendering && item.type === "text") children.push(
         { target: ids.itemTextStable(ctx, item.key), html: rendering.stableHtml, appendOnly: true },
         { target: ids.itemTextTail(ctx, item.key), html: rendering.tailHtml, blocks: rendering.tailBlocks },
+        { target: ids.itemCopySource(ctx, item.key), html: transcriptMarkdownSource(item.text), appendOnly: true },
       );
       return { id: `${ids.item(ctx, item.key)}_region`, html, children };
     });

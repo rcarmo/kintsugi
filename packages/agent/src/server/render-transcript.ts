@@ -1,13 +1,14 @@
 import { actionLinkHtml } from "@kintsugi/design-system/action-link";
 import { disclosureHtml, type DisclosureSummary } from "@kintsugi/design-system/disclosure";
 import { buttonHtml } from "@kintsugi/design-system/button";
+import { copyButtonHtml } from "@kintsugi/design-system/copy-button";
 import { destructiveConfirmationHtml } from "@kintsugi/design-system/destructive-confirmation";
 import { Icons } from "@kintsugi/design-system/icons";
 import { renderStreamingMarkdownSnapshot } from "@kintsugi/markdown";
 import type { ModelRef } from "@kintsugi/llm/server";
 import { domId, escapeHtml } from "@kintsugi/shared";
 import { agentPath, commentaryContext, ids, sessionImageUrl, transcriptItemPath, type AgentRenderContext } from "./render-context.ts";
-import { codeBlockHtml, detailFullscreen, fullscreenAttributes, markdown, renderMarkdownRow, transcriptRowContent, transcriptRow, transcriptTimestampAttributes } from "./render-markup.ts";
+import { codeBlockHtml, detailFullscreen, fullscreenAttributes, markdown, renderMarkdownRow, transcriptMarkdownSource, transcriptRowContent, transcriptRow, transcriptTimestampAttributes } from "./render-markup.ts";
 import { renderToolCard, renderToolDetail } from "./render-tool.ts";
 import { formatDuration, formatTokens, unfencedJson, type QueuedInput, type TranscriptItem, type WorkingTranscriptItem } from "./transcript.ts";
 
@@ -72,7 +73,8 @@ function renderUserMessage(ctx: AgentRenderContext, user: Extract<TranscriptItem
     : user.queued?.mode === "followUp" ? "Follow-up · after this turn"
     : user.queued ? "Steering · after this step" : "";
   const actions = user.queued && !ctx.readOnly ? renderQueuedInputActions(ctx, user.key, user.queued) : "";
-  return transcriptRow(`<div class="agent-user" data-agent-user-text="${escapeHtml(user.text)}"><div class="agent-user-bubble markdown">${label ? `<div class="agent-user-label"><span>${label}</span>${actions}</div>` : ""}${markdown(ctx, user.text)}${images}${files}</div></div>`);
+  const copy = user.text ? copyButtonHtml({ label: "Copy prompt as Markdown" }) : "";
+  return transcriptRow(`<div class="agent-user copy-region agent-copy-region" data-agent-user-text="${transcriptMarkdownSource(user.text)}" data-copy-source-attribute="data-agent-user-text">${copy}<div class="agent-user-bubble markdown">${label ? `<div class="agent-user-label"><span>${label}</span>${actions}</div>` : ""}${markdown(ctx, user.text)}${images}${files}</div></div>`);
 }
 
 /**
@@ -108,13 +110,8 @@ export function renderTranscriptItem(ctx: AgentRenderContext, item: TranscriptIt
     body = renderLazyTranscriptEntry(ctx, item.key, label);
   } else if (item.type === "user") body = renderUserMessage(ctx, item);
   else if (item.type === "thinking") body = renderThinkingItem(ctx, item);
-  else if (item.type === "text" && item.final && ctx.jsonFinalAnswers) body = renderJsonFinalAnswer(ctx, item.text, Boolean(item.live));
-  else if (item.type === "text") {
-    const className = item.final ? "markdown agent-final" : "markdown agent-itext-md";
-    body = item.live
-      ? transcriptRow(renderStreamingTextBody(ctx, item.key, item.text, className))
-      : renderMarkdownRow(ctx, item.text, className);
-  } else if (item.type === "tool") body = transcriptRow(renderToolCard(ctx, item.key, item.tool, { ...options, timestamp: item.timestamp, open: options.open || Boolean(ctx.revealTarget && (item.anchor === ctx.revealTarget || item.key === ctx.revealTarget)) }));
+  else if (item.type === "text") body = renderReply(ctx, item);
+  else if (item.type === "tool") body = transcriptRow(renderToolCard(ctx, item.key, item.tool, { ...options, timestamp: item.timestamp, open: options.open || Boolean(ctx.revealTarget && (item.anchor === ctx.revealTarget || item.key === ctx.revealTarget)) }));
   else if (item.type === "extension") body = item.render(ctx);
   else if (item.type === "note") {
     body = item.tone === "summary"
@@ -141,6 +138,20 @@ function quoteSource(item: Exclude<TranscriptItem, { type: "working" }>): string
   }
 }
 
+function renderReply(ctx: AgentRenderContext, item: Extract<TranscriptItem, { type: "text" }>): string {
+  if (!item.live && !item.text) return "";
+  const className = item.final ? "markdown agent-final" : "markdown agent-itext-md";
+  const json = item.final && ctx.jsonFinalAnswers;
+  const streamed = item.live && !json && ctx.streamingText;
+  const rendered = json ? renderJsonFinalAnswer(ctx, item.text, Boolean(item.live))
+    : item.live ? renderStreamingTextBody(ctx, item.key, item.text, className)
+    : `<div class="${className}">${markdown(ctx, item.text)}</div>`;
+  // Builtin replies stream their raw source separately, just like their rendered prose.
+  const island = streamed ? ` id="${ids.itemCopySource(ctx, item.key)}" data-turbo-permanent` : "";
+  const source = `<span hidden class="agent-copy-markdown" data-copy-source="text"${island}>${streamed ? "" : transcriptMarkdownSource(item.text)}</span>`;
+  return transcriptRow(`<div class="copy-region agent-copy-region"><div class="agent-copy-content">${rendered}</div>${copyButtonHtml({ label: "Copy reply as Markdown" })}${source}</div>`);
+}
+
 /** A JSON final answer, formatted once it parses. A streaming answer shows as written; one that isn't JSON, as markdown. */
 function renderJsonFinalAnswer(ctx: AgentRenderContext, text: string, live: boolean): string {
   let code = unfencedJson(text);
@@ -148,10 +159,10 @@ function renderJsonFinalAnswer(ctx: AgentRenderContext, text: string, live: bool
     try { code = JSON.stringify(JSON.parse(code), null, 2); }
     catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
-      return renderMarkdownRow(ctx, text, "markdown agent-final");
+      return `<div class="markdown agent-final">${markdown(ctx, text)}</div>`;
     }
   }
-  return transcriptRow(`<div class="agent-final">${codeBlockHtml(code, "answer.json", "agent-tool-code agent-final-json")}</div>`);
+  return `<div class="agent-final">${codeBlockHtml(code, "answer.json", "agent-tool-code agent-final-json")}</div>`;
 }
 
 function renderWorkingContent(ctx: AgentRenderContext, section: WorkingTranscriptItem, options: { live?: boolean; open?: boolean } = {}): string {

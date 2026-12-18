@@ -287,12 +287,16 @@ function bashViews(tool: ToolView, count: number): BashViews {
   return { display, model, same: !display || display === model, resultWindow: textWindow(display || model || "(no output)", "last", count), modelWindow: textWindow(model || "(no output)", "last", count) };
 }
 
-function toolCopyButton(label: string): string {
-  return copyButtonHtml({ label: `Copy ${label} to clipboard` });
+function toolCopyRegion(body: string, label: string, copyText?: string): string {
+  return `<div class="copy-region agent-copy-region agent-tool-copy"><div class="agent-copy-content">${body}</div>${copyButtonHtml({ label: `Copy ${label} to clipboard`, copyText })}</div>`;
 }
 
-function copyableToolBody(body: string, label: string): string {
-  return `<div class="copy-region">${toolCopyButton(label)}<div class="copy-source" data-copy-source>${body}</div></div>`;
+function copyableToolBody(body: string, label: string, copyText?: string): string {
+  return toolCopyRegion(`<div data-copy-source>${body}</div>`, label, copyText);
+}
+
+function copyableToolTail(body: string, pagination: string, direction: "first" | "last", label: string): string {
+  return toolCopyRegion(tailOutput(`<div data-copy-source>${body}</div>`, pagination, direction), label);
 }
 
 function comparisonHeader(title: string, primaryLabel: string, secondaryLabel = "As seen by model"): string {
@@ -312,17 +316,17 @@ function comparisonHeader(title: string, primaryLabel: string, secondaryLabel = 
 function renderBashResultViews(ctx: AgentRenderContext, key: string, tool: ToolView, count: number): string {
   const { display, model, same, resultWindow, modelWindow } = bashViews(tool, count);
   const result = display ? `<pre class="agent-tool-result agent-tool-region-body agent-tool-ansi">${terminalOutputHtml(resultWindow.text)}</pre>` : `<pre class="agent-tool-result agent-tool-region-body">${escapeHtml(resultWindow.text)}</pre>`;
-  const resultHtml = tailOutput(result, moreLink(ctx, key, count, resultWindow.hidden, "last"), "last");
+  const resultHtml = copyableToolTail(result, moreLink(ctx, key, count, resultWindow.hidden, "last"), "last", display && !same ? "colored result" : "result");
   const fullResult = display ? `<pre class="agent-tool-result agent-tool-region-body agent-tool-ansi">${terminalOutputHtml(display)}</pre>` : `<pre class="agent-tool-result agent-tool-region-body">${escapeHtml(model || "(no output)")}</pre>`;
-  if (same) return fullscreenSourceRegion("Result", `<section class="agent-tool-region agent-bash-output"><div class="agent-region-header">Result</div>${copyableToolBody(resultHtml, "result")}</section>`, fullResult);
-  const modelHtml = tailOutput(`<pre class="agent-tool-result agent-tool-region-body">${escapeHtml(modelWindow.text)}</pre>`, moreLink(ctx, key, count, modelWindow.hidden, "last"), "last");
-  return `<section class="agent-tool-region agent-bash-output">${comparisonHeader("Result", "As emitted")}<div class="agent-region-pane region-primary-pane">${fullscreenSourceRegion("Result", copyableToolBody(resultHtml, "colored result"), fullResult)}</div><div class="agent-region-pane region-model-pane">${fullscreenSourceRegion("As seen by model", copyableToolBody(modelHtml, "model result"), `<pre class="agent-tool-result agent-tool-region-body">${escapeHtml(model || "(no output)")}</pre>`)}</div></section>`;
+  if (same) return fullscreenSourceRegion("Result", `<section class="agent-tool-region agent-bash-output"><div class="agent-region-header">Result</div>${resultHtml}</section>`, fullResult);
+  const modelHtml = copyableToolTail(`<pre class="agent-tool-result agent-tool-region-body">${escapeHtml(modelWindow.text)}</pre>`, moreLink(ctx, key, count, modelWindow.hidden, "last"), "last", "model result");
+  return `<section class="agent-tool-region agent-bash-output">${comparisonHeader("Result", "As emitted")}<div class="agent-region-pane region-primary-pane">${fullscreenSourceRegion("Result", resultHtml, fullResult)}</div><div class="agent-region-pane region-model-pane">${fullscreenSourceRegion("As seen by model", modelHtml, `<pre class="agent-tool-result agent-tool-region-body">${escapeHtml(model || "(no output)")}</pre>`)}</div></section>`;
 }
 
 /** A readable view beside the raw data it was derived from, using the same toggle as other tool regions. */
 export function readableRawRegion(title: string, readableHtml: string, raw: string): string {
   const rawHtml = codeBlockHtml(raw, "data.json", "agent-tool-code");
-  return `<section class="agent-tool-region">${comparisonHeader(title, "Readable", "Raw")}<div class="agent-region-pane region-primary-pane">${readableHtml}</div><div class="agent-region-pane region-model-pane">${fullscreenSourceRegion(`${title} · raw`, copyableToolBody(rawHtml, "raw data"), rawHtml)}</div></section>`;
+  return `<section class="agent-tool-region">${comparisonHeader(title, "Readable", "Raw")}<div class="agent-region-pane region-primary-pane">${copyableToolBody(readableHtml, "readable details")}</div><div class="agent-region-pane region-model-pane">${fullscreenSourceRegion(`${title} · raw`, copyableToolBody(rawHtml, "raw data"), rawHtml)}</div></section>`;
 }
 
 /** Source as the model wrote it, beside a readable version when formatting changed it. */
@@ -431,7 +435,7 @@ function renderNestedCallRecord(call: ToolView): string {
     : readableSourceRegion("Arguments", "arguments", "agent-tool-region", isJsonObject(call.args)
       ? codeBlockHtml(JSON.stringify(call.args, null, 2), "arguments.json", bodyClass)
       : `<pre class="${bodyClass}">${escapeHtml(String(call.args ?? ""))}</pre>`);
-  const error = call.status === "error" && call.resultText ? `<pre class="agent-tool-error-output">${escapeHtml(call.resultText.trimEnd())}</pre>` : "";
+  const error = call.status === "error" && call.resultText ? copyableToolBody(`<pre class="agent-tool-error-output">${escapeHtml(call.resultText.trimEnd())}</pre>`, "error output") : "";
   return `<div class="agent-tool-detail">${args}${error}</div>`;
 }
 
@@ -509,20 +513,21 @@ function fullscreenSourceRegion(title: string, inlineHtml: string, fullHtml: str
 }
 
 function renderReadDetail(ctx: AgentRenderContext, key: string, tool: ToolView, count: number): string {
+  const input = toolArgumentsRegion(tool);
   const images = toolResultImagesHtml(ctx, tool);
   const result = trimResult(tool);
   if (images) {
     const text = result ? copyableToolBody(`<pre class="agent-tool-note agent-tool-region-body">${escapeHtml(result)}</pre>`, "read result") : "";
     const region = `<section class="agent-tool-region agent-read-result">${images}${text}</section>`;
-    return `<div class="agent-tool-detail">${detailFullscreen("Read", region)}</div>`;
+    return `<div class="agent-tool-detail">${input}${detailFullscreen("Read", region)}</div>`;
   }
   const window = textWindow(result, "first", count);
   const path = stringArg(toolArgs(tool), "path", "file_path");
   const bodyClass = "agent-tool-code agent-tool-region-body";
   const full = codeBlockHtml(result, path, bodyClass);
   const preview = window.text === result ? full : codeBlockHtml(window.text, path, bodyClass);
-  const shown = tailOutput(preview, moreLink(ctx, key, count, window.hidden, "first"), "first");
-  return `<div class="agent-tool-detail">${fullscreenSourceRegion("Read", `<section class="agent-tool-region agent-read-result">${copyableToolBody(shown, "read result")}</section>`, full)}</div>`;
+  const shown = copyableToolTail(preview, moreLink(ctx, key, count, window.hidden, "first"), "first", "read result");
+  return `<div class="agent-tool-detail">${input}${fullscreenSourceRegion("Read", `<section class="agent-tool-region agent-read-result">${shown}</section>`, full)}</div>`;
 }
 
 function renderWriteDetail(ctx: AgentRenderContext, key: string, tool: ToolView, count: number): string {
@@ -533,9 +538,8 @@ function renderWriteDetail(ctx: AgentRenderContext, key: string, tool: ToolView,
   const bodyClass = "agent-tool-code agent-tool-region-body";
   const full = codeBlockHtml(content, path, bodyClass);
   const highlighted = shown.text === content ? full : codeBlockHtml(shown.text, path, bodyClass);
-  const preview = tailOutput(highlighted, moreLink(ctx, key, count, shown.hidden, "first"), "first");
-  const error = tool.status === "error" && tool.resultText ? `<pre class="agent-tool-error-output">${escapeHtml(trimResult(tool))}</pre>` : "";
-  return `<div class="agent-tool-detail">${fullscreenSourceRegion("Write", `<section class="agent-tool-region agent-write-result">${copyableToolBody(preview, "written content")}</section>`, full)}${error}</div>`;
+  const preview = copyableToolTail(highlighted, moreLink(ctx, key, count, shown.hidden, "first"), "first", "written content");
+  return `<div class="agent-tool-detail">${fullscreenSourceRegion("Write", `<section class="agent-tool-region agent-write-result">${preview}</section>`, full)}${toolResultRegion(ctx, tool)}</div>`;
 }
 
 function editDiffs(tool: ToolView, contextual: boolean): FileDiffMetadata[] {
@@ -556,16 +560,20 @@ function editDiffHtml(tool: ToolView, contextual: boolean): string {
   return `<div class="kintsugi-pierre-host agent-edit-pierre" data-controller="agent-edit-diff">${diffs.map(() => "<diffs-container></diffs-container>").join("")}<script type="application/json" data-agent-edit-diff-target="model">${model}</script></div>`;
 }
 
-function renderEditDetail(tool: ToolView): string {
+function renderEditDetail(ctx: AgentRenderContext, tool: ToolView): string {
   const preview = editDiffHtml(tool, true) || genericParamsHtml(tool);
   const full = editDiffHtml(tool, false) || genericParamsHtml(tool);
-  const edits = fullscreenSourceRegion("Edit", `<section class="agent-tool-region agent-edit-result">${copyableToolBody(`<div class="agent-edit-details agent-tool-region-body">${preview}</div>`, "edit")}</section>`, `<div class="agent-edit-details agent-tool-region-body">${full}</div>`);
-  const error = tool.status === "error" && tool.resultText ? `<pre class="agent-tool-error-output">${escapeHtml(trimResult(tool))}</pre>` : "";
-  return `<div class="agent-tool-detail">${edits}${error}</div>`;
+  const patch = tool.details?.patch;
+  const operations = getEditOperations(toolArgs(tool));
+  // Pierre's rendered diff lives in shadow roots. Copy the patch or the edits it renders.
+  const copyText = patch || (operations.length ? JSON.stringify(operations, null, 2) : undefined);
+  const source = copyableToolBody(`<div class="agent-edit-details agent-tool-region-body">${preview}</div>`, patch ? "patch" : "edits", copyText);
+  const edits = fullscreenSourceRegion("Edit", `<section class="agent-tool-region agent-edit-result">${source}</section>`, `<div class="agent-edit-details agent-tool-region-body">${full}</div>`);
+  return `<div class="agent-tool-detail">${edits}${toolResultRegion(ctx, tool)}</div>`;
 }
 
 function renderGenericDetail(ctx: AgentRenderContext, tool: ToolView): string {
-  const html = `${genericParamsHtml(tool)}${genericResultHtml(ctx, tool)}`;
+  const html = `${toolArgumentsRegion(tool)}${toolResultRegion(ctx, tool)}`;
   return `<div class="agent-tool-detail">${detailFullscreen(tool.name, html)}</div>`;
 }
 
@@ -577,7 +585,7 @@ export function renderToolDetail(ctx: AgentRenderContext, key: string, tool: Too
   if (tool.name === "codemode") return renderCodemodeDetail(ctx, key, tool);
   if (tool.name === "read") return renderReadDetail(ctx, key, tool, count);
   if (tool.name === "write") return renderWriteDetail(ctx, key, tool, count);
-  if (tool.name === "edit") return renderEditDetail(tool);
+  if (tool.name === "edit") return renderEditDetail(ctx, tool);
   return renderGenericDetail(ctx, tool);
 }
 
@@ -660,8 +668,17 @@ function genericParamsHtml(tool: ToolView): string {
   return codeBlockHtml(JSON.stringify(args, null, 2), "arguments.json", "agent-tool-code");
 }
 
-function genericResultHtml(ctx: AgentRenderContext, tool: ToolView): string {
+function toolArgumentsRegion(tool: ToolView): string {
+  const args = genericParamsHtml(tool);
+  return args ? `<section class="agent-tool-region"><div class="agent-region-header">Arguments</div>${copyableToolBody(args, "arguments")}</section>` : "";
+}
+
+function toolResultRegion(ctx: AgentRenderContext, tool: ToolView): string {
   const result = trimResult(tool);
   const images = toolResultImagesHtml(ctx, tool);
-  return `${result ? outputHtml(result, "agent-tool-result", "agent-tool-code") : ""}${images}`;
+  if (!result && !images) return "";
+  const body = result ? copyableToolBody(tool.status === "error"
+    ? `<pre class="agent-tool-error-output">${escapeHtml(result)}</pre>`
+    : outputHtml(result, "agent-tool-result", "agent-tool-code"), "result") : "";
+  return `<section class="agent-tool-region"><div class="agent-region-header">Result</div>${body}${images}</section>`;
 }
