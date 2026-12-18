@@ -11,7 +11,7 @@ import {
 } from "./protocol.ts";
 
 export class AcpRpcError extends Error {
-  constructor(message: string, readonly code: number) { super(message); }
+  constructor(message: string, readonly code: number, readonly data?: JsonValue) { super(message); }
 }
 
 /** An approval owner must scope the request to its active session. Never infer approval from the options. */
@@ -105,7 +105,7 @@ export class AcpRpc {
         throw new Error("Invalid ACP error response");
       }
       this.pending.delete(message.id);
-      pending.reject(new AcpRpcError(error.message, error.code));
+      pending.reject(new AcpRpcError(error.message, error.code, isJsonObject(message.error) ? message.error.data : undefined));
     } else {
       if (message.result === undefined) throw new Error("Missing ACP result");
       this.pending.delete(message.id);
@@ -117,7 +117,7 @@ export class AcpRpc {
     const handler = this.options.requestPermission;
     if (method !== "session/request_permission" || !handler) {
       this.send({ id, error: { code: -32601, message: `Kintsugi does not support ${method} yet` } });
-      if (!this.unsupported.has(method)) {
+      if (this.unsupported.size < 64 && !this.unsupported.has(method)) {
         this.unsupported.add(method);
         this.onNotification({ method: "client/unsupportedRequest", requestMethod: method });
       }

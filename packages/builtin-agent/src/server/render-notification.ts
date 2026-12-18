@@ -20,13 +20,12 @@ export function renderNotificationFeedback(workspaceId: string, agentId: string,
   })}</span>`;
 }
 
-export function renderNotificationControl(ctx: AgentRenderContext, busy: boolean): string {
+export function renderNotificationControl(ctx: AgentRenderContext, busy: boolean, permissionAware = false): string {
   if (!busy) return `<span id="${notificationControlId(ctx)}" hidden></span>`;
   const turn = currentNotificationTurn(ctx);
   const armed = turn?.armed ?? false;
-  const label = armed ? "Cancel notification for this turn" : "Notify when this turn finishes";
-  // Temporarily hide the bell until it has a better home in the UI.
-  return `<span id="${notificationControlId(ctx)}" hidden>${buttonHtml({
+  const label = armed ? "Cancel notification for this turn" : permissionAware ? "Notify when this turn needs you or finishes" : "Notify when this turn finishes";
+  return `<span id="${notificationControlId(ctx)}"${permissionAware ? "" : " hidden"}>${buttonHtml({
     type: "button", variant: armed ? "primary" : "secondary", disabled: !turn,
     content: { kind: "icon-only", iconHtml: Icons.Bell, label },
     attributesHtml: `aria-pressed="${armed}" data-action="click->agent-notifications#toggle" data-notification-url="${escapeHtml(agentPath(ctx, "/notification"))}" data-notification-turn="${turn?.id ?? ""}" data-notification-armed="${armed}"`,

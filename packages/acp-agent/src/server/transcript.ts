@@ -58,6 +58,10 @@ export class AcpTranscript {
           tool.args = text.length <= maxText && isJsonObject(input) ? input : { input: text.slice(0, maxText) };
         }
         if (output !== undefined) tool.resultText = (Value.Check(Type.String(), output) ? output : JSON.stringify(output)).slice(0, maxText);
+        if (update.locations?.length) {
+          const locations = update.locations.slice(0, 30).map(location => `${location.path.slice(0, 600)}${location.line === undefined ? "" : `:${location.line}`}`);
+          tool.resultText = [tool.resultText, `Locations:\n${locations.join("\n")}`].filter(Boolean).join("\n\n").slice(0, maxText);
+        }
         break;
       }
     }

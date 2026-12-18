@@ -292,6 +292,8 @@ export class AntigravityState {
 
   applyUpdate(update: AcpSessionUpdate): boolean {
     switch (update.sessionUpdate) {
+      case "current_mode_update":
+      case "plan": return false;
       case "available_commands_update":
         this.commands = update.availableCommands.map(command => ({ name: command.name, description: command.description ?? "" }));
         return true;

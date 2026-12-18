@@ -11,16 +11,16 @@ export interface AcpApproval {
   options: readonly PermissionOption[];
 }
 
-/** Decisions are transient and are never remembered across prompts or processes. */
+/** Approval cards are transient. Kintsugi never auto-answers or saves a policy. */
 export class AcpApprovals {
   private readonly pending = new Map<string, { view: AcpApproval; finish(optionId?: string): void }>();
 
-  constructor(private readonly changed: () => void, private readonly requestAttention: () => void) {}
+  constructor(private readonly changed: () => void, private readonly requestAttention: () => void, private readonly persistentChoices = false) {}
 
   get views(): AcpApproval[] { return [...this.pending.values()].map(item => item.view); }
 
   request(request: AcpPermissionRequest, signal: AbortSignal): Promise<string | undefined> {
-    const options = request.options.filter(option => option.kind === "allow_once" || option.kind === "reject_once");
+    const options = request.options.filter(option => this.persistentChoices || option.kind === "allow_once" || option.kind === "reject_once");
     if (!options.length || options.length > maxOptions || signal.aborted || this.pending.size >= maxPending) return Promise.resolve(undefined);
     const id = crypto.randomUUID();
     const decision = Promise.withResolvers<string | undefined>();

@@ -14,7 +14,7 @@ function fixture(mode: string, sessionId?: string) {
   events.on("workspace_agent_attention_requested", event => { attention.resolve(event.agentId); });
   events.on("workspace_agent_turn_finished", event => { completed.resolve(event.agentId); });
   const record: GenericAcpRecord = {
-    id: "agent-one", title: "Fixture", definition: { name: "Fixture", command: "/work/agent", args: ["--acp", "two words"] }, sessionId,
+    id: "agent-one", title: "Fixture", definition: { name: "Fixture", command: "/work/agent", args: ["--acp", "two words"], persistentApprovals: mode === "auth" }, sessionId,
   };
   const runtime = new GenericAcpRuntime({
     workspaceId: "fixture", record, events, regions: () => [], save() { saved = record.sessionId; },
@@ -70,7 +70,7 @@ test("a concurrent turn is rejected and Stop cancels a stale approval", async ()
     await runtime.send(textInput, "req");
     await attention;
     const id = runtime.approvals.views[0]!.id;
-    await expect(runtime.send(textInput, "other")).rejects.toThrow("Wait for this ACP turn");
+    await expect(runtime.send(textInput, "other")).rejects.toThrow("Wait for the current ACP operation");
     await runtime.stop();
     expect(runtime.approvals.decide(id, "allow")).toBe(false);
     await completed;
@@ -78,10 +78,9 @@ test("a concurrent turn is rejected and Stop cancels a stale approval", async ()
   } finally { await runtime.close(); }
 });
 
-test("attachments and unadvertised restore fail instead of silently starting a new session", async () => {
+test("unadvertised restore fails instead of silently starting another session", async () => {
   const { runtime, launches } = fixture("no-load", "fixture-session");
   try {
-    await expect(runtime.send({ ...textInput, attachmentNotes: ["file attached"] }, "req")).rejects.toThrow("accepts text only");
     expect(launches()).toBe(0);
     await expect(runtime.reconnect()).rejects.toThrow("cannot restore its previous session");
     expect(runtime.record.sessionId).toBe("fixture-session");
@@ -95,5 +94,28 @@ test("a peer cannot tie up the host with an oversized unterminated frame", async
     await completed;
     expect(runtime.failure?.message).toContain("frame size limit");
     expect(runtime.isBusy).toBe(false);
+  } finally { await runtime.close(); }
+});
+
+test("ACP login, advertised configuration, content, usage and explicit persistent decisions interoperate", async () => {
+  const { runtime, attention, completed } = fixture("auth");
+  try {
+    await expect(runtime.reconnect()).rejects.toThrow("Sign in first");
+    expect(runtime.authMethods.map(method => method.id)).toEqual(["oauth"]);
+    await expect(runtime.authenticate("terminal")).rejects.toThrow("advertised ACP sign-in method");
+    await runtime.authenticate("oauth");
+    expect(runtime.authUrl).toBe("https://example.test/authorize");
+    await runtime.changeOption("config", "effort", "deep");
+    expect(runtime.configuration.selections.find(option => option.id === "effort")?.current).toBe("deep");
+    await runtime.send({ text: "Review", images: [{ mimeType: "image/png", data: "AAAA" }], attachmentNotes: ["[Attached file copied into the workspace at /tmp/kintsugi-attachments/report.txt]"] }, "req");
+    await attention;
+    const [approval] = runtime.approvals.views;
+    expect(approval!.options.map(option => option.optionId)).toEqual(["allow", "always", "deny"]);
+    expect(runtime.approvals.decide(approval!.id, "always")).toBe(true);
+    await completed;
+    expect(runtime.record.usage).toEqual({ input: 10, output: 4, total: 14 });
+    expect(runtime.configuration.steps).toEqual([{ title: "Check the fixture", status: "done" }]);
+    expect(runtime.state.notices.join("\n")).toContain("fs/read_text_file");
+    expect(runtime.state.notices.join("\n")).toContain("terminal/create");
   } finally { await runtime.close(); }
 });

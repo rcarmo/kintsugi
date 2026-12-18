@@ -439,7 +439,7 @@ created=$(curl -sS -X POST http://localhost:3000/workspaces \
 id=$(jq -r '.workspace.id' <<<"$created")
 ```
 
-`source` may be `{ "type": "empty" }` or `{ "type": "workspace-template", "workspaceTemplate": "name-or-id" }`. Optional `agent` fields are `agentTypeId` (Builtin, Claude Code, Claude Code CLI, Codex, Codex CLI, Pi, or Antigravity: `builtin`, `claude`, `claude-cli`, `codex`, `codex-cli`, `pi`, `antigravity`, or `antigravity-cli`), `initialPrompt`, `model`, `thinkingLevel`, and `attachmentDraft`.
+`source` may be `{ "type": "empty" }` or `{ "type": "workspace-template", "workspaceTemplate": "name-or-id" }`. Optional `agent` fields include `agentTypeId`, `initialPrompt`, `model`, `thinkingLevel`, and `attachmentDraft`. Agent type IDs include `builtin`, `claude`, `claude-cli`, `codex`, `codex-cli`, `pi`, `antigravity`, `antigravity-cli`, and `acp`. For `acp`, set `agent.acpDefinitionId` to select an eligible definition instead of the Workspace default.
 
 Poll the same UI URL with JSON content negotiation:
 
@@ -496,6 +496,14 @@ curl -sS -X POST "http://localhost:3000/workspaces/$id/commands/agent.create" \
 ```
 
 Navigate an existing Browser view with `POST /workspaces/:id/browser/:browserId/navigate` and `{ "url": "..." }`.
+
+### ACP agents
+
+Add a definition in **Settings → ACP agents**. Give it an absolute path to a trusted Workspace executable, literal arguments, and optional non-secret environment values. Use Workspace Secrets for credentials. A definition is global or limited to one Workspace template. The scope is checked before the executable runs.
+
+`agent.create.acp` creates a tab using the Workspace default: the first definition for its template, or the first global definition. To choose another eligible definition in an existing Workspace, send `{"definitionId":"…"}` to `POST /workspaces/:id/commands/acp.create`. Copy the ID from the definition in Settings. Existing tabs retain the definition used at creation; close those tabs to stop their processes.
+
+The Agent tab shows the settings and sign-in options advertised by the executable. An optional install script runs only when an operator clicks **Run install script in this Workspace**. Image prompts and session restore require those capabilities from the executable. Kintsugi’s Workspace MCP tools require an explicit grant on the definition and HTTP MCP support from the executable. The client does not grant ACP file or terminal access, or forward external MCP credentials.
 
 ## Arrange Work views
 

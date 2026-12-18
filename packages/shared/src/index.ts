@@ -335,6 +335,7 @@ export interface WorkspaceAgentInput {
 }
 
 export interface AgentWorkspaceParameters {
+  acpDefinitionId?: string;
   agentTypeId?: string;
   /** Filled by Kintsugi before prepareWorkspace and workspace_created. */
   input?: WorkspaceAgentInput;

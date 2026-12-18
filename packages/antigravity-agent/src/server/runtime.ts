@@ -10,8 +10,9 @@ import { modelRefValue, parseModelRef, recordSubscriptionInference, setAgentMode
 import { createNativeAgents, type NativeAgentRuntime, type NativeAgentSendMode, type NativeAgentSendResult } from "@kintsugi/native-agent/server";
 import { createLivePresentation, type WorkspaceAgentInput } from "@kintsugi/shared";
 import { readFileInWorkspace, workspaceRoot } from "@kintsugi/workspace";
+import { Type } from "typebox";
 import { Value } from "typebox/value";
-import { acpConfigResultSchema, acpPromptResultSchema, acpSessionResultSchema, type AcpNotification } from "@kintsugi/acp/protocol";
+import { acpConfigChoices, acpConfigResultSchema, acpPromptResultSchema, acpSessionResultSchema, type AcpNotification } from "@kintsugi/acp/protocol";
 import { initializeAcp } from "@kintsugi/acp/rpc";
 import { antigravityHostAppDataDirectory, loadAntigravityBackgroundActivities } from "./background.ts";
 import { liveRegions } from "./render.ts";
@@ -76,21 +77,21 @@ export class AntigravityRuntime implements NativeAgentRuntime {
   get selectedModelName(): string | undefined {
     const modelOption = this.state.configOptions.find(option => option.id === "model");
     if (!modelOption) return this.record.model ? stripProviderPrefix(this.record.model) : undefined;
-    const current = modelOption.options?.find(choice => choice.value === modelOption.currentValue);
-    return current?.name ?? modelOption.currentValue;
+    const current = acpConfigChoices(modelOption).find(choice => choice.value === modelOption.currentValue);
+    return current?.name ?? (Value.Check(Type.String(), modelOption.currentValue) ? modelOption.currentValue : undefined);
   }
 
   get selection() {
     const modelOption = this.state.configOptions.find(option => option.id === "model");
     const thoughtOption = this.state.configOptions.find(option => option.id === "thought_level");
-    const models: ComposerModelOption[] = (modelOption?.options ?? []).map(choice => ({
+    const models: ComposerModelOption[] = acpConfigChoices(modelOption).map(choice => ({
       provider: "antigravity",
       id: choice.value,
       name: choice.name,
       selected: choice.value === modelOption?.currentValue,
     }));
-    const thinkingLevels = (thoughtOption?.options ?? []).map(choice => choice.value);
-    const thinkingLevel = thoughtOption?.currentValue ?? this.record.thinkingLevel ?? "";
+    const thinkingLevels = acpConfigChoices(thoughtOption).map(choice => choice.value);
+    const thinkingLevel = Value.Check(Type.String(), thoughtOption?.currentValue) ? thoughtOption.currentValue : this.record.thinkingLevel ?? "";
     return { models, thinkingLevels, thinkingLevel };
   }
 
@@ -273,7 +274,7 @@ export class AntigravityRuntime implements NativeAgentRuntime {
     if (this.record.model) {
       const targetModel = stripProviderPrefix(this.record.model);
       const modelOption = this.state.configOptions.find(option => option.id === "model");
-      if (modelOption && modelOption.currentValue !== targetModel && modelOption.options?.some(choice => choice.value === targetModel)) {
+      if (modelOption && modelOption.currentValue !== targetModel && acpConfigChoices(modelOption).some(choice => choice.value === targetModel)) {
         const updated = Value.Parse(acpConfigResultSchema, await transport.rpc.request("session/set_config_option", {
           sessionId: this.record.sessionId,
           configId: "model",
@@ -284,7 +285,7 @@ export class AntigravityRuntime implements NativeAgentRuntime {
     }
     if (this.record.thinkingLevel) {
       const thoughtOption = this.state.configOptions.find(option => option.id === "thought_level");
-      if (thoughtOption && thoughtOption.currentValue !== this.record.thinkingLevel && thoughtOption.options?.some(choice => choice.value === this.record.thinkingLevel)) {
+      if (thoughtOption && thoughtOption.currentValue !== this.record.thinkingLevel && acpConfigChoices(thoughtOption).some(choice => choice.value === this.record.thinkingLevel)) {
         const updated = Value.Parse(acpConfigResultSchema, await transport.rpc.request("session/set_config_option", {
           sessionId: this.record.sessionId,
           configId: "thought_level",
@@ -300,8 +301,8 @@ export class AntigravityRuntime implements NativeAgentRuntime {
   private syncRecordFromConfigOptions(): void {
     const modelOption = this.state.configOptions.find(option => option.id === "model");
     const thoughtOption = this.state.configOptions.find(option => option.id === "thought_level");
-    if (modelOption?.currentValue) this.record.model = modelRefValue({ provider: "antigravity", id: modelOption.currentValue });
-    if (thoughtOption?.currentValue) this.record.thinkingLevel = thoughtOption.currentValue;
+    if (Value.Check(Type.String({ minLength: 1 }), modelOption?.currentValue)) this.record.model = modelRefValue({ provider: "antigravity", id: modelOption.currentValue });
+    if (Value.Check(Type.String({ minLength: 1 }), thoughtOption?.currentValue)) this.record.thinkingLevel = thoughtOption.currentValue;
     else if (modelOption) delete this.record.thinkingLevel;
   }
 
@@ -475,7 +476,7 @@ export class AntigravityRuntime implements NativeAgentRuntime {
       if (parameters.model) {
         const target = stripProviderPrefix(parameters.model.trim());
         const modelOption = this.state.configOptions.find(option => option.id === "model");
-        if (!modelOption?.options?.some(choice => choice.value === target)) {
+        if (!acpConfigChoices(modelOption).some(choice => choice.value === target)) {
           throw invalidArguments(`Unsupported Antigravity model: ${target}`);
         }
         const updated = Value.Parse(acpConfigResultSchema, await transport.rpc.request("session/set_config_option", {
@@ -488,7 +489,7 @@ export class AntigravityRuntime implements NativeAgentRuntime {
       if (parameters.thinkingLevel) {
         const target = parameters.thinkingLevel.trim();
         const thoughtOption = this.state.configOptions.find(option => option.id === "thought_level");
-        if (!thoughtOption?.options?.some(choice => choice.value === target)) {
+        if (!acpConfigChoices(thoughtOption).some(choice => choice.value === target)) {
           throw invalidArguments(`Unsupported Antigravity thinking level: ${target}`);
         }
         const updated = Value.Parse(acpConfigResultSchema, await transport.rpc.request("session/set_config_option", {
