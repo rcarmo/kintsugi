@@ -20,6 +20,7 @@
         "@gespenst/core": "catalog:",
         "@hotwired/stimulus": "github:hotwired/dev-builds#339df548999c34d440e04c24b59ad9dc57ce3eb1",
         "@hotwired/turbo": "8.0.23",
+        "@kintsugi/acp-agent": "workspace:*",
         "@kintsugi/agent": "workspace:*",
         "@kintsugi/antigravity-agent": "workspace:*",
         "@kintsugi/antigravity-cli-agent": "workspace:*",
@@ -61,6 +62,19 @@
       "name": "@kintsugi/acp",
       "dependencies": {
         "@kintsugi/core": "workspace:*",
+        "@kintsugi/workspace": "workspace:*",
+        "typebox": "^1.0.57",
+      },
+    },
+    "packages/acp-agent": {
+      "name": "@kintsugi/acp-agent",
+      "dependencies": {
+        "@kintsugi/acp": "workspace:*",
+        "@kintsugi/agent": "workspace:*",
+        "@kintsugi/core": "workspace:*",
+        "@kintsugi/design-system": "workspace:*",
+        "@kintsugi/native-agent": "workspace:*",
+        "@kintsugi/shared": "workspace:*",
         "@kintsugi/workspace": "workspace:*",
         "typebox": "^1.0.57",
       },
@@ -808,6 +822,8 @@
     "@js-sdsl/ordered-map": ["@js-sdsl/ordered-map@4.4.2", "", {}, "sha512-iUKgm52T8HOE/makSxjqoWhe95ZJA1/G1sYsGev2JDKUSS14KAgg1LHb+Ba+IPow0xflbnSkOsZcO08C7w1gYw=="],
 
     "@kintsugi/acp": ["@kintsugi/acp@workspace:packages/acp"],
+
+    "@kintsugi/acp-agent": ["@kintsugi/acp-agent@workspace:packages/acp-agent"],
 
     "@kintsugi/agent": ["@kintsugi/agent@workspace:packages/agent"],
 

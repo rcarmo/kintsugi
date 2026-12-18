@@ -1,0 +1,99 @@
+import { expect, test } from "bun:test";
+import { connectAcpStdio } from "@kintsugi/acp/stdio";
+import { createKintsugiEventBus } from "@kintsugi/core";
+import { fileURLToPath } from "node:url";
+import { GenericAcpRuntime, type GenericAcpRecord } from "../src/server/runtime.ts";
+
+const executable = fileURLToPath(new URL("./fixtures/agent.ts", import.meta.url));
+function fixture(mode: string, sessionId?: string) {
+  let saved: string | undefined;
+  let launches = 0;
+  const events = createKintsugiEventBus();
+  const attention = Promise.withResolvers<string>();
+  const completed = Promise.withResolvers<string>();
+  events.on("workspace_agent_attention_requested", event => { attention.resolve(event.agentId); });
+  events.on("workspace_agent_turn_finished", event => { completed.resolve(event.agentId); });
+  const record: GenericAcpRecord = {
+    id: "agent-one", title: "Fixture", definition: { name: "Fixture", command: "/work/agent", args: ["--acp", "two words"] }, sessionId,
+  };
+  const runtime = new GenericAcpRuntime({
+    workspaceId: "fixture", record, events, regions: () => [], save() { saved = record.sessionId; },
+    async launch(options) {
+      expect(options.argv).toEqual(["/work/agent", "--acp", "two words"]);
+      expect(options.workspaceId).toBe("fixture");
+      launches++;
+      const child = Bun.spawn([process.execPath, "--smol", executable, mode], { env: {}, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+      return connectAcpStdio({
+        stdout: child.stdout, stderr: child.stderr, exited: child.exited,
+        write(line) { child.stdin.write(line); child.stdin.flush(); },
+        closeStdin() { child.stdin.end(); },
+        cancel() { child.kill(); },
+      }, options);
+    },
+  });
+  return { runtime, attention: attention.promise, completed: completed.promise, saved: () => saved, launches: () => launches };
+}
+const textInput = { text: "Read the file", images: [], attachmentNotes: [] };
+
+test("a configured ACP runtime prompts, exposes only temporary decisions, and restores a saved session", async () => {
+  const first = fixture("normal");
+  try {
+    await first.runtime.send(textInput, "req");
+    expect(await first.attention).toBe("agent-one");
+    expect(first.runtime.approvals.views).toHaveLength(1);
+    const [approval] = first.runtime.approvals.views;
+    expect(approval!.options.map(option => option.optionId)).toEqual(["allow", "deny"]);
+    expect(first.runtime.approvals.decide(approval!.id, "always")).toBe(false);
+    expect(first.runtime.approvals.decide(approval!.id, "allow")).toBe(true);
+    expect(first.runtime.approvals.decide(approval!.id, "allow")).toBe(false);
+    expect(await first.completed).toBe("agent-one");
+    expect(first.runtime.transcript.items.find(item => item.type === "tool")?.tool.resultText).toBe("Approved value");
+    expect(first.runtime.transcript.items.at(-1)).toMatchObject({ type: "text", text: "Approved ✓", live: false });
+    expect(first.runtime.isBusy).toBe(false);
+    await first.runtime.send(textInput, "req");
+    expect(first.launches()).toBe(1);
+    expect(first.saved()).toBe("fixture-session");
+  } finally { await first.runtime.close(); }
+
+  const resumed = fixture("normal", first.saved());
+  try {
+    await resumed.runtime.reconnect();
+    expect(resumed.runtime.transcript.items.map(item => item.type)).toEqual(["user", "text"]);
+    expect(resumed.runtime.transcript.items.at(-1)).toMatchObject({ text: "Previous reply ✓", live: false });
+    expect(resumed.runtime.approvals.views).toHaveLength(0);
+  } finally { await resumed.runtime.close(); }
+});
+
+test("a concurrent turn is rejected and Stop cancels a stale approval", async () => {
+  const { runtime, attention, completed } = fixture("normal");
+  try {
+    await runtime.send(textInput, "req");
+    await attention;
+    const id = runtime.approvals.views[0]!.id;
+    await expect(runtime.send(textInput, "other")).rejects.toThrow("Wait for this ACP turn");
+    await runtime.stop();
+    expect(runtime.approvals.decide(id, "allow")).toBe(false);
+    await completed;
+    expect(runtime.transcript.items.at(-1)).toMatchObject({ text: "Did not read the file" });
+  } finally { await runtime.close(); }
+});
+
+test("attachments and unadvertised restore fail instead of silently starting a new session", async () => {
+  const { runtime, launches } = fixture("no-load", "fixture-session");
+  try {
+    await expect(runtime.send({ ...textInput, attachmentNotes: ["file attached"] }, "req")).rejects.toThrow("accepts text only");
+    expect(launches()).toBe(0);
+    await expect(runtime.reconnect()).rejects.toThrow("cannot restore its previous session");
+    expect(runtime.record.sessionId).toBe("fixture-session");
+  } finally { await runtime.close(); }
+});
+
+test("a peer cannot tie up the host with an oversized unterminated frame", async () => {
+  const { runtime, completed } = fixture("oversize");
+  try {
+    await runtime.send(textInput, "req");
+    await completed;
+    expect(runtime.failure?.message).toContain("frame size limit");
+    expect(runtime.isBusy).toBe(false);
+  } finally { await runtime.close(); }
+});

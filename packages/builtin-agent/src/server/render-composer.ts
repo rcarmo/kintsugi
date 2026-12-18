@@ -25,6 +25,8 @@ export interface AgentStatsView {
   descendantCost?: number;
   familyCacheHitPercent?: number | null;
   modelName: string | undefined;
+  /** Harness chooses the model itself, without a Kintsugi provider or picker. */
+  modelManagedByHarness?: boolean;
   thinkingLevel: string;
   thinkingLevels: string[];
   models: ComposerModelOption[];
@@ -132,8 +134,8 @@ export async function renderLaunchComposerSettings(options: { frameId: string; f
 }
 
 /** `busyMode` is what sending does while the agent works: queue a follow-up, or steer the running turn. */
-export function renderPromptActions(ctx: AgentRenderContext | undefined, busy: boolean, hasStoppableWork = busy, busyMode: "steer" | "followUp" = "steer"): string {
-  const initialLabel = busy ? (busyMode === "followUp" ? "Queue follow-up" : "Steer agent") : "Send prompt";
+export function renderPromptActions(ctx: AgentRenderContext | undefined, busy: boolean, hasStoppableWork = busy, busyMode: "steer" | "followUp" | "stopOnly" = "steer"): string {
+  const initialLabel = busy && busyMode !== "stopOnly" ? (busyMode === "followUp" ? "Queue follow-up" : "Steer agent") : "Send prompt";
   const activeLabel = busy ? "Agent is working — click to stop" : "Subagents are working — click to stop";
   const state = hasStoppableWork ? "active" : "initial";
   const paneAttrs = ctx
@@ -185,14 +187,7 @@ export function renderAgentPaneComposerFooter(ctx: AgentRenderContext, stats: Ag
   const thinkingLevelFormId = `${formPrefix}_thinking_level`;
   const selectionForms = `<form id="${modelFormId}" method="post" action="${escapeHtml(agentPath(ctx, "/model"))}" hidden></form>
 ${stats.thinkingLevels.length > 0 ? `<form id="${thinkingLevelFormId}" method="post" action="${escapeHtml(agentPath(ctx, "/thinking-level"))}" hidden></form>` : ""}`;
-  return `<span data-agent-compact-available="${stats.compactAvailable}" hidden></span>
-${meter}
-${stats.inputTokens === null ? "" : `<span class="agent-stat" data-footer-drop="1" title="Tokens up (input)${stats.nativeBranchUsage ? " on this branch" : ""}">↑ <b>${formatTokens(stats.inputTokens)}</b></span>`}
-${stats.outputTokens === null ? "" : `<span class="agent-stat" data-footer-drop="1" title="Tokens down (output)${stats.nativeBranchUsage ? " on this branch" : ""}">↓ <b>${formatTokens(stats.outputTokens)}</b></span>`}
-${stats.cost === null ? "" : `<span class="agent-stat" data-footer-drop="2" title="${stats.nativeBranchUsage ? `This branch cost, including compaction and recorded attempts.${stats.descendantCost === undefined ? "" : " Plus what its subagents and its scripts' one-shot agents cost, excluding inherited usage."} Updated when usage commits.` : "Agent cost. Updated at agent turn end."}"><b>${formatCost(stats.cost)}${stats.descendantCost === undefined ? "" : ` + ${formatCost(stats.descendantCost)}`}</b></span>`}
-<span class="agent-stat" data-footer-drop="2" title="CH: provider-reported prompt-token hit rate${stats.nativeBranchUsage ? " on this branch, including compaction and model tools; excluding descendants" : " for this session"}${stats.familyCacheHitPercent === undefined ? "" : ". Second percentage: this branch plus all delegated and one-shot descendants; token-weighted, each branch counted once"}. Reused input divided by all prompt tokens, including writes. Output tokens are excluded. N/A means no usable usage data; providers may report unavailable hits as zero.">CH <b>${stats.cacheHitPercent == null ? "N/A" : `${stats.cacheHitPercent.toFixed(0)}%`}${stats.familyCacheHitPercent === undefined ? "" : ` / ${stats.familyCacheHitPercent === null ? "N/A" : `${stats.familyCacheHitPercent.toFixed(0)}%`}`}</b></span>
-${stats.optimizer ? renderOptimizerChip(stats.optimizer) : ""}
-${selectionForms}
+  const selectionControls = stats.modelManagedByHarness ? '<span class="agent-stat" title="Model set by the agent executable">Model managed by agent</span>' : `${selectionForms}
 ${renderSharedComposerSelections({
     modelFormId,
     thinkingLevelFormId,
@@ -204,4 +199,12 @@ ${renderSharedComposerSelections({
     connectedProvider: stats.connectedProvider,
     preserveControls: true,
   })}`;
+  return `<span data-agent-compact-available="${stats.compactAvailable}" hidden></span>
+${meter}
+${stats.inputTokens === null ? "" : `<span class="agent-stat" data-footer-drop="1" title="Tokens up (input)${stats.nativeBranchUsage ? " on this branch" : ""}">↑ <b>${formatTokens(stats.inputTokens)}</b></span>`}
+${stats.outputTokens === null ? "" : `<span class="agent-stat" data-footer-drop="1" title="Tokens down (output)${stats.nativeBranchUsage ? " on this branch" : ""}">↓ <b>${formatTokens(stats.outputTokens)}</b></span>`}
+${stats.cost === null ? "" : `<span class="agent-stat" data-footer-drop="2" title="${stats.nativeBranchUsage ? `This branch cost, including compaction and recorded attempts.${stats.descendantCost === undefined ? "" : " Plus what its subagents and its scripts' one-shot agents cost, excluding inherited usage."} Updated when usage commits.` : "Agent cost. Updated at agent turn end."}"><b>${formatCost(stats.cost)}${stats.descendantCost === undefined ? "" : ` + ${formatCost(stats.descendantCost)}`}</b></span>`}
+<span class="agent-stat" data-footer-drop="2" title="CH: provider-reported prompt-token hit rate${stats.nativeBranchUsage ? " on this branch, including compaction and model tools; excluding descendants" : " for this session"}${stats.familyCacheHitPercent === undefined ? "" : ". Second percentage: this branch plus all delegated and one-shot descendants; token-weighted, each branch counted once"}. Reused input divided by all prompt tokens, including writes. Output tokens are excluded. N/A means no usable usage data; providers may report unavailable hits as zero.">CH <b>${stats.cacheHitPercent == null ? "N/A" : `${stats.cacheHitPercent.toFixed(0)}%`}${stats.familyCacheHitPercent === undefined ? "" : ` / ${stats.familyCacheHitPercent === null ? "N/A" : `${stats.familyCacheHitPercent.toFixed(0)}%`}`}</b></span>
+${stats.optimizer ? renderOptimizerChip(stats.optimizer) : ""}
+${selectionControls}`;
 }

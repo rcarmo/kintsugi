@@ -13,7 +13,7 @@ export function createNativeAgentRendering<Runtime extends NativeAgentRuntime>(o
   channelName: string;
   /** Path segment under the workspace for this Agent type's routes, such as `codex-agents`. */
   routeSegment: string;
-  busyMode?: "steer" | "followUp";
+  busyMode?: "steer" | "followUp" | "stopOnly";
   transcript(runtime: Runtime): TranscriptItem[];
   steps?(runtime: Runtime): readonly AgentStep[];
   stats(runtime: Runtime): AgentStatsView;

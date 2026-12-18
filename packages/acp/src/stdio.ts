@@ -19,6 +19,27 @@ export interface AcpStdioOptions {
   onNotification(notification: AcpNotification): void;
   onFailed(error: Error): void;
   requestPermission?: AcpPermissionHandler;
+  maxFrameBytes?: number;
+}
+
+/** A bounded reader for configured processes: reject a partial oversized frame too. */
+async function* boundedLines(stream: ReadableStream<Uint8Array>, limit: number) {
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let line = "";
+  let bytes = 0;
+  for await (const chunk of stream) {
+    for (let start = 0; start < chunk.length;) {
+      const newline = chunk.indexOf(10, start);
+      const end = newline === -1 ? chunk.length : newline;
+      bytes += end - start;
+      if (bytes > limit) throw new Error("ACP message exceeds the frame size limit");
+      line += decoder.decode(chunk.subarray(start, end), { stream: newline === -1 });
+      if (newline !== -1) { yield line; line = ""; bytes = 0; }
+      start = end + 1;
+    }
+  }
+  line += decoder.decode();
+  if (line) yield line;
 }
 
 /** Bind the ACP client to a subprocess with an owned lifetime. */
@@ -42,7 +63,9 @@ export function connectAcpStdio(child: AcpStdioProcess, options: AcpStdioOptions
     }
     stderr = (stderr + stderrDecoder.decode()).slice(-16000);
   })().catch(() => {}); // The process exit promise reports helper/transport failures.
-  const lines = createInterface({ input: Readable.from(child.stdout), crlfDelay: Infinity });
+  const lines = options.maxFrameBytes === undefined
+    ? createInterface({ input: Readable.from(child.stdout), crlfDelay: Infinity })
+    : boundedLines(child.stdout, options.maxFrameBytes);
   const reading = (async () => {
     try {
       for await (const line of lines) if (line.trim()) rpc.receive(line);

@@ -34,6 +34,11 @@ describe("Agent pane residency", () => {
     expect(agentComposerPrimaryAction(true, "Follow up", 0)).toBe("steer");
     expect(agentComposerPrimaryAction(false, "", 0)).toBe("send");
   });
+
+  test("keeps Stop available for single-turn agents when the next prompt is drafted", () => {
+    expect(agentComposerPrimaryAction(true, "Draft for later", 1, true, "stopOnly")).toBe("abort");
+    expect(agentComposerPrimaryAction(false, "Draft for later", 0, false, "stopOnly")).toBe("send");
+  });
 });
 
 describe("agent terminal output", () => {

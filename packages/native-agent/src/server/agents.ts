@@ -133,7 +133,7 @@ async function purgeNativeAgent(workspaceId: string, agentId: string, root: stri
 export function createNativeAgents<Record extends NativeAgentRecord, Runtime extends NativeAgentRuntime>(options: {
   store: () => NativeAgentStore<Record>;
   settings: Pick<ReturnType<typeof createCliModelSettings>, "prepare">;
-  newRecord(selected: CliModelSettings): Record;
+  newRecord(selected: CliModelSettings): Record | Promise<Record>;
   open(workspaceId: string, record: Record, save: () => void, events: KintsugiEventBus): Promise<Runtime>;
   activate?(runtime: Runtime): Promise<void>;
 }, getEvents: () => KintsugiEventBus) {
@@ -157,7 +157,7 @@ export function createNativeAgents<Record extends NativeAgentRecord, Runtime ext
   }
   async function create(workspaceId: string, parameters: { model?: string; thinkingLevel?: string; input?: WorkspaceAgentInput } = {}) {
     return serialize(workspaceId, async () => {
-      const record = options.newRecord(await options.settings.prepare({ model: parameters.model ?? "", thinkingLevel: parameters.thinkingLevel ?? "" }));
+      const record = await options.newRecord(await options.settings.prepare({ model: parameters.model ?? "", thinkingLevel: parameters.thinkingLevel ?? "" }));
       store().add(workspaceId, record);
       const runtime = await ready(workspaceId, record.id);
       await options.activate?.(runtime);

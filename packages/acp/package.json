@@ -5,6 +5,7 @@
   "exports": {
     "./protocol": "./src/protocol.ts",
     "./rpc": "./src/rpc.ts",
+    "./stdio": "./src/stdio.ts",
     "./workspace": "./src/workspace.ts"
   },
   "dependencies": {
