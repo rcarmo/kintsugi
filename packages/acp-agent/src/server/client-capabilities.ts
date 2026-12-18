@@ -102,6 +102,9 @@ export async function openAcpClientCapabilities(options: CapabilityOptions, life
         await processes.start({ id, command, cwd: workspaceRoot, deadline: Date.now() + 10 * 60_000 });
         signal.throwIfAborted(); lifetime.throwIfAborted();
         options.terminalStarted(id, [input.command, ...input.args ?? []].join(" "));
+        void exit(id, lifetime).catch(() => {
+          if (!lifetime.aborted && terminals.has(id)) options.terminalEnded(id, "The terminal ended without a recorded exit", 1);
+        });
         return { terminalId: id };
       } catch (error) {
         // A concurrent disconnect can release the ID before start finishes.
@@ -149,6 +152,12 @@ export async function openAcpClientCapabilities(options: CapabilityOptions, life
   }
   return {
     clientCapabilities, requests: handlers,
+    async stopTerminal(id: string) {
+      if (!terminals.has(id)) throw invalidArguments("ACP terminal is not owned by this connection");
+      await processes.stop(id);
+      const ended = await processes.state(id);
+      if (ended.state === "exited") options.terminalEnded(id, ended.output.text.slice(-limit), ended.exitCode ?? 130);
+    },
     async release() {
       const ids = [...terminals.keys()];
       terminals.clear();

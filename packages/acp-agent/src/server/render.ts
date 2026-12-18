@@ -59,9 +59,16 @@ export const rendering = createNativeAgentRendering<GenericAcpRuntime>({
     }))];
   },
   background: {
-    activities: runtime => runtime.installActivity ? [runtime.installActivity] : [],
+    activities: runtime => [
+      ...runtime.installActivity ? [runtime.installActivity] : [],
+      ...runtime.transcript.items.flatMap(item => item.type === "tool" && item.tool.terminalProcessId ? [{
+        key: item.tool.terminalProcessId, title: "ACP terminal command", kind: "terminal", running: item.tool.status === "running",
+        details: {}, stoppable: item.tool.status === "running", opens: "inline" as const, result: item.tool.resultText,
+        startedBy: { itemKey: item.key, label: "View terminal in transcript" },
+      }] : []),
+    ],
     async detail(_runtime, activity) { return `<pre>${escapeHtml(activity.result || activity.details.Status || "Running")}</pre>`; },
-    async stop(runtime) { runtime.stopInstall(); },
+    async stop(runtime, activity) { if (activity.kind === "terminal") await runtime.stopTerminal(activity.key); else runtime.stopInstall(); },
   },
   steps: runtime => runtime.configuration.steps,
   stats: runtime => ({ contextPercent: runtime.configuration.context ? runtime.configuration.context.used / runtime.configuration.context.size * 100 : null, compactAvailable: false, inputTokens: runtime.record.usage?.input ?? null, outputTokens: runtime.record.usage?.output ?? null, cost: null, modelName: undefined, modelManagedByHarness: true, thinkingLevel: "", thinkingLevels: [], models: [] }),

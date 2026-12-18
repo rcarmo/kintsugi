@@ -386,6 +386,11 @@ export class GenericAcpRuntime implements NativeAgentRuntime {
     });
   }
 
+  async stopTerminal(id: string): Promise<void> {
+    if (!this.clientCapabilities) throw invalidArguments("ACP terminal is no longer available");
+    await this.clientCapabilities.stopTerminal(id);
+  }
+
   stopInstall(): void { if (this.installActivity?.running) this.operation?.abort(); }
 
   async configure(parameters: { model?: string; thinkingLevel?: string }): Promise<void> {
