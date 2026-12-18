@@ -1,7 +1,7 @@
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import type { AcpNotification } from "./protocol.ts";
-import { AcpRpc, type AcpPermissionHandler } from "./rpc.ts";
+import { AcpRpc, type AcpRpcOptions } from "./rpc.ts";
 
 const gracefulCloseMs = 3_000;
 
@@ -18,7 +18,8 @@ export interface AcpStdioOptions {
   label: string;
   onNotification(notification: AcpNotification): void;
   onFailed(error: Error): void;
-  requestPermission?: AcpPermissionHandler;
+  requestPermission?: AcpRpcOptions["requestPermission"];
+  clientRequests?: AcpRpcOptions["clientRequests"];
   maxFrameBytes?: number;
 }
 
@@ -49,6 +50,7 @@ export function connectAcpStdio(child: AcpStdioProcess, options: AcpStdioOptions
   let exited = false;
   const rpc = new AcpRpc(line => child.write(line), options.onNotification, {
     requestPermission: options.requestPermission,
+    clientRequests: options.clientRequests,
     onFailed(error) {
       if (closing) return;
       if (!exited) child.cancel();

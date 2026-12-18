@@ -1,3 +1,4 @@
+import { openAcpClientCapabilities } from "./client-capabilities.ts";
 import { createNativeHistoryStore, type NativeHistoryRow } from "@kintsugi/agent/server/native-history";
 import type { BackgroundActivity } from "@kintsugi/agent/server/background-activity";
 import { grantedNativeMcpTools } from "@kintsugi/builtin-agent/server/native-mcp";
@@ -68,6 +69,8 @@ export class GenericAcpRuntime implements NativeAgentRuntime {
   private imageSupported = false;
   private mcpGranted = false;
   private mcpLifetime?: AbortController;
+  private clientLifetime?: AbortController;
+  private clientCapabilities?: Awaited<ReturnType<typeof openAcpClientCapabilities>>;
   private operation?: AbortController;
   installActivity?: BackgroundActivity;
   private stopTelemetry?: () => Promise<void>;
@@ -126,6 +129,8 @@ export class GenericAcpRuntime implements NativeAgentRuntime {
 
   delivered(requestId: string): boolean { return this.received.has(requestId); }
 
+  private notice(message: string): void { if (this.state.notices.length < 20 && !this.state.notices.includes(message)) this.state.notices.push(message); }
+
   private onNotification(notification: AcpNotification): void {
     if (notification.method === "client/unsupportedRequest") {
       if (this.state.notices.length < 20) this.state.notices.push(`The ACP agent requested ${notification.requestMethod.slice(0, 100)}, which Kintsugi does not support.`);
@@ -140,13 +145,17 @@ export class GenericAcpRuntime implements NativeAgentRuntime {
   private async disconnect(): Promise<void> {
     this.epoch++;
     this.approvals.cancelAll();
+    this.clientLifetime?.abort();
+    this.clientLifetime = undefined;
+    const client = this.clientCapabilities;
+    this.clientCapabilities = undefined;
     const connection = this.connection;
     this.connection = undefined;
     this.mcpLifetime?.abort();
     this.mcpLifetime = undefined;
     const revokeMcp = this.mcpGranted;
     this.mcpGranted = false;
-    try { await connection?.close(); }
+    try { await Promise.all([connection?.close(), client?.release()]); }
     finally { if (revokeMcp) await revokeAgentMcp(this.workspaceId, this.agentId); }
   }
 
@@ -173,12 +182,27 @@ export class GenericAcpRuntime implements NativeAgentRuntime {
     const previousTranscript = this.transcript;
     try {
       const launch = this.options.launch ?? openWorkspaceAcpTransport;
+      if (definition.fileAccess || definition.terminalAccess) {
+        const lifetime = new AbortController();
+        this.clientLifetime = lifetime;
+        const capabilities = await openAcpClientCapabilities({
+          workspaceId: this.workspaceId, definition,
+          allows: sessionId => epoch === this.epoch && this.active?.promptSent === true && !this.active.cancelled && this.record.sessionId === sessionId,
+          terminalStarted: (id, command) => { this.transcript.terminalStarted(id, command); this.presentation.invalidate(); },
+          terminalEnded: (id, output, status) => { this.transcript.terminalEnded(id, output, status); this.presentation.invalidate(); },
+        }, lifetime.signal);
+        if (lifetime.signal.aborted) { await capabilities.release(); throw new Error("ACP agent is closed"); }
+        this.clientCapabilities = capabilities;
+        if (definition.terminalAccess && !capabilities.clientCapabilities.terminal) this.notice("The ACP terminal sandbox could not start. Terminal access is disabled.");
+        if (definition.fileAccess && !capabilities.clientCapabilities.fs) this.notice("The rooted Workspace file helper is unavailable. ACP file access is disabled.");
+      }
       const connection = await launch({
         workspaceId: this.workspaceId,
         label: definition.name,
         argv: [definition.command, ...definition.args],
         env: definition.env,
         maxFrameBytes,
+        clientRequests: this.clientCapabilities?.requests,
         onNotification: note => { if (epoch === this.epoch) this.onNotification(note); },
         onFailed: error => {
           if (epoch !== this.epoch) return;
@@ -193,7 +217,7 @@ export class GenericAcpRuntime implements NativeAgentRuntime {
         throw new Error("ACP agent is closed");
       }
       this.connection = connection;
-      const init = await deadline(initializeAcp(connection.rpc), connectDeadlineMs, "ACP initialization timed out");
+      const init = await deadline(initializeAcp(connection.rpc, this.clientCapabilities?.clientCapabilities), connectDeadlineMs, "ACP initialization timed out");
       const methods = (init.authMethods ?? []).slice(0, 20);
       this.authMethods = methods.filter(method => !method.type || method.type === "agent");
       this.manualAuthMethods = methods.filter(method => method.type === "terminal");
@@ -290,6 +314,7 @@ export class GenericAcpRuntime implements NativeAgentRuntime {
       }, stopDeadlineMs);
       turn.stopTimer.unref();
     }
+    await this.clientCapabilities?.release().catch(error => console.error("Could not stop ACP terminals", error));
   }
 
   private publishBusy(busy: boolean): void {
@@ -359,6 +384,11 @@ export class GenericAcpRuntime implements NativeAgentRuntime {
         .catch(async error => { await this.disconnect(); throw error; });
       this.configuration.applied(kind, value, result);
     });
+  }
+
+  async stopTerminal(id: string): Promise<void> {
+    if (!this.clientCapabilities) throw invalidArguments("ACP terminal is no longer available");
+    await this.clientCapabilities.stopTerminal(id);
   }
 
   stopInstall(): void { if (this.installActivity?.running) this.operation?.abort(); }

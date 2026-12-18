@@ -67,10 +67,21 @@ export class AcpTranscript {
     }
   }
 
+  terminalStarted(id: string, command: string): void {
+    this.append({ key: id, type: "tool", tool: { callId: id, name: "bash", args: { command }, status: "running", terminalProcessId: id } });
+  }
+
+  terminalEnded(id: string, output: string, exitCode: number): void {
+    const item = this.items.find(row => row.key === id);
+    if (item?.type !== "tool" || item.tool.status !== "running") return;
+    item.tool.status = exitCode === 0 ? "ok" : "error";
+    item.tool.resultText = output;
+  }
+
   settle(): void {
     for (const item of this.items) {
       if (item.type === "text" || item.type === "thinking") item.live = false;
-      if (item.type === "tool" && item.tool.status === "running") item.tool.status = "error";
+      if (item.type === "tool" && item.tool.status === "running" && !item.tool.terminalProcessId) item.tool.status = "error";
     }
   }
 }

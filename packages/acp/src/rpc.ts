@@ -19,6 +19,7 @@ export type AcpPermissionHandler = (request: AcpPermissionRequest, signal: Abort
 
 export interface AcpRpcOptions {
   requestPermission?: AcpPermissionHandler;
+  clientRequests?: ReadonlyMap<string, (params: JsonValue | undefined, signal: AbortSignal) => Promise<JsonValue>>;
   onFailed?(error: Error): void;
 }
 
@@ -34,6 +35,7 @@ export class AcpRpc {
   private nextId = 0;
   private readonly pending = new Map<number, { resolve(value: JsonValue): void; reject(error: Error): void }>();
   private readonly permissions = new Map<RequestId, { sessionId: string; abort: AbortController }>();
+  private readonly clientCalls = new Map<RequestId, AbortController>();
   private readonly unsupported = new Set<string>();
   private failure?: Error;
 
@@ -55,6 +57,7 @@ export class AcpRpc {
     if (this.failure) return;
     this.send({ method, params });
     if (method === "session/cancel") {
+      for (const call of this.clientCalls.values()) call.abort();
       for (const [id, permission] of this.permissions) {
         if (permission.sessionId !== params.sessionId) continue;
         this.permissions.delete(id);
@@ -88,7 +91,7 @@ export class AcpRpc {
       if (message.id !== undefined) {
         const id = message.id;
         if (!Value.Check(requestId, id)) throw new Error("Invalid ACP request ID");
-        if (this.permissions.has(id)) throw new Error("Duplicate pending ACP request ID");
+        if (this.permissions.has(id) || this.clientCalls.has(id)) throw new Error("Duplicate pending ACP request ID");
         this.receiveRequest(id, message.method, message.params);
       } else if (message.method === "session/update" && Value.Check(acpSessionUpdateParamsSchema, message.params)) {
         this.onNotification({ method: "session/update", sessionId: message.params.sessionId, update: message.params.update });
@@ -114,6 +117,18 @@ export class AcpRpc {
   }
 
   private receiveRequest(id: RequestId, method: string, params: JsonValue | undefined): void {
+    const clientRequest = this.options.clientRequests?.get(method);
+    if (clientRequest) {
+      if (this.clientCalls.size >= 16) { this.send({ id, error: { code: -32001, message: "Too many ACP client requests" } }); return; }
+      const abort = new AbortController();
+      this.clientCalls.set(id, abort);
+      void Promise.resolve().then(() => clientRequest(params, abort.signal)).then(result => {
+        if (abort.signal.aborted) this.send({ id, error: { code: -32000, message: "ACP client operation cancelled" } });
+        else this.send({ id, result });
+      }, error => this.send({ id, error: { code: -32602, message: error instanceof Error ? error.message : "ACP client operation refused" } }))
+        .finally(() => this.clientCalls.delete(id));
+      return;
+    }
     const handler = this.options.requestPermission;
     if (method !== "session/request_permission" || !handler) {
       this.send({ id, error: { code: -32601, message: `Kintsugi does not support ${method} yet` } });
@@ -156,15 +171,17 @@ export class AcpRpc {
     this.pending.clear();
     for (const permission of this.permissions.values()) permission.abort.abort();
     this.permissions.clear();
+    for (const call of this.clientCalls.values()) call.abort();
+    this.clientCalls.clear();
     this.options.onFailed?.(error);
   }
 }
 
-export async function initializeAcp(rpc: Pick<AcpRpc, "request">) {
+export async function initializeAcp(rpc: Pick<AcpRpc, "request">, clientCapabilities: JsonObject = {}) {
   const result = Value.Parse(acpInitializeResultSchema, await rpc.request("initialize", {
     protocolVersion: acpProtocolVersion,
     // Do not advertise file or terminal access until handlers are wired up and confined.
-    clientCapabilities: {},
+    clientCapabilities,
     clientInfo: { name: "kintsugi", version: "1.0.0" },
   }));
   if (result.protocolVersion !== acpProtocolVersion) throw new Error(`Unsupported ACP protocol version: ${result.protocolVersion}`);
