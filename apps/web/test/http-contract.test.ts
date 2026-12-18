@@ -395,7 +395,7 @@ describe("HTTP contracts", () => {
       } } },
     });
     expect(Object.keys(specification.components.schemas.CreateWorkspace.properties.agent.properties).sort()).toEqual([
-      "agentTypeId", "attachmentDraft", "initialPrompt", "model", "thinkingLevel",
+      "acpDefinitionId", "agentTypeId", "attachmentDraft", "initialPrompt", "model", "thinkingLevel",
     ]);
     expect(specification).not.toMatchObject({ paths: { "/api/workspaces": expect.anything() } });
     expect(specification).not.toMatchObject({ paths: { "/workspaces/{id}/agents/{conversationId}/close": expect.anything() } });
