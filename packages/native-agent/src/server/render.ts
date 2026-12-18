@@ -6,14 +6,17 @@ import { renderBackgroundActivities, type BackgroundActivity } from "@kintsugi/a
 import { renderAgentSteps, type AgentStep } from "@kintsugi/agent/server/steps";
 import { renderAgentPane, renderAgentPaneComposerFooter, renderPromptActions, type AgentStatsView } from "@kintsugi/builtin-agent/server/render-composer";
 import { escapeHtml, liveCollection, type LiveRegion } from "@kintsugi/shared";
+import { notificationControlId, renderNotificationControl } from "@kintsugi/builtin-agent/server/native-notifications";
 import type { NativeAgentRuntime } from "./agents.ts";
 
 /** A native Agent's pane: its projected transcript, then notices and a lost connection. */
 export function createNativeAgentRendering<Runtime extends NativeAgentRuntime>(options: {
   channelName: string;
+  permissionNotifications?: boolean;
+  backgroundControl?: boolean;
   /** Path segment under the workspace for this Agent type's routes, such as `codex-agents`. */
   routeSegment: string;
-  busyMode?: "steer" | "followUp";
+  busyMode?: "steer" | "followUp" | "stopOnly";
   transcript(runtime: Runtime): TranscriptItem[];
   steps?(runtime: Runtime): readonly AgentStep[];
   stats(runtime: Runtime): AgentStatsView;
@@ -68,11 +71,12 @@ export function createNativeAgentRendering<Runtime extends NativeAgentRuntime>(o
       { target: ids.actions(ctx), html: renderPromptActions(ctx, runtime.isTurnRunning, runtime.isBusy, options.busyMode) },
       { target: ids.stats(ctx), html: renderAgentPaneComposerFooter(ctx, options.stats(runtime)), morph: false },
       { target: ids.completionCatalog(ctx), html: runtime.completionCatalog },
+      ...(options.permissionNotifications ? [{ target: notificationControlId(ctx), html: renderNotificationControl(ctx, runtime.isTurnRunning, true), action: "replace" as const }] : []),
     ];
   }
   async function paneHtml(runtime: Runtime) {
     await runtime.refreshCompletionCatalog();
-    return renderAgentPane(renderContext(runtime), { agentId: runtime.agentId }, { regions: () => liveRegions(runtime) }, { moduleChannel: options.channelName, notifications: false, background: false, initialPromptDraft: false });
+    return renderAgentPane(renderContext(runtime), { agentId: runtime.agentId }, { regions: () => liveRegions(runtime) }, { moduleChannel: options.channelName, notifications: options.permissionNotifications ?? false, background: options.backgroundControl ?? false, initialPromptDraft: false });
   }
   return { channelName: options.channelName, routeSegment: options.routeSegment, background: options.background, renderContext, transcriptItems, liveRegions, paneHtml };
 }

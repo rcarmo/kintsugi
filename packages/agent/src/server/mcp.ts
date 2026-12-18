@@ -1,3 +1,4 @@
+import type { WorkspaceTool } from "./workspace-tool.ts";
 import type { KintsugiEventBus } from "@kintsugi/core";
 import { execWorkspaceShell } from "@kintsugi/workspace";
 import { authenticateAgentRequest, createAgentMcpCredentials } from "./mcp-credentials.ts";
@@ -14,14 +15,16 @@ async function agentInstructions(workspaceId: string, agentId: string, applicati
 let credentials: ReturnType<typeof createAgentMcpCredentials> | undefined;
 function credentialStore() { return credentials ??= createAgentMcpCredentials(); }
 let events: KintsugiEventBus | undefined;
+const extraTools = new Map<string, ReadonlyMap<string, WorkspaceTool[]>>();
 const mcp = createAgentMcpServer({
   authenticate: (token) => credentialStore().authenticate(token),
-  tools: ({ workspaceId, agentId }) => createKintsugiControlTools(workspaceId, { events, agentId }),
+  tools: ({ workspaceId, agentId }) => [...createKintsugiControlTools(workspaceId, { events, agentId }), ...(extraTools.get(workspaceId)?.get(agentId) ?? [])],
   instructions: ({ workspaceId, agentId }) => agentInstructions(workspaceId, agentId),
 });
 export function configureAgentMcp(eventBus: KintsugiEventBus): void {
   events = eventBus;
   eventBus.on("workspace_deleting", async ({ workspaceId }) => {
+    extraTools.delete(workspaceId);
     credentialStore().revokeWorkspace(workspaceId);
     await mcp.revoke({ workspaceId });
   });
@@ -35,6 +38,9 @@ export function handleAgentMcpRequest(request: Request, workspaceId?: string): P
 }
 
 export async function revokeAgentMcp(workspaceId: string, agentId: string): Promise<void> {
+  const remaining = new Map(extraTools.get(workspaceId));
+  remaining.delete(agentId);
+  if (remaining.size) extraTools.set(workspaceId, remaining); else extraTools.delete(workspaceId);
   abandonSettlingTurn(agentId);
   credentialStore().revoke({ workspaceId, agentId });
   await mcp.revoke({ workspaceId, agentId });
@@ -48,10 +54,13 @@ export interface CliAgentConnection {
 }
 
 /** Prepare the relay, native instructions, and credential as one CLI connection. */
-export async function prepareCliAgentConnection(workspaceId: string, agentId: string, applicationInstructions?: string): Promise<CliAgentConnection> {
+export async function prepareCliAgentConnection(workspaceId: string, agentId: string, applicationInstructions?: string, additionalTools?: WorkspaceTool[]): Promise<CliAgentConnection> {
   // CLIs discover the root AGENTS.md themselves, by their own rules.
   const [, appended, agentsFiles] = await Promise.all([startMcpRelay(workspaceId), agentInstructions(workspaceId, agentId, applicationInstructions), loadWorkspaceAgentsFiles(workspaceId, { includeRoot: false })]);
   const instructions = [appended, ...agentsFiles.map(formatProjectInstructions)].join("\n\n");
+  const workspaceTools = new Map(extraTools.get(workspaceId));
+  if (additionalTools?.length) workspaceTools.set(agentId, additionalTools); else workspaceTools.delete(agentId);
+  if (workspaceTools.size) extraTools.set(workspaceId, workspaceTools); else extraTools.delete(workspaceId);
   return { url: "http://127.0.0.1:2988/mcp", token: credentialStore().issue({ workspaceId, agentId, instructionDelivery: "system-prompt" }), instructions };
 }
 

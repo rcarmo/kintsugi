@@ -73,6 +73,7 @@ declare module "@kintsugi/core" {
     workspace_user_activity: WorkspaceUserActivityEvent;
     workspace_title_changed: WorkspaceTitleChangedEvent;
     workspace_agent_turn_finished: WorkspaceAgentTurnFinishedEvent;
+    workspace_agent_attention_requested: WorkspaceAgentTurnFinishedEvent;
     workspace_agent_title_changed: WorkspaceAgentTitleChangedEvent;
     workspace_agent_view_invalidated: WorkspaceAgentViewInvalidatedEvent;
   }

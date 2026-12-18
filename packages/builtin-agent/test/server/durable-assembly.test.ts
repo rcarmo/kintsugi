@@ -36,7 +36,7 @@ test("native registry includes registered controls and receipt tasks, but no int
   try {
     const registry = createDurableWorkspaceRegistry("assembly-workspace");
     const tools = registry.snapshot().tools().map(({ tool }) => tool);
-    expect(tools.map((tool) => tool.name).sort()).toEqual(["assembly-control", "bash", "edit", "read", "write"]);
+    expect(tools.map((tool) => tool.name).sort()).toEqual(["assembly-control", "bash", "edit", "read", "search_native_history", "write"]);
     expect(tools.find((tool) => tool.name === "read")?.replay).toBe("safe");
     expect(tools.find((tool) => tool.name === "assembly-control")?.replay).toBe("unsafe");
     expect(registry.snapshot().task("kintsugi.bash-operation")).toBeDefined();

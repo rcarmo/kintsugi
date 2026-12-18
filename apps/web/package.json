@@ -36,6 +36,7 @@
     "@kintsugi/host": "workspace:*",
     "@kintsugi/prompt": "workspace:*",
     "@kintsugi/codex-cli-agent": "workspace:*",
+    "@kintsugi/acp-agent": "workspace:*",
     "@kintsugi/antigravity-agent": "workspace:*",
     "@kintsugi/antigravity-cli-agent": "workspace:*",
     "@kintsugi/claude-agent": "workspace:*",

@@ -1,0 +1,19 @@
+{
+  "name": "@kintsugi/acp-agent",
+  "private": true,
+  "type": "module",
+  "exports": { "./server": "./src/server/index.ts" },
+  "dependencies": {
+    "@kintsugi/acp": "workspace:*",
+    "@kintsugi/agent": "workspace:*",
+    "@kintsugi/builtin-agent": "workspace:*",
+    "@kintsugi/core": "workspace:*",
+    "@kintsugi/design-system": "workspace:*",
+    "@kintsugi/native-agent": "workspace:*",
+    "@kintsugi/shared": "workspace:*",
+    "@kintsugi/workspace": "workspace:*",
+    "@kintsugi/workspace-templates": "workspace:*",
+    "@kintsugi/llm": "workspace:*",
+    "typebox": "^1.0.57"
+  }
+}

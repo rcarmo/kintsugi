@@ -316,7 +316,8 @@ export function createAgentPaneController(Controller: StimulusControllerConstruc
       const button = this.sendStopTarget;
       const busy = button.dataset.agentBusy === "true";
       if (this.connected) this.navigation.setStreaming(busy);
-      const busyMode = button.dataset.agentBusyMode === "followUp" ? "followUp" : "steer";
+      const mode = button.dataset.agentBusyMode;
+      const busyMode = mode === "followUp" || mode === "stopOnly" ? mode : "steer";
       const action = agentComposerPrimaryAction(busy, this.inputTarget.value, this.formTarget.querySelectorAll('input[name="attachment"]').length, button.dataset.agentStoppable === "true", busyMode);
       if (action === "abort") {
         setActivityButtonState(button, "active");

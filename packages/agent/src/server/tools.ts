@@ -1,3 +1,4 @@
+import { createNativeHistorySearchTool } from "./native-history.ts";
 import type { KintsugiEventBus } from "@kintsugi/core";
 import type { WorkspaceWorkViewReference } from "@kintsugi/shared";
 import { Type, type TSchema } from "typebox";
@@ -72,5 +73,5 @@ function createPresentTool(workspaceId: string, options: WorkspaceAgentToolOptio
 export function createKintsugiControlTools(workspaceId: string, options: WorkspaceAgentToolOptions = {}): WorkspaceTool<any, any>[] {
   const present = createPresentTool(workspaceId, options);
   const external = [...registeredWorkspaceAgentTools.values()].flatMap((factory) => { const tool = factory(workspaceId, options); return tool ? [tool] : []; });
-  return [...(present ? [present] : []), ...external];
+  return [...(present ? [present] : []), createNativeHistorySearchTool(workspaceId), ...external];
 }

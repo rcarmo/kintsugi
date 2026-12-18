@@ -47,7 +47,7 @@ export function parsePushSubscription(value: unknown): PushSubscription {
   return value;
 }
 
-export async function sendTurnNotification(ctx: AgentRenderContext, subscription: PushSubscription): Promise<void> {
+export async function sendTurnNotification(ctx: AgentRenderContext, subscription: PushSubscription, reason: "finished" | "permission" = "finished"): Promise<void> {
   const vapid = await vapidKeys();
   const title = await getWorkspaceTitle(ctx.workspaceId);
   const init = title ? undefined : await getWorkspaceInit(ctx.workspaceId);
@@ -55,7 +55,7 @@ export async function sendTurnNotification(ctx: AgentRenderContext, subscription
   const workspaceName = title || (isGitWorkspaceTemplateInit(init) ? init.name : undefined) || `Workspace ${ctx.workspaceId}`;
   try {
     await webPush.sendNotification(subscription, JSON.stringify({
-      title: `${workspaceName} is ready`,
+      title: reason === "permission" ? `${workspaceName} needs ACP approval` : `${workspaceName} is ready`,
       url: `/workspaces/${encodeURIComponent(ctx.workspaceId)}?agent=${encodeURIComponent(ctx.agentId)}`,
       tag: `agent-turn:${ctx.workspaceId}:${ctx.agentId}`,
     }), {

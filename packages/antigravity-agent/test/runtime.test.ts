@@ -10,6 +10,8 @@ test("applies launch model and thinking level on new sessions and saves preferen
       import { expect, mock } from "bun:test";
       let currentModel = "gemini-4-neon";
       let currentThinking = "high";
+      let protocolVersion = 1;
+      let closes = 0;
       const rpcCalls = [];
       const preferences = [];
       const configOptions = () => [
@@ -41,7 +43,7 @@ test("applies launch model and thinking level on new sessions and saves preferen
           rpc: {
             async request(method, params) {
               rpcCalls.push({ method, params });
-              if (method === "initialize") return { protocolVersion: 1 };
+              if (method === "initialize") return { protocolVersion };
               if (method === "session/new") {
                 currentModel = "gemini-4-neon";
                 currentThinking = "high";
@@ -59,7 +61,7 @@ test("applies launch model and thinking level on new sessions and saves preferen
             },
             notify() {},
           },
-          async close() {},
+          async close() { closes++; },
         }),
       }));
       const rendering = await import(${JSON.stringify(join(import.meta.dir, "../src/server/render.ts"))});
@@ -68,7 +70,7 @@ test("applies launch model and thinking level on new sessions and saves preferen
       const llm = await import("@kintsugi/llm/server");
       mock.module("@kintsugi/llm/server", () => ({ ...llm, setAgentModelPreference: async (...args) => preferences.push(args) }));
       const events = { on() {}, async emit() {} };
-      const { createAntigravityAgents } = await import(${JSON.stringify(join(import.meta.dir, "../src/server/runtime.ts"))});
+      const { AntigravityRuntime, createAntigravityAgents } = await import(${JSON.stringify(join(import.meta.dir, "../src/server/runtime.ts"))});
       const agents = createAntigravityAgents(() => events);
 
       const agentId = await agents.create("ws-1", { model: "antigravity::claude-opus-5-5", thinkingLevel: "medium" });
@@ -94,6 +96,12 @@ test("applies launch model and thinking level on new sessions and saves preferen
       ]);
 
       await agents.disposeAll();
+      const previousCloses = closes;
+      protocolVersion = 2;
+      rpcCalls.length = 0;
+      await expect(AntigravityRuntime.open("ws-1", runtime.record, () => {}, events)).rejects.toThrow("Unsupported ACP protocol version: 2");
+      expect(rpcCalls.map(call => call.method)).toEqual(["initialize"]);
+      expect(closes).toBe(previousCloses + 1);
     `], { cwd: join(import.meta.dir, ".."), env: { ...process.env, KINTSUGI_DATA_DIR: directory }, stdout: "pipe", stderr: "pipe" });
     const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
     expect({ code, stdout, stderr }).toEqual({ code: 0, stdout: "", stderr: "" });

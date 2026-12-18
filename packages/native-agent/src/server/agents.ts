@@ -2,7 +2,7 @@ import { KintsugiCoreError, createKeyedOperationQueue, getKintsugiRuntimeContext
 import { createWorkspaceMetadataState, getWorkspaceTitle, setWorkspaceTitle } from "@kintsugi/workspace";
 import { revokeAgentMcp } from "@kintsugi/agent/server";
 import { agentAttachmentDraftId, removeAttachmentDraft } from "@kintsugi/prompt/server";
-import type { createLivePresentation, WorkspaceAgentInput } from "@kintsugi/shared";
+import type { AgentWorkspaceParameters, createLivePresentation, WorkspaceAgentInput } from "@kintsugi/shared";
 import { workspaceDiskRoot } from "@kintsugi/shared/workspace-disk";
 import { constants } from "node:fs";
 import { lstat, open, readlink, readdir, rm } from "node:fs/promises";
@@ -133,8 +133,10 @@ async function purgeNativeAgent(workspaceId: string, agentId: string, root: stri
 export function createNativeAgents<Record extends NativeAgentRecord, Runtime extends NativeAgentRuntime>(options: {
   store: () => NativeAgentStore<Record>;
   settings: Pick<ReturnType<typeof createCliModelSettings>, "prepare">;
-  newRecord(selected: CliModelSettings): Record;
+  newRecord(selected: CliModelSettings, workspaceId: string, parameters: AgentWorkspaceParameters): Record | Promise<Record>;
   open(workspaceId: string, record: Record, save: () => void, events: KintsugiEventBus): Promise<Runtime>;
+  /** Interactive auth/install routes must be reachable while the backend is disconnected. */
+  reconnectOnReady?: boolean;
   activate?(runtime: Runtime): Promise<void>;
 }, getEvents: () => KintsugiEventBus) {
   let metadata: NativeAgentStore<Record> | undefined;
@@ -152,12 +154,12 @@ export function createNativeAgents<Record extends NativeAgentRecord, Runtime ext
       void runtime.catch(() => { if (runtimes.get(agentId) === runtime) runtimes.delete(agentId); });
     }
     const opened = await runtime;
-    if (opened.failure) await opened.reconnect();
+    if (opened.failure && options.reconnectOnReady !== false) await opened.reconnect();
     return opened;
   }
-  async function create(workspaceId: string, parameters: { model?: string; thinkingLevel?: string; input?: WorkspaceAgentInput } = {}) {
+  async function create(workspaceId: string, parameters: AgentWorkspaceParameters = {}) {
     return serialize(workspaceId, async () => {
-      const record = options.newRecord(await options.settings.prepare({ model: parameters.model ?? "", thinkingLevel: parameters.thinkingLevel ?? "" }));
+      const record = await options.newRecord(await options.settings.prepare({ model: parameters.model ?? "", thinkingLevel: parameters.thinkingLevel ?? "" }), workspaceId, parameters);
       store().add(workspaceId, record);
       const runtime = await ready(workspaceId, record.id);
       await options.activate?.(runtime);

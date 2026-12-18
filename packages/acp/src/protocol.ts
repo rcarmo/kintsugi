@@ -1,6 +1,4 @@
-import { isJsonObject, type JsonObject, type JsonValue } from "@kintsugi/core";
 import { Type, type Static } from "typebox";
-import { Value } from "typebox/value";
 
 const configOptionChoiceSchema = Type.Object({
   value: Type.String(),
@@ -13,10 +11,31 @@ export const acpConfigOptionSchema = Type.Object({
   name: Type.String(),
   category: Type.Optional(Type.String()),
   type: Type.String(),
-  currentValue: Type.String(),
-  options: Type.Optional(Type.Array(configOptionChoiceSchema)),
+  currentValue: Type.Union([Type.String(), Type.Boolean()]),
+  options: Type.Optional(Type.Array(Type.Union([configOptionChoiceSchema, Type.Object({
+    group: Type.String(), name: Type.String(), options: Type.Array(configOptionChoiceSchema),
+  })]))),
 });
 export type AcpConfigOption = Static<typeof acpConfigOptionSchema>;
+
+export function acpConfigChoices(option?: AcpConfigOption) {
+  return (option?.options ?? []).flatMap(choice => "group" in choice ? choice.options : [choice]);
+}
+
+const acpModesSchema = Type.Object({
+  currentModeId: Type.String(),
+  availableModes: Type.Array(Type.Object({ id: Type.String(), name: Type.String() })),
+});
+const acpModelsSchema = Type.Object({
+  currentModelId: Type.String(),
+  availableModels: Type.Array(Type.Object({ modelId: Type.String(), name: Type.String() })),
+});
+export const acpSessionOptionsSchema = Type.Object({
+  configOptions: Type.Optional(Type.Array(acpConfigOptionSchema)),
+  modes: Type.Optional(acpModesSchema),
+  models: Type.Optional(acpModelsSchema),
+});
+export type AcpSessionOptions = Static<typeof acpSessionOptionsSchema>;
 
 export const acpSessionResultSchema = Type.Object({
   sessionId: Type.String(),
@@ -53,6 +72,8 @@ const availableCommandSchema = Type.Object({
   description: Type.Optional(Type.String()),
 });
 
+const toolLocations = Type.Optional(Type.Array(Type.Object({ path: Type.String(), line: Type.Optional(Type.Integer()) })));
+
 export const acpSessionUpdateSchema = Type.Union([
   Type.Object({ sessionUpdate: Type.Literal("agent_message_chunk"), content: contentTextSchema }),
   Type.Object({ sessionUpdate: Type.Literal("agent_thought_chunk"), content: contentTextSchema }),
@@ -68,6 +89,7 @@ export const acpSessionUpdateSchema = Type.Union([
     rawInput: Type.Optional(Type.Unknown()),
     rawOutput: Type.Optional(Type.Unknown()),
     content: Type.Optional(Type.Array(Type.Unknown())),
+    locations: toolLocations,
   }),
   Type.Object({
     sessionUpdate: Type.Literal("tool_call_update"),
@@ -80,6 +102,7 @@ export const acpSessionUpdateSchema = Type.Union([
     rawInput: Type.Optional(Type.Unknown()),
     rawOutput: Type.Optional(Type.Unknown()),
     content: Type.Optional(Type.Array(Type.Unknown())),
+    locations: toolLocations,
   }),
   Type.Object({
     sessionUpdate: Type.Literal("usage_update"),
@@ -94,6 +117,10 @@ export const acpSessionUpdateSchema = Type.Union([
     sessionUpdate: Type.Literal("session_info_update"),
     title: Type.Optional(Type.String()),
   }),
+  Type.Object({ sessionUpdate: Type.Literal("current_mode_update"), currentModeId: Type.String() }),
+  Type.Object({ sessionUpdate: Type.Literal("plan"), entries: Type.Array(Type.Object({
+    content: Type.String(), status: Type.Union([Type.Literal("pending"), Type.Literal("in_progress"), Type.Literal("completed")]),
+  })) }),
   Type.Object({
     sessionUpdate: Type.Literal("config_option_update"),
     configOptions: Type.Array(acpConfigOptionSchema),
@@ -101,7 +128,7 @@ export const acpSessionUpdateSchema = Type.Union([
 ]);
 export type AcpSessionUpdate = Static<typeof acpSessionUpdateSchema>;
 
-const sessionUpdateParamsSchema = Type.Object({
+export const acpSessionUpdateParamsSchema = Type.Object({
   sessionId: Type.String(),
   update: acpSessionUpdateSchema,
 });
@@ -110,65 +137,31 @@ export type AcpNotification =
   | { method: "session/update"; sessionId: string; update: AcpSessionUpdate }
   | { method: "client/unsupportedRequest"; requestMethod: string };
 
-export class AcpRpcError extends Error {}
+export const acpProtocolVersion = 1;
 
-export class AcpRpc {
-  private nextId = 0;
-  private readonly pending = new Map<number, { resolve(value: JsonValue): void; reject(error: Error): void }>();
-  private failure?: Error;
+const acpAuthMethodSchema = Type.Object({
+  id: Type.String(), name: Type.String(), description: Type.Optional(Type.String()), type: Type.Optional(Type.String()),
+});
+export type AcpAuthMethod = Static<typeof acpAuthMethodSchema>;
 
-  constructor(
-    private readonly write: (line: string) => void,
-    private readonly onNotification: (notification: AcpNotification) => void,
-  ) {}
+export const acpInitializeResultSchema = Type.Object({
+  protocolVersion: Type.Integer(),
+  agentCapabilities: Type.Optional(Type.Object({
+    loadSession: Type.Optional(Type.Boolean()),
+    promptCapabilities: Type.Optional(Type.Object({ image: Type.Optional(Type.Boolean()) })),
+    mcpCapabilities: Type.Optional(Type.Object({ http: Type.Optional(Type.Boolean()), sse: Type.Optional(Type.Boolean()) })),
+  })),
+  authMethods: Type.Optional(Type.Array(acpAuthMethodSchema)),
+});
+export type AcpInitializeResult = Static<typeof acpInitializeResultSchema>;
 
-  request(method: string, params: JsonObject): Promise<JsonValue> {
-    if (this.failure) return Promise.reject(this.failure);
-    const id = ++this.nextId;
-    const result = new Promise<JsonValue>((resolve, reject) => this.pending.set(id, { resolve, reject }));
-    try {
-      this.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
-    } catch (error) {
-      this.fail(error instanceof Error ? error : new Error(String(error)));
-    }
-    return result;
-  }
-
-  notify(method: string, params: JsonObject): void {
-    if (this.failure) return;
-    this.write(JSON.stringify({ jsonrpc: "2.0", method, params }) + "\n");
-  }
-
-  receive(line: string): void {
-    const message: unknown = JSON.parse(line);
-    if (!isJsonObject(message)) throw new Error("Invalid Antigravity ACP message");
-    if (Value.Check(Type.String(), message.method)) {
-      if (message.id !== undefined) {
-        this.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: `Kintsugi does not support ${message.method} yet` } }) + "\n");
-        this.onNotification({ method: "client/unsupportedRequest", requestMethod: message.method });
-        return;
-      }
-      if (message.method === "session/update" && Value.Check(sessionUpdateParamsSchema, message.params)) {
-        this.onNotification({ method: "session/update", sessionId: message.params.sessionId, update: message.params.update });
-      }
-      return;
-    }
-    if (!Value.Check(Type.Number(), message.id)) throw new Error("Invalid Antigravity ACP response ID");
-    const pending = this.pending.get(message.id);
-    if (!pending) throw new Error(`Unknown Antigravity ACP response: ${message.id}`);
-    this.pending.delete(message.id);
-    if (message.error !== undefined) {
-      if (!isJsonObject(message.error) || !Value.Check(Type.String(), message.error.message)) throw new Error("Invalid Antigravity ACP error");
-      pending.reject(new AcpRpcError(message.error.message));
-    } else {
-      if (!("result" in message)) throw new Error("Missing Antigravity ACP result");
-      pending.resolve(message.result);
-    }
-  }
-
-  fail(error: Error): void {
-    this.failure = error;
-    for (const pending of this.pending.values()) pending.reject(error);
-    this.pending.clear();
-  }
-}
+export const acpPermissionRequestSchema = Type.Object({
+  sessionId: Type.String(),
+  toolCall: Type.Object({ toolCallId: Type.String(), title: Type.Optional(Type.String()) }),
+  options: Type.Array(Type.Object({
+    optionId: Type.String(),
+    name: Type.String(),
+    kind: Type.Union([Type.Literal("allow_once"), Type.Literal("allow_always"), Type.Literal("reject_once"), Type.Literal("reject_always")]),
+  })),
+});
+export type AcpPermissionRequest = Static<typeof acpPermissionRequestSchema>;

@@ -3,7 +3,7 @@ import { escapeHtml, providerBrandIconHtml } from "@kintsugi/shared";
 
 interface AgentTypeChoice { id: string; label: string; iconHtml: string }
 
-const agentOrder = ["builtin", "pi", "claude", "claude-cli", "codex", "codex-cli", "antigravity", "antigravity-cli"];
+const agentOrder = ["builtin", "pi", "claude", "claude-cli", "codex", "codex-cli", "antigravity", "antigravity-cli", "acp"];
 const flexibleSubscriptions = [
   { provider: "openai", label: "ChatGPT" },
   { provider: "github-copilot", label: "GitHub Copilot" },
@@ -18,6 +18,7 @@ const descriptions = new Map<string, AgentDescription>([
   ["builtin", { what: "Lucas' favorite! Pi Durable + Best Visualizations", models: "All", subscriptions: flexibleSubscriptions }],
   ["antigravity", { what: "Antigravity harness with HTML composer and transcript", models: "Google Antigravity", subscriptions: antigravitySubscription }],
   ["antigravity-cli", { what: "Original Antigravity CLI", models: "Google Antigravity", subscriptions: antigravitySubscription }],
+  ["acp", { what: "A configured ACP executable in the Workspace", models: "Set by the executable", subscriptions: [] }],
   ["pi", { what: "Original Pi CLI", models: "All", subscriptions: flexibleSubscriptions }],
   ["claude", { what: "Claude Code harness with HTML composer and transcript", models: "Anthropic", subscriptions: claudeSubscription }],
   ["claude-cli", { what: "Original Claude Code CLI", models: "Anthropic", subscriptions: claudeSubscription }],

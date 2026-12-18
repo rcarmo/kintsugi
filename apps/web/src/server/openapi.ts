@@ -202,7 +202,7 @@ export function kintsugiOpenApi(commands: WorkspaceModuleCommandHandler[], contr
             title: { type: "string" },
             usb: { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,31}$", description: "Optional approved USB profile ID. Applies to the current connection at workspace creation. Incompatible with Docker support." },
             gpu: { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,31}$", description: "Optional approved GPU profile ID. Applies only to the new workspace; incompatible with Docker support." },
-            agent: { type: "object", properties: { agentTypeId: { type: "string", description: "Agent type ID; defaults to the most recently created Agent type" }, initialPrompt: { type: "string" }, model: { type: "string" }, thinkingLevel: { type: "string" }, attachmentDraft: { type: "string" } }, additionalProperties: false },
+            agent: { type: "object", properties: { agentTypeId: { type: "string", description: "Agent type ID; defaults to the most recently created Agent type" }, initialPrompt: { type: "string" }, model: { type: "string" }, thinkingLevel: { type: "string" }, attachmentDraft: { type: "string" }, acpDefinitionId: { type: "string", description: "Choose an eligible saved definition when agentTypeId is acp" } }, additionalProperties: false },
           },
           additionalProperties: false,
         },
