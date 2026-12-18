@@ -78,7 +78,8 @@
 }
 .copy-region.agent-copy-region { display: flex; align-items: flex-start; gap: 6px; }
 .agent-copy-region > .agent-copy-content { flex: 1; min-width: 0; }
-.copy-region.agent-copy-region > .copy-button { position: static; flex: none; }
+/* Keep the design-system hover rim anchored to the button, not the whole row. */
+.copy-region.agent-copy-region > .copy-button { position: relative; inset: auto; flex: none; }
 .agent-copy-region:has(> .agent-copy-markdown:empty) > .copy-button { display: none; }
 .agent-tool-copy > .copy-button { margin: 4px 4px 0 0; }
 @media (hover: hover) and (pointer: fine) {
