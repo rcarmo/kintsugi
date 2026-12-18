@@ -44,6 +44,20 @@ func restrict(path string) error {
 }
 
 func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "acp-file-probe", "acp-file-read", "acp-file-write":
+			if err := runACPFile(os.Args[1:]); err != nil {
+				log.Fatal(err)
+			}
+			return
+		case "acp-terminal":
+			if err := runACPTerminal(os.Args[2:]); err != nil {
+				log.Fatal(err)
+			}
+			return
+		}
+	}
 	socket := flag.String("listen", "/run/kintsugi-helper/helper.sock", "Unix socket to serve on")
 	cert := flag.String("tls-cert-file", "/etc/kintsugi-helper/cert.pem", "Workspace helper certificate")
 	key := flag.String("tls-key-file", "/etc/kintsugi-helper/key.pem", "Workspace helper private key")

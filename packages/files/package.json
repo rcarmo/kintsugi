@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     "./server": "./src/server/index.ts",
+    "./server/view-state": "./src/server/state.ts",
     "./client": "./src/client/index.ts"
   },
   "dependencies": {

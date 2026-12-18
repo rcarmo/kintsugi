@@ -15,6 +15,8 @@ export const acpDefinitionSchema = Type.Object({
   templateId: Type.Optional(configId),
   installScript: Type.Optional(Type.String({ maxLength: 8192, pattern: "^[^\\x00]*$" })),
   workspaceMcp: Type.Optional(Type.Boolean()),
+  fileAccess: Type.Optional(Type.Boolean()),
+  terminalAccess: Type.Optional(Type.Boolean()),
   persistentApprovals: Type.Optional(Type.Boolean()),
 });
 export type AcpDefinition = Static<typeof acpDefinitionSchema>;
@@ -88,6 +90,7 @@ export function parseAcpDefinition(form: FormData): AcpDefinition {
   const definition = {
     name: form.get("name"), command: form.get("command"), args: formJson(form, "args", "[]", acpDefinitionSchema.properties.args), env: formJson(form, "env", "{}", envSchema),
     icon: form.get("icon") || undefined, templateId: form.get("templateId") || undefined, installScript: form.get("installScript") || undefined,
+    fileAccess: form.get("fileAccess") === "on", terminalAccess: form.get("terminalAccess") === "on",
     workspaceMcp: form.get("workspaceMcp") === "on", persistentApprovals: form.get("persistentApprovals") === "on",
   };
   if (!Value.Check(acpDefinitionSchema, definition) || !definition.name.trim()) {

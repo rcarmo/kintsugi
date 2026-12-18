@@ -27,6 +27,8 @@ function definitionForm(templates: readonly TemplateChoice[], definition?: Saved
       <label for="${id("env")}">Environment (JSON object)<textarea id="${id("env")}" class="textarea" name="env" rows="2" maxlength="8192" spellcheck="false">${escapeHtml(JSON.stringify(definition?.env ?? {}))}</textarea></label>
       <label for="${id("install")}">Manual install script (optional)<textarea id="${id("install")}" class="textarea" name="installScript" rows="2" maxlength="8192" spellcheck="false">${escapeHtml(definition?.installScript ?? "")}</textarea></label>
       <label><input type="checkbox" name="workspaceMcp"${definition?.workspaceMcp ? " checked" : ""}> Grant Kintsugi Workspace MCP tools when HTTP transport is supported</label>
+      <label><input type="checkbox" name="fileAccess"${definition?.fileAccess ? " checked" : ""}> Allow ACP to read and write text under /work</label>
+      <label><input type="checkbox" name="terminalAccess"${definition?.terminalAccess ? " checked" : ""}> Allow sandboxed ACP terminal commands (requires bubblewrap)</label>
       <label><input type="checkbox" name="persistentApprovals"${definition?.persistentApprovals ? " checked" : ""}> Show the agent’s “always” permission choices</label>
       <div class="form-actions">${save}</div>
     </form>${definition ? `<form method="post" action="${path}"><input type="hidden" name="id" value="${escapeHtml(key)}"><input type="hidden" name="action" value="remove">${remove}</form>` : ""}`;

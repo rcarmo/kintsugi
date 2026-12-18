@@ -507,7 +507,11 @@ The Agent tab shows the settings and sign-in options advertised by the executabl
 
 The Workspace MCP grant requires HTTP MCP support from the executable. Through that bridge, an ACP agent can call tools from external MCP connections already granted to its Workspace and Agent. The App keeps upstream credentials and checks the grant again before invoking each tool. External calls use a fresh connection, so tools that require a shared upstream session between calls are not supported.
 
-`search_native_history` searches recent completed ACP transcript items across Agents in the current Workspace. It does not start a process or include private thoughts, pending approvals, or unfinished output. Kintsugi does not advertise the optional ACP file or terminal RPCs.
+`search_native_history` searches recent completed ACP transcript items across Agents in the current Workspace. It does not start a process or include private thoughts, pending approvals, or unfinished output.
+
+ACP file and terminal access are off by default. If enabled on a definition, text file operations use the Workspace helper to resolve paths under `/work`, reject paths that escape through symlinks, and limit data to 256 KiB of UTF-8. The file RPCs refuse access while a Kintsugi Files editor is open. Save and close those editors first; the App cannot read unsaved browser drafts.
+
+ACP terminal commands run in an observable terminal with `/work` writable, system executables and libraries mounted read-only, and socket creation disabled. The sandbox does not inherit Workspace credentials or accept peer-supplied environment overrides. It needs `/usr/bin/bwrap` and unprivileged user namespaces in the Workspace. Kintsugi probes the sandbox before advertising terminal support and does not fall back to unsandboxed execution.
 
 ## Arrange Work views
 
