@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { kintsugiThemes, readThemeSetting, themeColorScheme, themeColorSchemeMetaHtml } from "@kintsugi/shared/theme";
 import { pageBodyStimulusHtml } from "@kintsugi/design-system/page-body";
 import { parseAssetManifest, type AssetManifest } from "./asset-manifest.ts";
+import { publicAssetUrl } from "./public-assets.ts";
 import { themeRegionHtml, themeRegionId } from "./settings/theme.ts";
 import { actionLinkHtml } from "@kintsugi/design-system/action-link";
 import { Icons } from "@kintsugi/design-system/icons";
@@ -12,12 +13,12 @@ export function createPageLayout(options: { devReload?: boolean; workspaceModule
   let cachedAssetManifest: AssetManifest | undefined;
 
   function loadAssetManifest(): AssetManifest {
-    const manifestUrl = new URL("../../public/assets-manifest.json", import.meta.url);
+    const manifestUrl = publicAssetUrl("assets-manifest.json");
     return existsSync(manifestUrl) ? parseAssetManifest(readFileSync(manifestUrl, "utf8")) : {};
   }
 
   function publicAssetExists(path: string): boolean {
-    return existsSync(new URL(`../../public/${path.replace(/^\//, "")}`, import.meta.url));
+    return existsSync(publicAssetUrl(path));
   }
 
   function assetPath(logicalPath: string): string {

@@ -32,6 +32,7 @@ import { connectionModeManaged } from "./settings/connection-mode.ts";
 import { getAgentType, rememberAgentType } from "./agent-types.ts";
 import { createWebApp, type WebApp } from "./app.ts";
 import { parseAssetManifest } from "./asset-manifest.ts";
+import { publicAssetUrl } from "./public-assets.ts";
 import { createCableServer, type CableSocketData } from "./cable.ts";
 import { createCableSseTransport } from "./cable-sse.ts";
 import { openWorkspaceSocket } from "./workspace-socket.ts";
@@ -197,12 +198,12 @@ async function serveStatic(pathname: string, request: Request): Promise<Response
   if (pathname === "/design-system-catalogue.html") return response(await designSystemCatalogueHtml({ reloadUrl: devReloadFile ? "/__kintsugi_dev_reload" : undefined }));
   let assetCacheControl = "public, max-age=31536000, immutable";
   if (pathname === "/design-system.js" || clientEntrypoints[pathname]?.bundle) {
-    const manifest = parseAssetManifest(await Bun.file(new URL("../../public/assets-manifest.json", import.meta.url)).text());
+    const manifest = parseAssetManifest(await Bun.file(publicAssetUrl("assets-manifest.json")).text());
     pathname = manifest[pathname]!;
     assetCacheControl = "no-store";
   }
   if (pathname.startsWith("/assets/")) {
-    const file = Bun.file(new URL(`../../public${pathname}`, import.meta.url));
+    const file = Bun.file(publicAssetUrl(pathname));
     if (!(await file.exists())) return textResponse("not found", { status: 404 });
     const headers = new Headers({
       "content-type": contentTypeForStaticPath(pathname),
@@ -210,7 +211,7 @@ async function serveStatic(pathname: string, request: Request): Promise<Response
       "vary": "Accept-Encoding",
     });
     if (requestAcceptsGzip(request)) {
-      const compressed = Bun.file(new URL(`../../public${pathname}.gz`, import.meta.url));
+      const compressed = Bun.file(publicAssetUrl(`${pathname}.gz`));
       if (await compressed.exists()) {
         headers.set("content-encoding", "gzip");
         return new Response(compressed, { headers });

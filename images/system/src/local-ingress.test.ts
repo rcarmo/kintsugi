@@ -24,7 +24,9 @@ test("local routing preserves HTTP cookies and WebSocket traffic", async () => {
     expect(await response.text()).toBe(`kintsugi.localhost:${address.port}`);
     expect(response.headers.get("set-cookie")).toBe("preview=1; SameSite=Lax");
     await new Promise<void>((resolve, reject) => {
-      const socket = new WebSocket(`ws://127.0.0.1:${address.port}/`, { headers: { host: `kintsugi.localhost:${address.port}` } });
+      // SAFETY: this test runs in Bun; the project's DOM types hide Bun's header options.
+      const BunWebSocket = WebSocket as new (url: string, options?: Bun.WebSocketOptions) => WebSocket;
+      const socket = new BunWebSocket(`ws://127.0.0.1:${address.port}/`, { headers: { host: `kintsugi.localhost:${address.port}` } });
       socket.onopen = () => socket.send("hello");
       socket.onmessage = event => { expect(event.data).toBe("hello"); socket.close(); resolve(); };
       socket.onerror = reject;

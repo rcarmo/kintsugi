@@ -101,10 +101,14 @@ export function commandRunner(cwd: string, output: (text: string) => void) {
     active = child;
     const consume = async (stream: ReadableStream<Uint8Array>) => {
       let text = "";
-      for await (const chunk of stream.pipeThrough(new TextDecoderStream())) {
+      const decoder = new TextDecoder();
+      const emit = (chunk: string) => {
+        if (!chunk) return;
         output(chunk);
         if (!options.stream) text += chunk;
-      }
+      };
+      for await (const bytes of stream) emit(decoder.decode(bytes, { stream: true }));
+      emit(decoder.decode());
       return text;
     };
     try {

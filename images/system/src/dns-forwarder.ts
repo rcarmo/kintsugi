@@ -104,7 +104,7 @@ async function tcpQuery(query: Buffer, upstream: DnsUpstream, timeout: number, s
       socket.write(frame);
     });
     socket.on("data", chunk => {
-      buffer = Buffer.concat([buffer, chunk]);
+      buffer = Buffer.concat([buffer, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)]);
       if (buffer.length > 65537) return finish(new DnsTransportError("Oversized DNS reply"));
       if (buffer.length < 2) return;
       const length = buffer.readUInt16BE(0);

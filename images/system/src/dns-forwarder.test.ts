@@ -45,7 +45,7 @@ async function bindFixture(answer: (request: Buffer, tcp: boolean) => Buffer | u
   const tcp = createServer(socket => {
     let buffer = Buffer.alloc(0);
     socket.on("data", chunk => {
-      buffer = Buffer.concat([buffer, chunk]);
+      buffer = Buffer.concat([buffer, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)]);
       if (buffer.length < 2 || buffer.length < buffer.readUInt16BE(0) + 2) return;
       const request = buffer.subarray(2, buffer.readUInt16BE(0) + 2);
       requests.push({ tcp: true, request });

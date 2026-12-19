@@ -11,8 +11,9 @@ import { createWorkspaceResourceControl, workspaceResourceDefaults } from "./wor
 const GiB = 1024 ** 3;
 function container(id: string, memory = 0) {
   const devices: Array<{ PathOnHost: string; PathInContainer: string }> = [];
-  const requests: Array<{ Driver: string; DeviceIDs: string[] }> = [];
-  return { Id: id, Name: `/kintsugi-${id}`, Config: { Labels: { "com.kintsugi.type": "workspace", "com.kintsugi.workspace-id": id, "com.kintsugi.namespace": "host" } }, State: { Running: false, OOMKilled: false, Pid: 100, ExitCode: 0, FinishedAt: "" }, RestartCount: 0, HostConfig: { Memory: memory, MemorySwap: memory, NanoCpus: 0, PidsLimit: 0, Devices: devices, DeviceRequests: requests } };
+  const requests: Array<{ Driver: string; DeviceIDs: string[] | null; Count?: number; Capabilities?: string[][]; Options?: Record<string, string> }> = [];
+  const labels = Object.fromEntries([["com.kintsugi.type", "workspace"], ["com.kintsugi.workspace-id", id], ["com.kintsugi.namespace", "host"]]);
+  return { Id: id, Name: `/kintsugi-${id}`, Config: { Labels: labels }, State: { Running: false, OOMKilled: false, Pid: 100, ExitCode: 0, FinishedAt: "" }, RestartCount: 0, HostConfig: { Privileged: false, Memory: memory, MemorySwap: memory, NanoCpus: 0, PidsLimit: 0, Devices: devices, DeviceRequests: requests } };
 }
 async function fixture(body: (f: Awaited<ReturnType<typeof setup>>) => Promise<void>) {
   const f = await setup(); try { await body(f); } finally { await rm(f.directory, { recursive: true, force: true }); }

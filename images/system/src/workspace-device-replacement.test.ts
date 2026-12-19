@@ -14,9 +14,10 @@ import { createWorkspaceDeviceReplacer, dockerArchivePathKind, dockerMaskPathIsS
 const id = "existing";
 const nonce = "1".repeat(32);
 const anonymous = "a".repeat(64);
+const fixtureLabels = new Map([["com.kintsugi.type", "workspace"], ["com.kintsugi.workspace-id", id], ["keep", "metadata"]]);
 const fixture = () => ({
   Id: "a".repeat(64), Name: `/${id}`, Image: "sha256:original",
-  Config: { Labels: { "com.kintsugi.type": "workspace", "com.kintsugi.workspace-id": id, "keep": "metadata" }, Env: ["USER=agent"], Entrypoint: ["/usr/local/bin/kintsugi-workspace-init"], Cmd: ["/usr/local/bin/kintsugi-workspace-init"] },
+  Config: { Labels: Object.fromEntries(fixtureLabels), Env: ["USER=agent"], Entrypoint: ["/usr/local/bin/kintsugi-workspace-init"], Cmd: ["/usr/local/bin/kintsugi-workspace-init"] },
   State: { Running: false, Paused: false, Restarting: false },
   HostConfig: { Privileged: false, Memory: 123456, PidsLimit: 512, NetworkMode: `kintsugi-workspace-${id}`, SecurityOpt: ["writable-cgroups=true"], Runtime: "runc", CgroupnsMode: "private", PidMode: "", IpcMode: "private", UTSMode: "", UsernsMode: "", MaskedPaths: ["/proc/acpi", "/proc/asound", "/proc/interrupts", "/proc/kcore", "/proc/keys", "/proc/latency_stats", "/proc/sched_debug", "/proc/scsi", "/proc/timer_list", "/proc/timer_stats", "/sys/devices/virtual/powercap", "/sys/firmware"], ReadonlyPaths: ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"], Mounts: [{ Type: "volume", Target: "/data" }, { Type: "bind", Source: `/data/app/workspaces/${id}/work`, Target: "/work", BindOptions: { Propagation: "rslave" } }], Devices: [], DeviceRequests: [] },
   Mounts: [{ Type: "volume", Name: anonymous, Destination: "/data", RW: true }, { Type: "bind", Source: `/data/app/workspaces/${id}/work`, Destination: "/work", RW: true }, { Type: "volume", Name: "implicit-image-volume", Destination: "/config", RW: false }],
@@ -205,8 +206,8 @@ test("disabling Docker accepts an originally privileged workspace but refuses un
   const enginePrivileged = { ...original, HostConfig: { ...original.HostConfig, SecurityOpt: ["label=disable"], MaskedPaths: null, ReadonlyPaths: null } };
   const stock = dockerDisableReplacementConfiguration(enginePrivileged, id, nonce, "private-snapshot");
   expect(stock.body.HostConfig).toMatchObject({ Privileged: false, SecurityOpt: ["writable-cgroups=true"] });
-  expect(stock.body.HostConfig.MaskedPaths).toBeUndefined();
-  expect(stock.body.HostConfig.ReadonlyPaths).toBeUndefined();
+  expect(stock.body.HostConfig).not.toHaveProperty("MaskedPaths");
+  expect(stock.body.HostConfig).not.toHaveProperty("ReadonlyPaths");
   for (const change of [
     { SecurityOpt: ["seccomp=unconfined"] },
     { CapAdd: ["ALL"] },
@@ -236,7 +237,10 @@ test("Docker enablement refuses existing limited grants and cannot be applied tw
     { Driver: "nvidia", DeviceIDs: null, Count: 1 },
     { Driver: null, Count: -1 },
     { Capabilities: [["gpu"]] },
-  ]) expect(() => dockerReplacementConfiguration({ ...original, HostConfig: { ...original.HostConfig, DeviceRequests: [request] } }, id, nonce, "snapshot")).toThrow("limited GPU and USB grants");
+  ]) {
+    const hostConfig = { ...original.HostConfig, DeviceRequests: [request] };
+    expect(() => dockerReplacementConfiguration({ ...original, HostConfig: hostConfig }, id, nonce, "snapshot")).toThrow("limited GPU and USB grants");
+  }
   for (const rw of [false, true]) {
     expect(() => dockerReplacementConfiguration({ ...original, Mounts: [...original.Mounts, { Type: "bind", Destination: "/etc/systemd/system", RW: rw }] }, id, nonce, "snapshot")).toThrow("overlaps the Docker support transition files");
   }
@@ -379,7 +383,8 @@ for (const managed of [false, true]) test(`Docker replacement uses ${managed ? "
 test("Docker replacement copies disabled support onto an unprivileged target and retires the privileged source", async () => {
   const directory = await mkdtemp(join(tmpdir(), "kintsugi-docker-disable-"));
   const socket = join(directory, "docker.sock");
-  const source = { ...fixture(), Name: `/kintsugi-${id}`, HostConfig: { ...fixture().HostConfig, Privileged: true, SecurityOpt: [] } };
+  const security: string[] = [];
+  const source = { ...fixture(), Name: `/kintsugi-${id}`, HostConfig: { ...fixture().HostConfig, Privileged: true, SecurityOpt: security } };
   const containers = new Map([[source.Id, source]]);
   const copies: Array<[string, string]> = [];
   const engine = Bun.serve({ unix: socket, async fetch(request) {
@@ -426,7 +431,8 @@ for (const collision of ["parent", "helper", "unit", "historical-helper", "tmpfs
   const directory = await mkdtemp(join(tmpdir(), "kintsugi-docker-destination-collision-"));
   const socket = join(directory, "docker.sock");
   const convertedDisable = ["unit", "historical-helper", "tmpfs-helper"].includes(collision);
-  const source = { ...fixture(), Name: `/kintsugi-${id}`, HostConfig: { ...fixture().HostConfig, Privileged: convertedDisable }, Config: { ...fixture().Config, Entrypoint: convertedDisable ? [`/usr/local/bin/.kintsugi-enable-docker-${nonce}`] : fixture().Config.Entrypoint, Cmd: convertedDisable ? [] : fixture().Config.Cmd } };
+  const hostConfig: ReturnType<typeof fixture>["HostConfig"] & { Tmpfs?: Record<string, string> } = { ...fixture().HostConfig, Privileged: convertedDisable };
+  const source = { ...fixture(), Name: `/kintsugi-${id}`, HostConfig: hostConfig, Config: { ...fixture().Config, Entrypoint: convertedDisable ? [`/usr/local/bin/.kintsugi-enable-docker-${nonce}`] : fixture().Config.Entrypoint, Cmd: convertedDisable ? [] : fixture().Config.Cmd } };
   const candidate = { ...source, Id: "b".repeat(64), Name: "", HostConfig: { ...source.HostConfig, Privileged: !["unit", "historical-helper", "tmpfs-helper"].includes(collision) }, Config: { ...source.Config, Labels: {} } };
   if (collision === "historical-helper") source.Mounts.push({ Type: "volume", Destination: `/usr/local/bin/.kintsugi-enable-docker-${nonce}`, Name: "mounted-helper", RW: true });
   if (collision === "tmpfs-helper") source.HostConfig.Tmpfs = { [`/usr/local/bin/.kintsugi-enable-docker-${nonce}`]: "" };

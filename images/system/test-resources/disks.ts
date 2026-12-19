@@ -30,7 +30,7 @@ const options = { mountRoot, imageRoot, appData,
   containerExists: async (id: string) => id === "fixture" && containerExists,
 };
 const disks = createWorkspaceDisks({ ...options, defaultDiskGiB: async () => 9 });
-let reader: ReturnType<typeof Bun.spawn> | undefined;
+let reader: Bun.Subprocess<"ignore", "pipe", "inherit"> | undefined;
 try {
   await chmod(fixture, 0o755);
   await disks.initialize((_id, error) => { throw error; });
@@ -44,7 +44,7 @@ try {
     mount --rbind "$1" "$2"; mount --make-rslave "$2"; touch "$3/ready"
     while [ ! -e "$3/view" ]; do sleep .05; done
     stat -c %d "$2/fixture/checkout"
-  `, "fixture", mountRoot, appRoot, fixture], { stdout: "pipe", stderr: "inherit" });
+  `, "fixture", mountRoot, appRoot, fixture], { stdin: "ignore", stdout: "pipe", stderr: "inherit" });
   for (let i = 0; i < 100 && !await Bun.file(join(fixture, "ready")).exists(); i++) await Bun.sleep(30);
   assert.ok(await Bun.file(join(fixture, "ready")).exists());
   containerExists = false;

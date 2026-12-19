@@ -41,7 +41,11 @@ describe("System GPU profiles", () => {
       hasCdi: async name => name.startsWith("nvidia.com/"),
       unavailable: id => rejected.push(id),
     });
-    expect(ready).toEqual([{ ...profiles.profiles[0], groups: [108] }, profiles.profiles[1], { ...profiles.profiles[5], groups: [] }]);
+    expect(ready).toEqual([
+      { id: "render0", label: "AMD render and compute", devices: ["/dev/dri/renderD128", "/dev/kfd"], groups: [108] },
+      { id: "cuda0", label: "Nvidia 0", cdi: "nvidia.com/gpu=GPU-abcd-1234" },
+      { id: "mali", label: "Mali", devices: ["/dev/mali0"], runtime: "mali-r53p0", groups: [] },
+    ]);
     expect(rejected).toEqual(["badcdi", "missing", "wrongmali"]);
     expect(staged).toBe(1);
   });

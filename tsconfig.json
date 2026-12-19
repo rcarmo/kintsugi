@@ -55,6 +55,8 @@
   },
   "include": [
     "apps/**/*.ts",
+    "images/system/**/*.ts",
+    "images/updater/**/*.ts",
     "packages/**/*.ts",
     "tools/ios-serve-sim/**/*.ts"
   ]

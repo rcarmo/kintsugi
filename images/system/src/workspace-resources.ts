@@ -652,7 +652,8 @@ export function createWorkspaceResourceControl(options: { memory: number; cpus: 
       return null;
     },
     async beginDockerChange(workspaceId: string, namespace: string, input: WorkspaceDockerChange) {
-      return this.changeDocker(workspaceId, namespace, input, true);
+      await this.changeDocker(workspaceId, namespace, input, true);
+      return null;
     },
     async beginEnableDocker(workspaceId: string, namespace: string, input: WorkspaceDockerChange) {
       if (input.confirm !== "enable-docker-support") throw new Error("Expected Docker enable confirmation");

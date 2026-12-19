@@ -3,7 +3,7 @@ import type { PrivateNetworkDestination } from "../../../packages/shared/src/net
 import { assignWorkspaceResolvers, createWorkspaceResolverControl, type WorkspacePolicies } from "./workspace-resolver.ts";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { isNotFoundError, writeJsonAtomic, createKeyedOperationQueue } from "../../../packages/core/src/index.ts";
+import { isJsonObject, isNotFoundError, writeJsonAtomic, createKeyedOperationQueue } from "../../../packages/core/src/index.ts";
 import { command } from "./process.ts";
 import { installWorkspaceFirewall, resolverAddresses, tailscaleResolvers } from "./firewall.ts";
 import { addressInCidrs, canonicalNetworkCidr, parseNetworkConfiguration, parseNetworkPolicy, privateNetworkCidrs, offNetworkPolicy, type WorkspaceNetworkPolicy, type WorkspaceNetworkMode, type NetworkConfiguration } from "../../../packages/shared/src/network-policy.ts";
@@ -33,7 +33,8 @@ export async function createWorkspaceNetworkControl(buildClientsCgroup: string, 
   const controlAddresses = backend.destinations ?? systemNetworkDestinations;
   let policies: WorkspacePolicies = {};
   try {
-    const saved = JSON.parse(await readFile(path, "utf8"));
+    const saved: unknown = JSON.parse(await readFile(path, "utf8"));
+    if (!isJsonObject(saved)) throw new Error("Invalid saved workspace network policies");
     for (const [id, policy] of Object.entries(saved)) { workspaceNetworkBridge(id); policies[id] = parseNetworkPolicy(policy); }
   } catch (error) { if (!isNotFoundError(error)) throw error; }
   policies = assignWorkspaceResolvers(policies);
