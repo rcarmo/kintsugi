@@ -15,6 +15,7 @@ test("project preload API updates future creation settings and rejects malformed
       referencingWorkspaces: () => [],
       invalidatePresentation: () => { throw new Error("preload changes must not invalidate existing workspaces"); },
       createAgentWorkspace: async () => new Response(),
+      renderLaunchComposerFrame: async () => "",
     });
     const url = new URL(`http://localhost/workspace-templates/${workspaceTemplate.id}/preload-images`);
     const request = (preloadImages: string | (string | number)[] | null) => new Request(url, {

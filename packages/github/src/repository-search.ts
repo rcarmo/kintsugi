@@ -1,7 +1,8 @@
-import { createGitHostingCache, GitHostingRateLimitError, type GitHostingRepository, type GitHostingRepositorySearch } from "@kintsugi/core";
+import { GitHostingApiError, GitHostingRateLimitError, type GitHostingRepository, type GitHostingRepositorySearch } from "@kintsugi/core";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { githubHeaders } from "./auth.ts";
+import { listGitHubRepositoryOwners } from "./repository-create.ts";
 
 const githubRepositorySearchResponseSchema = Type.Object({
   items: Type.Array(Type.Object({
@@ -13,27 +14,6 @@ const githubRepositorySearchResponseSchema = Type.Object({
 });
 
 class GitHubApiError extends Error {}
-
-const ownerCache = createGitHostingCache<string[]>(60_000);
-
-function repositoryOwners(token: string): Promise<string[]> {
-  return ownerCache({ token }, "owners", () => loadRepositoryOwners(token));
-}
-
-async function loadRepositoryOwners(token: string): Promise<string[]> {
-  const userSchema = Type.Object({ login: Type.String() });
-  const user = Value.Parse(userSchema, await (await fetchGitHub(new URL("https://api.github.com/user"), token)).json());
-  const owners = [user.login];
-  for (let page = 1; ; page++) {
-    const url = new URL("https://api.github.com/user/orgs");
-    url.searchParams.set("per_page", "100");
-    url.searchParams.set("page", String(page));
-    const orgs = Value.Parse(Type.Array(userSchema), await (await fetchGitHub(url, token)).json());
-    owners.push(...orgs.map((org) => org.login));
-    if (orgs.length < 100) break;
-  }
-  return owners;
-}
 
 async function searchGitHubRepositoryPage(query: string, token: string | undefined, personal = false): Promise<GitHostingRepository[]> {
   const url = new URL("https://api.github.com/search/repositories");
@@ -65,12 +45,12 @@ async function fetchGitHub(url: URL, token: string | undefined): Promise<Respons
 async function searchPersonalRepositories(query: string, token: string | undefined): Promise<GitHostingRepositorySearch> {
   if (!token) return { repositories: [], notice: "Connect GitHub to search your personal and organization repositories." };
   try {
-    const owners = await repositoryOwners(token);
-    const repositories = await searchGitHubRepositoryPage(`${query} ${owners.map((owner) => `user:${owner}`).join(" ")}`, token, true);
+    const owners = await listGitHubRepositoryOwners(token);
+    const repositories = await searchGitHubRepositoryPage(`${query} ${owners.map((owner) => `user:${owner.id}`).join(" ")}`, token, true);
     return { repositories };
   } catch (error) {
     if (error instanceof GitHostingRateLimitError) return { repositories: [], notice: "Your repositories could not be searched: GitHub is rate limited. Try again shortly." };
-    if (error instanceof GitHubApiError) return { repositories: [], notice: "Your repositories could not be searched. Check your GitHub connection and organization access." };
+    if (error instanceof GitHubApiError || error instanceof GitHostingApiError) return { repositories: [], notice: "Your repositories could not be searched. Check your GitHub connection and organization access." };
     throw error;
   }
 }

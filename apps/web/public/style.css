@@ -423,6 +423,9 @@ button.settings-link:disabled { opacity: .45; cursor: default; filter: none; }
 .workspace-template-repository-heading-icon { width:14px; height:14px; flex:none; }
 .workspace-template-repository-results { position:static; width:100%; max-width:none; max-height:min(240px, 35dvh); margin-top:8px; }
 .workspace-template-editor-new-form footer { display:flex; flex:none; justify-content:flex-end; gap:8px; margin-top:auto; padding-top:16px; }
+.workspace-template-provider-icon { width: 16px; height: 16px; flex: none; }
+.workspace-template-new-repo-form .form-section > .button-toggle { justify-self: start; }
+.workspace-template-new-repo-owner { color: var(--text-bright); font-weight: var(--weight-medium); }
 
 /* Pane wrappers own layout; the enclosed Panel owns its complete surface. */
 .fixed-shell-workspace-pane, .fixed-shell-agent-pane, .fixed-shell-work-pane { display: flex; flex-direction: column; min-height: 0; }

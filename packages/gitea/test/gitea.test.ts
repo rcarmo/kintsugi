@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createGitHostingCache } from "@kintsugi/core";
-import { giteaProvider, normalizeGiteaServerUrl, searchGiteaRepositories, validateGiteaCredential } from "../src/index.ts";
+import { giteaProvider, createGiteaRepository, listGiteaRepositoryOwners, normalizeGiteaServerUrl, searchGiteaRepositories, validateGiteaCredential } from "../src/index.ts";
 
 const originalFetch = globalThis.fetch;
 const credential = { serverUrl: "https://git.example.test:8443/forge", account: "alice", token: "gitea-fixture-token" };
@@ -106,4 +106,38 @@ test("provider cache entries are isolated by the explicitly selected certificate
   expect(await cache(credential, "repos", async () => "strict")).toBe("strict");
   expect(await cache({ ...credential, allowUntrustedCertificate: true }, "repos", async () => "exception")).toBe("exception");
   expect(await cache(credential, "repos", async () => "must not change")).toBe("strict");
+});
+
+test("creates private repositories for the connected user or an organization on the configured instance", async () => {
+  const calls: string[] = [];
+  stub((url, init) => {
+    expect(url.origin).toBe("https://git.example.test:8443");
+    expect(init.redirect).toBe("error");
+    expect(new Headers(init.headers).get("authorization")).toBe(`token ${credential.token}`);
+    calls.push(url.pathname);
+    if (url.pathname.endsWith("/user/orgs")) return Response.json([{ username: "team" }]);
+    expect(init.method).toBe("POST");
+    expect(init.body).toBe(JSON.stringify({ name: "demo", private: true, auto_init: false }));
+    const owner = url.pathname.endsWith("/user/repos") ? "alice" : "team";
+    return Response.json({ full_name: `${owner}/demo`, clone_url: `${credential.serverUrl}/${owner}/demo.git`, private: true }, { status: 201 });
+  });
+  expect((await listGiteaRepositoryOwners(credential)).map(owner => owner.id)).toEqual(["alice", "team"]);
+  for (const owner of ["alice", "team"]) {
+    expect(await createGiteaRepository({ owner, name: "demo", private: true }, credential)).toEqual({
+      fullName: `${owner}/demo`, cloneUrl: `${credential.serverUrl}/${owner}/demo.git`, private: true,
+    });
+  }
+  expect(calls).toEqual(["/forge/api/v1/user/orgs", "/forge/api/v1/user/repos", "/forge/api/v1/orgs/team/repos"]);
+});
+
+test("repository creation rejects unsafe owner input and cross-origin clone URLs", async () => {
+  let called = false;
+  stub(() => {
+    called = true;
+    return Response.json({ full_name: "alice/demo", clone_url: "https://elsewhere.test/demo.git", private: true });
+  });
+  await expect(createGiteaRepository({ owner: "../admin", name: "demo", private: true }, credential)).rejects.toThrow("Select a Gitea account");
+  expect(called).toBe(false);
+  await expect(createGiteaRepository({ owner: "alice", name: "demo", private: true }, credential)).rejects.toThrow("outside the configured server");
+  expect(called).toBe(true);
 });

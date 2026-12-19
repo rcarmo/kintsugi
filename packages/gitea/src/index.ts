@@ -1,4 +1,4 @@
-import { GitHostingRateLimitError, parseGitHostingResponse, readGitHostingCredentialFile, removeGitHostingCredentialFile, writeGitHostingCredentialFile, type GitHostingCredential, type GitHostingProvider, type GitHostingRepositorySearch, type GitHostingValidation } from "@kintsugi/core";
+import { GitHostingApiError, GitHostingRateLimitError, type CreatedGitHostingRepository, type CreateGitHostingRepositoryInput, type GitHostingRepositoryOwner, parseGitHostingResponse, readGitHostingCredentialFile, removeGitHostingCredentialFile, writeGitHostingCredentialFile, type GitHostingCredential, type GitHostingProvider, type GitHostingRepositorySearch, type GitHostingValidation } from "@kintsugi/core";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 
@@ -58,13 +58,71 @@ export async function searchGiteaRepositories(query: string, credential: GitHost
   if (!response.ok) throw new Error(`Gitea repository search failed (${response.status})`);
   const body = await parseGitHostingResponse(response, repositoriesSchema);
   if (!body) throw new Error("Gitea returned an invalid repository search response");
-  const server = new URL(serverUrl);
-  const repositories = body.data.map(repo => {
-    const clone = new URL(repo.clone_url);
-    if (clone.origin !== server.origin || clone.username || clone.password || clone.search || clone.hash || !clone.pathname.startsWith(`${server.pathname.replace(/\/+$/, "")}/`)) throw new Error("Gitea returned a repository URL outside the configured server");
-    return { fullName: repo.full_name, description: repo.description || null, private: repo.private, cloneUrl: clone.href, personal: true };
-  });
+  const repositories = body.data.map(repo => ({ fullName: repo.full_name, description: repo.description || null, private: repo.private, cloneUrl: repositoryCloneUrl(repo.clone_url, serverUrl), personal: true }));
   return { repositories };
+}
+
+const repositoryNameSchema = Type.String({ pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$" });
+const ownerNameSchema = Type.String({ pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$" });
+const organizationsSchema = Type.Array(Type.Object({ username: ownerNameSchema }));
+const createdRepositorySchema = Type.Object({ full_name: Type.String({ minLength: 1 }), clone_url: Type.String(), private: Type.Boolean() });
+
+function repositoryServer(credential: GitHostingCredential): string {
+  return normalizeGiteaServerUrl(credential.serverUrl ?? "");
+}
+
+function repositoryCloneUrl(raw: string, serverUrl: string): string {
+  const server = new URL(serverUrl);
+  const clone = new URL(raw);
+  if (clone.origin !== server.origin || clone.username || clone.password || clone.search || clone.hash || !clone.pathname.startsWith(`${server.pathname.replace(/\/+$/, "")}/`)) {
+    throw new GitHostingApiError("Gitea returned a repository URL outside the configured server.", 502);
+  }
+  return clone.href;
+}
+
+async function repositoryRequest(server: string, path: string, credential: GitHostingCredential, payload?: { name: string; description?: string; private: boolean; auto_init: boolean }): Promise<Response> {
+  const options = requestOptions(credential);
+  if (payload) {
+    options.method = "POST";
+    options.headers = new Headers(options.headers);
+    options.headers.set("content-type", "application/json");
+    options.body = JSON.stringify(payload);
+  }
+  let response: Response;
+  try { response = await fetch(`${server}/api/v1/${path}`, options); }
+  catch { throw new GitHostingApiError("Could not reach the configured Gitea server. Redirects are not followed.", 502); }
+  if (response.status === 429) throw new GitHostingRateLimitError("Gitea repository requests are rate limited", response);
+  if (response.status === 401 || response.status === 403) throw new GitHostingApiError("Gitea denied this request. Check your token and repository permissions.", response.status);
+  if (!response.ok) throw new GitHostingApiError(`Gitea could not ${payload ? "create the repository" : "load owners"} (HTTP ${response.status}).`, response.status);
+  return response;
+}
+
+export async function listGiteaRepositoryOwners(credential: GitHostingCredential): Promise<GitHostingRepositoryOwner[]> {
+  const server = repositoryServer(credential);
+  const account = credential.account;
+  if (!Value.Check(ownerNameSchema, account)) throw new GitHostingApiError("Reconnect Gitea to confirm your account.", 400);
+  const owners: GitHostingRepositoryOwner[] = [{ id: account, label: account, kind: "personal" }];
+  for (let page = 1; page <= 10; page++) {
+    const response = await repositoryRequest(server, `user/orgs?limit=50&page=${page}`, credential);
+    const orgs = await parseGitHostingResponse(response, organizationsSchema);
+    if (!orgs) throw new GitHostingApiError("Gitea returned an invalid organization list.", 502);
+    for (const org of orgs) if (!owners.some(owner => owner.id === org.username)) owners.push({ id: org.username, label: org.username, kind: "organization" });
+    if (orgs.length < 50) break;
+  }
+  return owners;
+}
+
+export async function createGiteaRepository(input: CreateGitHostingRepositoryInput, credential: GitHostingCredential): Promise<CreatedGitHostingRepository> {
+  const name = input.name.trim();
+  const owner = input.owner.trim() || credential.account;
+  if (!Value.Check(repositoryNameSchema, name)) throw new GitHostingApiError("Use a repository name of 1–100 letters, numbers, dots, underscores or hyphens, starting with a letter or number.", 400);
+  if (!Value.Check(ownerNameSchema, owner) || !credential.account) throw new GitHostingApiError("Select a Gitea account or organization.", 400);
+  const server = repositoryServer(credential);
+  const path = owner === credential.account ? "user/repos" : `orgs/${encodeURIComponent(owner)}/repos`;
+  const response = await repositoryRequest(server, path, credential, { name, description: input.description, private: input.private, auto_init: false });
+  const repo = await parseGitHostingResponse(response, createdRepositorySchema);
+  if (!repo) throw new GitHostingApiError("Gitea returned an invalid repository response.", 502);
+  return { fullName: repo.full_name, cloneUrl: repositoryCloneUrl(repo.clone_url, server), private: repo.private };
 }
 
 export const giteaProvider: GitHostingProvider = {
@@ -72,7 +130,7 @@ export const giteaProvider: GitHostingProvider = {
   // Arbitrary self-hosted SSH keys must be verified and added through the existing SSH trust settings.
   sshKnownHosts: "",
   connectForm: {
-    instructionsHtml: "<p>Connect one Gitea HTTPS server. Create a personal access token there with user and repository read access; add repository write access if Agents should push.</p><p>Private servers still need the workspace's network permission. SSH host trust is configured separately.</p>",
+    instructionsHtml: "<p>Connect one Gitea HTTPS server. Create a personal access token there with user and repository read access; add repository write access to create repositories or push, and organization read access to list organizations.</p><p>Private servers still need the workspace's network permission. SSH host trust is configured separately.</p>",
     tokenPlaceholder: "Paste your Gitea token",
     serverUrl: { label: "Gitea server URL", placeholder: "https://git.example.com" },
     allowUntrustedCertificate: { label: "Allow untrusted certificates", warning: "Certificate verification will be disabled only for this server’s HTTPS host and port. An attacker could impersonate it and steal your token. Enable this only for a server you trust." },
@@ -97,4 +155,7 @@ export const giteaProvider: GitHostingProvider = {
   workspaceEnv: () => ({}),
   validateCredential: validateGiteaCredential,
   searchRepositories: searchGiteaRepositories,
+  ownerLabel: "Account or organization",
+  listRepositoryOwners: listGiteaRepositoryOwners,
+  createRepository: createGiteaRepository,
 };

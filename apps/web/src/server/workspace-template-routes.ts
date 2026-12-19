@@ -1,8 +1,10 @@
 import { setPrivateNetworkAccess } from "@kintsugi/workspace-templates/private-network";
 import { type ConfigurationSectionName, globalWorkspaceSettingsErrorId, globalWorkspaceSettingsFrameId, globalWorkspaceSettingsPath, globalWorkspaceSettingsUrl, renderGlobalWorkspaceSettingsFrame, renderTemplateSettings, renderTemplateSettingsFrame, templateSettingsErrorHtml, templateSettingsErrorId, templateSettingsFrameId, templateSettingsHostId, templateSettingsUrl, type TemplateSettingsLocation, type TemplateSettingsSection, type TemplateSettingsReference } from "./template-settings.ts";
-import { KintsugiCoreError, invalidArguments, readJsonObject, requestAcceptsJson, type JsonObject } from "@kintsugi/core";
+import { KintsugiCoreError, GitHostingApiError, GitHostingRateLimitError, type GitHostingRepositoryOwner, invalidArguments, readJsonObject, requestAcceptsJson, type JsonObject } from "@kintsugi/core";
 import { buttonHtml } from "@kintsugi/design-system/button";
 import { dialogHtml } from "@kintsugi/design-system/dialog";
+import { gitHostingProvider } from "@kintsugi/git-hosting";
+import { toggleHtml } from "@kintsugi/design-system/toggle";
 import { Icons } from "@kintsugi/design-system/icons";
 import {
   addWorkspaceTemplate, createWorkspaceTemplateEnvironmentVariable,
@@ -18,7 +20,7 @@ import {
   updateWorkspaceTemplateEnvironmentVariable, updateWorkspaceTemplateSecret,
   type ConfigurationScope, type WorkspaceTemplateEnvironmentVariable, type WorkspaceTemplateSecretInput, type WorkspaceTemplateSecretSummary, type WorkspaceTemplateSshKeySummary, type WorkspaceTemplateSummary,
 } from "@kintsugi/workspace-templates";
-import { shouldSearchRepositories, turboStreamResponse } from "@kintsugi/shared";
+import { escapeHtml, providerBrandIconHtml, shouldSearchRepositories, turboStreamResponse } from "@kintsugi/shared";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { renderRepositorySearchMenu, searchRepositories } from "./repository-search.ts";
@@ -29,7 +31,10 @@ const jsonBooleanSchema = Type.Boolean();
 
 export type WorkspaceTemplateEditorOptions =
   | { kind: "settings"; workspaceTemplateId: string; section: string | undefined; editor?: string }
-  | { kind: "new" };
+  | { kind: "new" }
+  | { kind: "new-repo"; providerId: string; autoSelect: boolean };
+
+const newRepoErrorId = "workspace_template_new_repo_error";
 
 export interface WorkspaceTemplateRoutes {
   handle(request: Request, url: URL): Promise<Response | undefined>;
@@ -42,6 +47,7 @@ export function createWorkspaceTemplateRoutes(deps: {
   referencingWorkspaces(workspaceTemplateId: string): TemplateSettingsReference[];
   invalidatePresentation(): void;
   createAgentWorkspace(workspaceTemplate: WorkspaceTemplateSummary, request: Request): Promise<Response>;
+  renderLaunchComposerFrame(workspaceTemplate: WorkspaceTemplateSummary, autoSelect: boolean): Promise<string>;
 }): WorkspaceTemplateRoutes {
   function newWorkspaceTemplateEditorBody(): string {
     const cancelButton = buttonHtml({ type: "button", variant: "secondary", content: { kind: "caption", caption: "Cancel" }, attributesHtml: 'data-action="dialog#close"' });
@@ -50,8 +56,78 @@ export function createWorkspaceTemplateRoutes(deps: {
     return `<div class="workspace-template-editor-body"><form class="workspace-template-editor-new-form" aria-label="Add template" method="post" action="/workspace-templates" data-turbo="true" data-action="turbo:submit-end->dialog#submitted"><div><p>Save a remote URL, local path, or search for a repository.</p><div data-controller="workspace-template-repository-search" data-workspace-template-repository-search-url-value="/workspace-templates/repository-search"><div class="workspace-template-repository-search-field"><input class="text-field" name="gitUrl" placeholder="github.com/org/repo, or /path/to/repo#branch" required autofocus data-workspace-template-repository-search-target="input" data-action="keydown->workspace-template-repository-search#keydown input->workspace-template-repository-search#input">${searchButton}</div><div class="floating-surface autocomplete-popover workspace-template-repository-results" tabindex="-1" data-workspace-template-repository-search-target="menu" hidden></div></div></div><footer>${cancelButton}${addButton}</footer></form></div>`;
   }
 
+  function gitHostingErrorMessage(providerLabel: string, error: GitHostingRateLimitError | GitHostingApiError): string {
+    if (error instanceof GitHostingRateLimitError) {
+      const wait = error.retryAfterSeconds ? ` Try again in ${error.retryAfterSeconds} seconds.` : " Try again shortly.";
+      return `${providerLabel} is rate limited.${wait}`;
+    }
+    return error.message;
+  }
+
+  async function addOrFindWorkspaceTemplate(gitUrl: string): Promise<WorkspaceTemplateSummary> {
+    try {
+      return (await addWorkspaceTemplate(gitUrl)).workspaceTemplate;
+    } catch (error) {
+      if (!(error instanceof KintsugiCoreError && error.code === "workspace_template_exists")) throw error;
+      const specification = parseWorkspaceTemplateSpec(gitUrl);
+      const workspaceTemplates = (await listWorkspaceTemplates()).workspaceTemplates;
+      return workspaceTemplates.find((candidate) => candidate.gitUrl === specification.gitUrl && candidate.branch === specification.branch)!;
+    }
+  }
+
+  async function newRepositoryEditorHtml(providerId: string, autoSelect: boolean): Promise<string> {
+    const provider = gitHostingProvider(providerId);
+    if (!provider.createRepository) throw invalidArguments(`${provider.label} does not support creating repositories`);
+    const credential = provider.credential();
+    const cancelButton = buttonHtml({ type: "button", variant: "secondary", content: { kind: "caption", caption: "Cancel" }, attributesHtml: 'data-action="dialog#close"' });
+    let bodyHtml: string;
+    if (!credential) {
+      bodyHtml = `<div class="workspace-template-editor-body"><div class="workspace-template-editor-new-form"><div><p>${escapeHtml(provider.label)} isn’t connected yet. Connect ${escapeHtml(provider.label)} in Settings, then try again.</p></div><footer>${cancelButton}</footer></div></div>`;
+    } else {
+      let owners: GitHostingRepositoryOwner[] = [];
+      let loadError = "";
+      if (provider.listRepositoryOwners) {
+        try {
+          owners = await provider.listRepositoryOwners(credential);
+        } catch (error) {
+          if (error instanceof GitHostingRateLimitError || error instanceof GitHostingApiError) loadError = gitHostingErrorMessage(provider.label, error);
+          else throw error;
+        }
+      }
+      const ownerLabel = provider.ownerLabel ?? "Owner";
+      const ownerField = owners.length > 1
+        ? `<label class="form-section"><span>${escapeHtml(ownerLabel)}</span><select class="popup-select" data-controller="popup-select" name="owner">${owners.map((owner) => `<option value="${escapeHtml(owner.id)}">${escapeHtml(owner.label)}</option>`).join("")}</select></label>`
+        : owners.length === 1
+          ? `<div class="form-section"><span>${escapeHtml(ownerLabel)}</span><div class="workspace-template-new-repo-owner">${escapeHtml(owners[0]!.label)}</div><input type="hidden" name="owner" value="${escapeHtml(owners[0]!.id)}"></div>`
+          : "";
+      const visibilityField = `<div class="form-section" data-controller="toggle-field"><span>Visibility</span><input type="hidden" name="visibility" value="private">${toggleHtml({
+        variant: "button",
+        label: "Visibility",
+        name: "visibility",
+        value: "private",
+        options: [
+          { value: "private", label: "Private" },
+          { value: "public", label: "Public" },
+        ],
+        element: { dataAction: "change->toggle-field#changed" },
+      })}</div>`;
+      const createButton = buttonHtml({ type: "submit", variant: "primary", content: { kind: "caption", caption: "Create repo" }, attributesHtml: 'data-turbo-submits-with="Creating…"' });
+      const action = `/workspace-templates/new-repo/${encodeURIComponent(provider.id)}${autoSelect ? "?autoSelect=true" : ""}`;
+      bodyHtml = `<div class="workspace-template-editor-body"><form class="workspace-template-editor-new-form workspace-template-new-repo-form" aria-label="Create new ${escapeHtml(provider.label)} repo" method="post" action="${action}" data-turbo="true"><div class="form-stack"><div id="${newRepoErrorId}">${loadError ? templateSettingsErrorHtml(loadError) : ""}</div>${ownerField}<label class="form-section"><span>Repository name</span><input class="text-field" name="name" placeholder="my-project" autocomplete="off" required autofocus></label>${visibilityField}<label class="form-section"><span>Description (optional)</span><input class="text-field" name="description" placeholder="Short description" autocomplete="off"></label></div><footer>${cancelButton}${createButton}</footer></form></div>`;
+    }
+    return dialogHtml({
+      element: { id: "workspace-template-editor-modal", attributesHtml: "data-dialog-auto-show" },
+      iconHtml: providerBrandIconHtml(provider.id, provider.label, "brand-icon workspace-template-provider-icon"),
+      titleCaption: `Create new ${provider.label} repo`,
+      bodyHtml,
+      bodyLayout: "full-bleed",
+      closeLabel: `Close create new ${provider.label} repo`,
+    });
+  }
+
   async function workspaceTemplateEditorHtml(options: WorkspaceTemplateEditorOptions): Promise<string> {
     if (options.kind === "settings") return renderTemplateSettings(options.workspaceTemplateId, options, deps.referencingWorkspaces(options.workspaceTemplateId));
+    if (options.kind === "new-repo") return await newRepositoryEditorHtml(options.providerId, options.autoSelect);
     return dialogHtml({
       element: { id: "workspace-template-editor-modal", attributesHtml: "data-dialog-auto-show" },
       iconHtml: Icons.Plus,
@@ -112,6 +188,59 @@ export function createWorkspaceTemplateRoutes(deps: {
     if (wantsStream(request)) return turboStreamResponse(replace("workspace-template-editor-modal", '<div id="workspace-template-editor-modal"></div>'));
     return Response.redirect(new URL("/", url).toString(), 303);
   }
+
+  async function createRepositoryTemplateEndpoint(providerId: string, request: Request, url: URL): Promise<Response> {
+    const provider = gitHostingProvider(providerId);
+    if (!provider.createRepository) throw invalidArguments(`${provider.label} does not support creating repositories`);
+    const credential = provider.credential();
+    const json = requestAcceptsJson(request);
+    const autoSelect = url.searchParams.get("autoSelect") === "true";
+
+    const fail = (message: string, status = 422): Response => {
+      if (json) return jsonResponse({ error: { code: "git_hosting_error", message } }, { status });
+      return turboStreamResponse(update(newRepoErrorId, templateSettingsErrorHtml(message)), { status });
+    };
+
+    if (!credential) return fail(`${provider.label} is not connected. Connect ${provider.label} in Settings first.`, 400);
+
+    let owner: string;
+    let name: string;
+    let description: string | undefined;
+    let isPrivate: boolean;
+    if (json) {
+      const body = await readJsonObject(request);
+      owner = optionalJsonString(body, "owner") ?? "";
+      name = requiredJsonString(body, "name");
+      description = optionalJsonString(body, "description");
+      if (body.private !== undefined && !Value.Check(jsonBooleanSchema, body.private)) throw invalidArguments("private must be a boolean");
+      isPrivate = body.private ?? true;
+    } else {
+      const formData = await request.formData();
+      owner = String(formData.get("owner") ?? "");
+      name = String(formData.get("name") ?? "");
+      description = String(formData.get("description") ?? "") || undefined;
+      isPrivate = String(formData.get("visibility") ?? "private") !== "public";
+    }
+
+    let created;
+    try {
+      created = await provider.createRepository({ owner, name, description, private: isPrivate }, credential);
+    } catch (error) {
+      if (error instanceof GitHostingRateLimitError || error instanceof GitHostingApiError) return fail(gitHostingErrorMessage(provider.label, error));
+      throw error;
+    }
+
+    const workspaceTemplate = await addOrFindWorkspaceTemplate(created.cloneUrl);
+
+    deps.invalidatePresentation();
+    if (json) return jsonResponse({ repository: created, workspaceTemplate });
+    if (wantsStream(request)) {
+      const launchComposer = await deps.renderLaunchComposerFrame(workspaceTemplate, autoSelect);
+      return turboStreamResponse(`${replace("workspace-template-editor-modal", '<div id="workspace-template-editor-modal"></div>')}${replace("launch_composer", launchComposer)}`);
+    }
+    return Response.redirect(new URL(`/workspace-templates/${encodeURIComponent(workspaceTemplate.id)}/workspaces/new`, url).toString(), 303);
+  }
+
 
   async function updateWorkspaceTemplateEndpoint(workspaceTemplateId: string, request: Request): Promise<Response> {
     const json = requestAcceptsJson(request);
@@ -402,6 +531,7 @@ export function createWorkspaceTemplateRoutes(deps: {
     if (configurationResponse) return configurationResponse;
 
     let params: string[] | undefined;
+    if ((params = matchRoute(url, /^\/workspace-templates\/new-repo\/([^/]+)$/)) && request.method === "POST") return await createRepositoryTemplateEndpoint(params[0]!, request, url);
     if ((params = matchRoute(url, /^\/workspace-templates\/([^/]+)\/privileged$/)) && request.method === "POST") return await updateWorkspaceTemplatePrivilegeEndpoint(params[0]!, request);
     if ((params = matchRoute(url, /^\/workspace-templates\/([^/]+)\/dockerfile$/)) && request.method === "POST") return await updateWorkspaceTemplateDockerfileEndpoint(params[0]!, request);
     if ((params = matchRoute(url, /^\/workspace-templates\/([^/]+)\/seed-config$/)) && request.method === "POST") return await updateWorkspaceTemplateSeedConfigEndpoint(params[0]!, request);

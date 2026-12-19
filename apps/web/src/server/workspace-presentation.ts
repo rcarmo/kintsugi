@@ -1,5 +1,5 @@
 import { renderResourceMetersMount } from "./resource-meters.ts";
-import { workspaceTemplateChoiceHtml, workspaceTemplateIconHtml } from "./workspace-template-presentation.ts";
+import { createRepositoryChoicesHtml, workspaceTemplateChoiceHtml, workspaceTemplateIconHtml } from "./workspace-template-presentation.ts";
 import { disclosureHtml } from "@kintsugi/design-system/disclosure";
 import { contentRowHtml } from "@kintsugi/design-system/content-row";
 import { addBadgeHtml } from "@kintsugi/design-system/add-badge";
@@ -63,6 +63,7 @@ export interface WorkPaneContribution {
 }
 
 export interface WorkspacePanePresentation {
+  creatableGitHostingProviders?: readonly { id: string; label: string }[];
   workspaceTemplates: readonly WorkspacePaneWorkspaceTemplate[];
   /** Already ordered by the workspace registry. */
   workspaces: readonly WorkspacePaneEntry[];
@@ -171,11 +172,13 @@ function renderWorkspaceTemplateOptions(presentation: WorkspacePanePresentation)
       element: { tag: "a", attributesHtml: `href="/workspace-templates/new" ${workspaceTemplateDialogTarget}` },
     })
     : `<a class="workspace-template-first" href="/workspace-templates/new" ${workspaceTemplateDialogTarget} data-workspace-pane-target="addFirst" data-action="click->workspace-pane#addFirstTemplate"${presentation.workspaces.length ? "" : ' data-first-workspace-destination="first-template"'}>${addBadgeHtml()}<span><strong>Add your first template</strong><span>Point us at a git repo once. Every new workspace can start as a fresh clone of it.</span></span></a>`;
+  const createRepoLinks = createRepositoryChoicesHtml(presentation.creatableGitHostingProviders ?? [], { autoSelect: true });
   return `<div id="${workspaceTemplateOptionsDomId}" class="workspace-template-options action-list" role="radiogroup" aria-labelledby="workspace_template_question">
     <p class="workspace-template-question" id="workspace_template_question">What should we put in your new workspace?</p>
     ${addWorkspaceTemplate}
     ${ordered.map((workspaceTemplate) => renderWorkspaceTemplateOption(workspaceTemplate)).join("")}
     ${renderWorkspaceTemplateOption()}
+    ${createRepoLinks}
   </div>`;
 }
 

@@ -1,10 +1,38 @@
-import { createGitHostingCache, GitHostingRateLimitError, parseGitHostingResponse, readGitHostingCredentialFile, removeGitHostingCredentialFile, writeGitHostingCredentialFile, type GitHostingCredential, type GitHostingProvider, type GitHostingRepository, type GitHostingRepositorySearch, type GitHostingValidation } from "@kintsugi/core";
+import {
+  createGitHostingCache,
+  GitHostingApiError,
+  GitHostingRateLimitError,
+  parseGitHostingResponse,
+  readGitHostingCredentialFile,
+  removeGitHostingCredentialFile,
+  writeGitHostingCredentialFile,
+  type CreatedGitHostingRepository,
+  type CreateGitHostingRepositoryInput,
+  type GitHostingCredential,
+  type GitHostingProvider,
+  type GitHostingRepository,
+  type GitHostingRepositoryOwner,
+  type GitHostingRepositorySearch,
+  type GitHostingValidation,
+} from "@kintsugi/core";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { bitbucketKnownHosts } from "./host-keys.ts";
 
 const credentialFile = "bitbucket-credential.json";
 const apiBase = "https://api.bitbucket.org/2.0";
+
+const createdRepositoryResponseSchema = Type.Object({
+  full_name: Type.String({ minLength: 1 }),
+  is_private: Type.Boolean(),
+});
+
+const bitbucketErrorResponseSchema = Type.Object({
+  error: Type.Optional(Type.Object({
+    message: Type.Optional(Type.String()),
+  })),
+});
+
 
 const storedCredentialSchema = Type.Object({ email: Type.String(), token: Type.String() });
 
@@ -111,6 +139,82 @@ export async function searchBitbucketRepositories(query: string, credential: Git
   }
 }
 
+function parseBitbucketErrorBody(text: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (!Value.Check(bitbucketErrorResponseSchema, parsed)) return undefined;
+    return parsed.error?.message?.trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function bitbucketErrorMessage(response: Response, fallback: string): Promise<string> {
+  const text = await response.text();
+  if (response.status === 429) throw new GitHostingRateLimitError(`Bitbucket request failed: ${response.status} ${text}`, response);
+  const parsedMessage = parseBitbucketErrorBody(text);
+  if (parsedMessage) return parsedMessage;
+  if (response.status === 401) return "Bitbucket rejected your credentials. Reconnect Bitbucket in Settings and try again.";
+  if (response.status === 403) return "Your Bitbucket token doesn’t have permission to create repositories in this workspace.";
+  return fallback;
+}
+
+export async function listBitbucketWorkspaces(credential: GitHostingCredential): Promise<GitHostingRepositoryOwner[]> {
+  try {
+    const slugs = await workspaceCache(credential, "workspaces", () => loadWorkspaceSlugs(credential));
+    return slugs.map((slug, index): GitHostingRepositoryOwner => ({
+      id: slug,
+      label: slug,
+      kind: index === 0 ? "personal" : "organization",
+    }));
+  } catch (error) {
+    if (error instanceof GitHostingRateLimitError) throw error;
+    if (error instanceof BitbucketAccessError) throw new GitHostingApiError("Bitbucket rejected your credentials. Reconnect Bitbucket in Settings and try again.", 403);
+    throw new GitHostingApiError("Could not load your Bitbucket workspaces. Check your Bitbucket connection and try again.", 502);
+  }
+}
+
+export async function createBitbucketRepository(input: CreateGitHostingRepositoryInput, credential: GitHostingCredential): Promise<CreatedGitHostingRepository> {
+  const name = input.name.trim();
+  if (!name) throw new GitHostingApiError("Enter a repository name.", 400);
+  let workspace = input.owner.trim();
+  if (!workspace) {
+    const workspaces = await listBitbucketWorkspaces(credential);
+    workspace = workspaces[0]?.id ?? "";
+  }
+  if (!workspace) throw new GitHostingApiError("Select a Bitbucket workspace.", 400);
+  const slug = name.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || name.toLowerCase();
+  const description = input.description?.trim() || undefined;
+
+  let response: Response;
+  try {
+    response = await fetch(`${apiBase}/repositories/${encodeURIComponent(workspace)}/${encodeURIComponent(slug)}`, {
+      method: "POST",
+      headers: { ...headers(credential), "content-type": "application/json" },
+      body: JSON.stringify({
+        scm: "git",
+        name,
+        is_private: input.private,
+        description,
+      }),
+    });
+  } catch {
+    throw new GitHostingApiError("Could not reach Bitbucket. Check your network and try again.", 502);
+  }
+
+  if (!response.ok) {
+    throw new GitHostingApiError(await bitbucketErrorMessage(response, `Bitbucket could not create the repository (${response.status}).`), response.status);
+  }
+
+  const created = await parseGitHostingResponse(response, createdRepositoryResponseSchema);
+  if (!created) throw new GitHostingApiError("Bitbucket returned an invalid repository response.", 502);
+  return {
+    fullName: created.full_name,
+    cloneUrl: `https://bitbucket.org/${created.full_name}.git`,
+    private: created.is_private,
+  };
+}
+
 export const bitbucketProvider: GitHostingProvider = {
   id: "bitbucket",
   label: "Bitbucket",
@@ -148,4 +252,7 @@ write:pullrequest:bitbucket</pre>
   workspaceEnv: (credential) => ({ BITBUCKET_EMAIL: credential.account ?? "", BKT_USERNAME: credential.account ?? "", BKT_HOST: "https://bitbucket.org" }),
   validateCredential: validateBitbucketCredential,
   searchRepositories: searchBitbucketRepositories,
+  ownerLabel: "Workspace",
+  listRepositoryOwners: listBitbucketWorkspaces,
+  createRepository: createBitbucketRepository,
 };

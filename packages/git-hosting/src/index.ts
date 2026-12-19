@@ -19,6 +19,10 @@ export function connectedGitHostingProviders(): Array<{ provider: GitHostingProv
   });
 }
 
+export function creatableGitHostingProviders(): GitHostingProvider[] {
+  return connectedGitHostingProviders().flatMap(({ provider }) => provider.createRepository ? [provider] : []);
+}
+
 const listeners = new Set<() => void>();
 const credentialMutationFences = new WeakMap<GitHostingProvider, symbol>();
 

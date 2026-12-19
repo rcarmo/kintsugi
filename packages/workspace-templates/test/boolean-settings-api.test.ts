@@ -16,6 +16,7 @@ for (const [path, name] of [["privileged", "privileged"], ["seed-config", "seedC
         referencingWorkspaces: () => [],
         invalidatePresentation: () => {},
         createAgentWorkspace: async () => new Response(),
+        renderLaunchComposerFrame: async () => "",
       });
       const url = new URL(`http://localhost/workspace-templates/${workspaceTemplate.id}/${path}`);
       const request = (value: boolean | string | number | null | Record<string, never> | undefined) => new Request(url, {

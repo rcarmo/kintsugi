@@ -2,7 +2,7 @@ import { composerAttachmentAttributes, renderComposerBody } from "@kintsugi/prom
 import type { WorkspaceUsbProfile } from "@kintsugi/shared/workspace-usb";
 import type { WorkspaceGpuProfile } from "@kintsugi/shared/workspace-gpu";
 import type { WorkspaceTemplateSummary } from "@kintsugi/workspace-templates";
-import { workspaceTemplateChoiceHtml, workspaceTemplateIconHtml } from "./workspace-template-presentation.ts";
+import { createRepositoryChoicesHtml, workspaceTemplateChoiceHtml, workspaceTemplateIconHtml } from "./workspace-template-presentation.ts";
 import { buttonHtml } from "@kintsugi/design-system/button";
 import { renderAgentTypePicker } from "./agent-type-picker.ts";
 import { popupHtml } from "@kintsugi/design-system/popup";
@@ -80,10 +80,16 @@ export function launchWorkspaceAction(workspaceTemplateId: string | undefined, a
   return `${path}${autoSelect ? "?autoSelect=true" : ""}`;
 }
 
-export function renderLaunchWorkspaceTemplate(workspaceTemplates: readonly WorkspaceTemplateSummary[], selected: WorkspaceTemplateSummary | undefined, autoSelect: boolean): string {
+export function renderLaunchWorkspaceTemplate(
+  workspaceTemplates: readonly WorkspaceTemplateSummary[],
+  selected: WorkspaceTemplateSummary | undefined,
+  autoSelect: boolean,
+  creatableProviders: readonly { id: string; label: string }[] = [],
+): string {
   const frameId = "launch_composer_workspace_template";
   const selectionFormId = `${frameId}_selection`;
   const ordered = [...workspaceTemplates].sort((left, right) => (right.lastUsedAt ?? 0) - (left.lastUsedAt ?? 0) || left.name.localeCompare(right.name));
+  const createRepoLinks = createRepositoryChoicesHtml(creatableProviders, { autoSelect, linkAttributesHtml: 'data-action="click->dialog#close"' });
   return `<turbo-frame id="${frameId}" data-action="turbo:frame-load->launch-composer-dialog#templateChanged">
     <form id="${selectionFormId}" method="get" action="/launch-composer/workspace-template" data-turbo-frame="${frameId}" hidden>
       <input type="hidden" name="autoSelect" value="${autoSelect}">
@@ -96,6 +102,6 @@ export function renderLaunchWorkspaceTemplate(workspaceTemplates: readonly Works
         emptyLabel: "Empty workspace",
         primaryAttributesHtml: `type="submit" name="workspaceTemplate" value="${escapeHtml(template?.id ?? "")}" form="${selectionFormId}" role="menuitemradio" aria-checked="${template?.id === selected?.id}"`,
         settingsAttributesHtml: 'data-action="click->dialog#close"',
-      })).join(""),
+      })).join("") + createRepoLinks,
     })}</turbo-frame>`;
 }

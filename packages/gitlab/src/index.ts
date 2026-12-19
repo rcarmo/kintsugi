@@ -1,9 +1,51 @@
-import { GitHostingRateLimitError, parseGitHostingResponse, readGitHostingCredentialFile, removeGitHostingCredentialFile, writeGitHostingCredentialFile, type GitHostingProvider, type GitHostingRepository, type GitHostingRepositorySearch, type GitHostingValidation } from "@kintsugi/core";
+import {
+  createGitHostingCache,
+  GitHostingApiError,
+  GitHostingRateLimitError,
+  parseGitHostingResponse,
+  readGitHostingCredentialFile,
+  removeGitHostingCredentialFile,
+  writeGitHostingCredentialFile,
+  type CreatedGitHostingRepository,
+  type CreateGitHostingRepositoryInput,
+  type GitHostingProvider,
+  type GitHostingRepository,
+  type GitHostingRepositoryOwner,
+  type GitHostingRepositorySearch,
+  type GitHostingValidation,
+} from "@kintsugi/core";
 import { Type } from "typebox";
+import { Value } from "typebox/value";
 import { gitLabKnownHosts } from "./host-keys.ts";
 
 const tokenFile = "gitlab-token";
 const apiBase = "https://gitlab.com/api/v4";
+
+const namespacesResponseSchema = Type.Array(Type.Object({
+  id: Type.Integer(),
+  full_path: Type.String({ minLength: 1 }),
+  kind: Type.String(),
+}));
+
+const createdProjectResponseSchema = Type.Object({
+  path_with_namespace: Type.String({ minLength: 1 }),
+  http_url_to_repo: Type.String({ minLength: 1 }),
+  visibility: Type.Optional(Type.String()),
+});
+
+const gitLabErrorDetailSchema = Type.Union([
+  Type.String(),
+  Type.Array(Type.String()),
+  Type.Record(Type.String(), Type.Union([Type.String(), Type.Array(Type.String())])),
+]);
+
+const gitLabErrorResponseSchema = Type.Object({
+  message: Type.Optional(gitLabErrorDetailSchema),
+  error: Type.Optional(Type.String()),
+});
+
+const namespaceCache = createGitHostingCache<GitHostingRepositoryOwner[]>(60_000);
+
 
 const userResponseSchema = Type.Object({
   id: Type.Integer(),
@@ -85,6 +127,103 @@ export async function searchGitLabProjects(query: string, token: string | undefi
   return { repositories: [...personal, ...publicProjects.filter((project) => !seen.has(project.fullName.toLowerCase()))] };
 }
 
+function parseGitLabErrorBody(text: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (!Value.Check(gitLabErrorResponseSchema, parsed)) return undefined;
+    const message = parsed.message;
+    if (Value.Check(Type.String(), message)) return message.trim() || undefined;
+    if (Value.Check(Type.Array(Type.String()), message)) return message.map((item) => item.trim()).filter(Boolean).join(". ") || undefined;
+    if (message) {
+      const parts = Object.entries(message).flatMap(([field, detail]) => {
+        const formatted = Value.Check(Type.String(), detail) ? detail.trim() : detail.map((item) => item.trim()).filter(Boolean).join(", ");
+        return formatted ? [`${field} ${formatted}`] : [];
+      });
+      if (parts.length > 0) return parts.join(". ");
+    }
+    return parsed.error?.trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function gitLabErrorMessage(response: Response, fallback: string): Promise<string> {
+  const text = await response.text();
+  if (response.status === 429) throw new GitHostingRateLimitError(`GitLab request failed: ${response.status} ${text}`, response);
+  const parsedMessage = parseGitLabErrorBody(text);
+  if (parsedMessage) return parsedMessage;
+  if (response.status === 401) return "GitLab rejected your token. Reconnect GitLab in Settings and try again.";
+  if (response.status === 403) return "Your GitLab token doesn’t have permission to create projects here.";
+  return fallback;
+}
+
+async function loadGitLabNamespaces(token: string): Promise<GitHostingRepositoryOwner[]> {
+  const owners: GitHostingRepositoryOwner[] = [];
+  for (let page = 1; ; page++) {
+    const url = new URL(`${apiBase}/namespaces`);
+    url.searchParams.set("per_page", "100");
+    url.searchParams.set("page", String(page));
+    let response: Response;
+    try {
+      response = await fetch(url, { headers: headers(token) });
+    } catch {
+      throw new GitHostingApiError("Could not reach GitLab. Check your network and try again.", 502);
+    }
+    if (!response.ok) throw new GitHostingApiError(await gitLabErrorMessage(response, `GitLab request failed (${response.status}).`), response.status);
+    const namespaces = await parseGitHostingResponse(response, namespacesResponseSchema);
+    if (!namespaces) throw new GitHostingApiError("GitLab returned an invalid namespace list.", 502);
+    owners.push(...namespaces.map((namespace): GitHostingRepositoryOwner => ({
+      id: String(namespace.id),
+      label: namespace.full_path,
+      kind: namespace.kind === "user" ? "personal" : "organization",
+    })));
+    if (namespaces.length < 100) break;
+  }
+  return owners.sort((left, right) => (left.kind === "personal" ? -1 : right.kind === "personal" ? 1 : left.label.localeCompare(right.label)));
+}
+
+export function listGitLabNamespaces(token: string): Promise<GitHostingRepositoryOwner[]> {
+  return namespaceCache({ token }, "namespaces", () => loadGitLabNamespaces(token));
+}
+
+export async function createGitLabProject(input: CreateGitHostingRepositoryInput, token: string): Promise<CreatedGitHostingRepository> {
+  const name = input.name.trim();
+  if (!name) throw new GitHostingApiError("Enter a repository name.", 400);
+  const description = input.description?.trim() || undefined;
+  const owner = input.owner.trim();
+  const namespaceId = owner && /^\d+$/.test(owner) ? Number(owner) : undefined;
+
+  const requestHeaders = headers(token);
+  requestHeaders.set("content-type", "application/json");
+  let response: Response;
+  try {
+    response = await fetch(`${apiBase}/projects`, {
+      method: "POST",
+      headers: requestHeaders,
+      body: JSON.stringify({
+        name,
+        visibility: input.private ? "private" : "public",
+        namespace_id: namespaceId,
+        description,
+      }),
+    });
+  } catch {
+    throw new GitHostingApiError("Could not reach GitLab. Check your network and try again.", 502);
+  }
+
+  if (!response.ok) {
+    throw new GitHostingApiError(await gitLabErrorMessage(response, `GitLab could not create the project (${response.status}).`), response.status);
+  }
+
+  const created = await parseGitHostingResponse(response, createdProjectResponseSchema);
+  if (!created) throw new GitHostingApiError("GitLab returned an invalid project response.", 502);
+  return {
+    fullName: created.path_with_namespace,
+    cloneUrl: created.http_url_to_repo,
+    private: created.visibility !== "public",
+  };
+}
+
 export const gitLabProvider: GitHostingProvider = {
   id: "gitlab",
   label: "GitLab",
@@ -112,4 +251,7 @@ export const gitLabProvider: GitHostingProvider = {
   workspaceEnv: () => ({}),
   validateCredential: (credential) => validateGitLabToken(credential.token),
   searchRepositories: (query, credential) => searchGitLabProjects(query, credential?.token),
+  ownerLabel: "Namespace",
+  listRepositoryOwners: (credential) => listGitLabNamespaces(credential.token),
+  createRepository: (input, credential) => createGitLabProject(input, credential.token),
 };

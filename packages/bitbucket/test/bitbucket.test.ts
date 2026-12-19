@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { bitbucketProvider, searchBitbucketRepositories, validateBitbucketCredential } from "../src/index.ts";
+import { GitHostingApiError } from "@kintsugi/core";
+import { bitbucketProvider, createBitbucketRepository, listBitbucketWorkspaces, searchBitbucketRepositories, validateBitbucketCredential } from "../src/index.ts";
 
 const originalFetch = globalThis.fetch;
 const credential = { token: "ATATT-test", account: "me@example.com" };
@@ -87,6 +88,41 @@ describe("Bitbucket repository search", () => {
   test("explains when the connection cannot search", async () => {
     stubFetch(() => new Response("", { status: 403 }));
     expect((await searchBitbucketRepositories("widget", { ...credential, token: "forbidden-token" })).notice).toContain("Check your Bitbucket connection");
+  });
+});
+
+describe("Bitbucket repository creation", () => {
+  test("lists workspaces and creates a private repository", async () => {
+    const uniqueCredential = { ...credential, token: crypto.randomUUID() };
+    let postedUrl = "";
+    let postedBody: unknown;
+    globalThis.fetch = Object.assign(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/2.0/user/workspaces") {
+        return Response.json({ values: [{ workspace: { slug: "my-team" } }, { workspace: { slug: "other-team" } }] });
+      }
+      postedUrl = url.pathname;
+      postedBody = init?.body ? JSON.parse(String(init.body)) : undefined;
+      return Response.json({ full_name: "my-team/my-app", is_private: true }, { status: 200 });
+    }, { preconnect: originalFetch.preconnect });
+
+    expect(await listBitbucketWorkspaces(uniqueCredential)).toEqual([
+      { id: "my-team", label: "my-team", kind: "personal" },
+      { id: "other-team", label: "other-team", kind: "organization" },
+    ]);
+
+    const created = await createBitbucketRepository({ owner: "my-team", name: "My App", description: "Desc", private: true }, uniqueCredential);
+    expect(created).toEqual({
+      fullName: "my-team/my-app",
+      cloneUrl: "https://bitbucket.org/my-team/my-app.git",
+      private: true,
+    });
+    expect(postedUrl).toBe("/2.0/repositories/my-team/my-app");
+    expect(postedBody).toEqual({ scm: "git", name: "My App", is_private: true, description: "Desc" });
+
+    stubFetch(() => Response.json({ error: { message: "Repository with this Slug and Owner already exists." } }, { status: 400 }));
+    await expect(createBitbucketRepository({ owner: "my-team", name: "my-app", private: true }, uniqueCredential)).rejects.toThrow(GitHostingApiError);
+    await expect(createBitbucketRepository({ owner: "my-team", name: "my-app", private: true }, uniqueCredential)).rejects.toThrow("already exists");
   });
 });
 

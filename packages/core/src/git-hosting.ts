@@ -36,6 +36,35 @@ export interface GitHostingRepositorySearch {
   notice?: string;
 }
 
+export interface GitHostingRepositoryOwner {
+  id: string;
+  label: string;
+  kind: "personal" | "organization";
+}
+
+export interface CreateGitHostingRepositoryInput {
+  owner: string;
+  name: string;
+  description?: string;
+  private: boolean;
+}
+
+export interface CreatedGitHostingRepository {
+  fullName: string;
+  cloneUrl: string;
+  private: boolean;
+}
+
+export class GitHostingApiError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "GitHostingApiError";
+    this.status = status;
+  }
+}
+
 export interface GitHostingConnectForm {
   /** Trusted HTML explaining how to create a token. */
   instructionsHtml: string;
@@ -74,6 +103,9 @@ export interface GitHostingProvider {
   workspaceEnv(credential: GitHostingCredential): Record<string, string>;
   validateCredential(credential: GitHostingCredential): Promise<GitHostingValidation>;
   searchRepositories(query: string, credential: GitHostingCredential | undefined): Promise<GitHostingRepositorySearch>;
+  ownerLabel?: string;
+  listRepositoryOwners?(credential: GitHostingCredential): Promise<GitHostingRepositoryOwner[]>;
+  createRepository?(input: CreateGitHostingRepositoryInput, credential: GitHostingCredential): Promise<CreatedGitHostingRepository>;
 }
 
 export class GitHostingRateLimitError extends Error {

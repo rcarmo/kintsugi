@@ -49,6 +49,7 @@ export {
 } from "./runtime-context.ts";
 
 export {
+  GitHostingApiError,
   GitHostingRateLimitError,
   createGitHostingCache,
   gitCredentialHelperShellBody,
@@ -57,11 +58,14 @@ export {
   readGitHostingCredentialFile,
   removeGitHostingCredentialFile,
   writeGitHostingCredentialFile,
+  type CreateGitHostingRepositoryInput,
+  type CreatedGitHostingRepository,
   type GitHostingConnectForm,
   type GitHostingCredential,
   type GitHostingIdentity,
   type GitHostingProvider,
   type GitHostingRepository,
+  type GitHostingRepositoryOwner,
   type GitHostingRepositorySearch,
   type GitHostingValidation,
 } from "./git-hosting.ts";

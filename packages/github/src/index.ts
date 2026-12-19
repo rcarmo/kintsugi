@@ -1,3 +1,4 @@
+import { createGitHubRepository, listGitHubRepositoryOwners } from "./repository-create.ts";
 import { discoverGitHubToken, setGitHubToken, clearGitHubToken, type GitHostingProvider } from "@kintsugi/core";
 import { validateGitHubToken } from "./auth.ts";
 import { gitHubKnownHosts } from "./host-keys.ts";
@@ -33,4 +34,7 @@ export const gitHubProvider: GitHostingProvider = {
   workspaceEnv: () => ({}),
   validateCredential: (credential) => validateGitHubToken(credential.token),
   searchRepositories: (query, credential) => searchGitHubRepositories(query, credential?.token),
+  ownerLabel: "Owner",
+  listRepositoryOwners: (credential) => listGitHubRepositoryOwners(credential.token),
+  createRepository: (input, credential) => createGitHubRepository(input, credential.token),
 };
