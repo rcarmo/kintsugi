@@ -21,12 +21,12 @@ Kintsugi has a different policy: **we welcome external pull requests for review 
 Use the locked dependencies and run:
 
 ```sh
-bun install --frozen-lockfile
+bun ci
 bun run check
 bun run test
 ```
 
-`bun run check` regenerates workspace modules before linting and type-checking. Follow `AGENTS.md` for any additional acceptance scripts required by your change.
+`bun run check` regenerates workspace modules before running Bun’s linter and type checker. Use `bun fmt <paths>` on files you want to format. Follow `AGENTS.md` for any additional acceptance scripts required by your change.
 
 ## Attribution and licence
 

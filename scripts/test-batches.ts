@@ -97,7 +97,7 @@ async function run(label: string, argv: string[], paths: string[] = []): Promise
 }
 try {
   await run("generate", [process.execPath, "--smol", "run", "generate:workspace-modules"]);
-  await run("lint", [join(root, "node_modules/.bin/oxlint"), ".", "--threads=1"]);
+  await run("lint", [process.execPath, "--smol", "run", "lint"]);
   for (const group of chosen) await run(`batch-${group.index}`, [process.execPath, "test", "--smol", `--config=${config}`, ...group.files.map(path => resolve(root, path))], group.files);
   console.log(`\n[test-batches] PASS: ${chosen.length} batches; report ${join(out, "summary.json")}`);
 } catch (error) {

@@ -6,6 +6,12 @@ exact = true
 # update/add command with --no-frozen-lockfile and a reviewed package/lockfile diff.
 frozenLockfile = true
 
+[fmt]
+printWidth = 120
+# Keep literal output in embedded templates and examples unchanged.
+embeddedLanguageFormatting = "off"
+ignorePatterns = ["bun.lock", "**/bun.lock", "patches/", "artifacts/", "**/.build/"]
+
 [test]
 # Lint alongside every test run, including single files and directories, and keep
 # tests out of the real host data directory.

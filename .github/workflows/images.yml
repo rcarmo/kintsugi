@@ -65,18 +65,17 @@ jobs:
           git merge-base --is-ancestor "$commit" origin/main
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ runner.arch }}-1.4.5-${{ hashFiles('**/bun.lock', 'patches/**') }}
-          restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-1.4.5-
+          key: bun-${{ runner.os }}-${{ runner.arch }}-1.5.0-${{ hashFiles('**/bun.lock', 'patches/**') }}
+          restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-1.5.0-
       - name: Prepare architecture-independent contexts once
         id: plan
         run: |
           bun ci
-          bun install --cwd images/system --frozen-lockfile
-          bun images/system/build.ts
+          bun run build:system
           bun packages/workspace-image/scripts/build-context.mjs .ci-image-context/workspace
           mkdir -p .ci-image-context/system/.build
           cp images/system/Dockerfile images/system/.dockerignore .ci-image-context/system/
@@ -254,7 +253,7 @@ jobs:
           ref: ${{ needs.prepare.outputs.commit }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           pattern: workspace-*
@@ -450,7 +449,7 @@ jobs:
           test "$(docker inspect "$ref" --format '{{ index .Config.Labels "org.kintsugi.workspace-replacement-recovery-version" }}')" = "${expected#*=}"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
       - name: Boot packaged System and app without a source-checkout mount
         timeout-minutes: 12
         run: |
@@ -509,7 +508,7 @@ jobs:
           ref: ${{ needs.prepare.outputs.commit }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         if: needs.images.result == 'success'
         with:

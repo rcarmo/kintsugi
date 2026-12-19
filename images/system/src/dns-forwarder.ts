@@ -200,7 +200,8 @@ export async function startDnsForwarder(address: string, upstreams: () => DnsUps
       }
     })().catch(error => {
       if (closed && error?.code === "ABORT_ERR") return;
-      if (!["ECONNRESET", "EPIPE", "ETIMEDOUT"].includes(error?.code)) throw error;
+      // Bun 1.5 reports a socket closed before EOF as a premature stream close.
+      if (!["ECONNRESET", "EPIPE", "ETIMEDOUT", "ERR_STREAM_PREMATURE_CLOSE"].includes(error?.code)) throw error;
     });
   });
   tcp.maxConnections = 64;

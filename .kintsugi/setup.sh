@@ -1,4 +1,4 @@
 #!/bin/sh
 set -eu
 
-bun install
+bun ci

@@ -1,6 +1,5 @@
-import { defineConfig } from "oxlint";
-
-export default defineConfig({
+// Bun lint reads Oxlint-format configuration and loads the repository's existing ESLint-compatible rules.
+export default {
   categories: {
     correctness: "off",
     nursery: "off",
@@ -25,9 +24,7 @@ export default defineConfig({
     ".windsurf/**",
     "tools/oxlint/anti-slop/**",
   ],
-  jsPlugins: [
-    { name: "anti-slop", specifier: "./tools/oxlint/anti-slop/index.ts" },
-  ],
+  jsPlugins: [{ name: "anti-slop", specifier: "./tools/oxlint/anti-slop/index.ts" }],
   rules: {
     "anti-slop/no-chained-type-assertions": "error",
     "anti-slop/no-conditional-empty-object-spread": "error",
@@ -45,4 +42,4 @@ export default defineConfig({
     "anti-slop/no-widen-then-assert": "error",
     "anti-slop/require-safety-comment-for-type-assertion": "error",
   },
-});
+};

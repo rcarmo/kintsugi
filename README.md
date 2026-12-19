@@ -86,11 +86,17 @@ Non-loopback listeners require TLS. The installer publishes no admin ports unles
 
 ## Development
 
+Use Bun 1.5 or later.
+
 ```sh
-bun install --frozen-lockfile
+bun ci
 bun run check
 bun run web
 ```
+
+`bun run check` generates workspace modules, then runs the built-in Bun linter and type checker. `bun run build` builds the web assets and System bundles in sequence. `bun run test` runs the bounded Bun test batches.
+
+Use `bun fmt <paths>` to format edited files, or `bun fmt --check <paths>` to check them without writing. Keep formatting-only changes out of unrelated files.
 
 Internal packages use `@kintsugi/*`. Containers run as `agent:agent` (UID/GID 1000, aligned with the host at startup). Configuration uses `KINTSUGI_*` environment variables; the older `ATELIER_*` names still work, with Kintsugi names taking precedence.
 
