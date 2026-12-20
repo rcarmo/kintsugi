@@ -88,10 +88,23 @@ try {
   }
   await docker('start', service);
   await docker('run', '-d', '--name', name, '--label', 'kintsugi.storage-driver=overlayfs', '--privileged', '--cgroupns=host', '--tmpfs', '/run', '--publish', `127.0.0.1:${port}:3081`, '--mount', `source=${name},target=/data`, '--mount', `source=${control},target=/run/kintsugi-updater,readonly`, oldSystem, '--app-image', oldApp, '--access-mode', 'proxy');
-  async function rootStatus() { return JSON.parse(await docker('exec', service, 'bun', '-e', `console.log(await(await fetch('http://updater/status',{unix:'/run/kintsugi-updater/control.sock'})).text());`)); }
+  async function rootStatus() { return JSON.parse(await docker('exec', service, 'bun', '-e', `console.log(await(await fetch('http://updater/status',{unix:'/run/kintsugi-updater/control.sock',signal:AbortSignal.timeout(3000)})).text());`)); }
   async function http(path: string, method = 'GET') { const r = await fetch(`http://localhost:${port}${path}`, { method, headers: { origin: `http://localhost:${port}`, accept: 'application/json', 'content-type': 'application/json' }, body: method === 'POST' ? '{}' : undefined }); if (!r.ok) throw Error(path + ': ' + r.status + ' ' + (await r.text()).slice(0, 300)); return r.json(); }
+  await wait(async () => {
+    if ((await docker('inspect', '--format', '{{.State.Running}}', service)) !== 'true') throw Error('Updater fixture exited before opening its socket');
+    try { return (await rootStatus()).phase === 'idle'; } catch { return false; }
+  }, 'idle updater fixture socket');
+  if (updaterAot) {
+    // The App can advertise installation scope before the updater has compiled
+    // and started listening. Check PID 1 after the socket responds, not while
+    // the shell is still running the compiler.
+    const [executable, flag, program] = (await docker('exec', service, 'cat', '/proc/1/cmdline')).split('\0');
+    if (executable?.split('/').at(-1) !== 'bun' || flag !== '--aot-program-file' || program !== '/tmp/updater-fixture.aot') {
+      throw Error('Updater fixture PID 1 was not the AOT program: ' + JSON.stringify({ executable, flag, program }));
+    }
+    console.log('PASS: installation round trip will use the AOT updater fixture');
+  }
   await wait(async () => { try { return (await http('/update/status')).updateScope === 'installation'; } catch { return false; } }, 'whole-installation app');
-  if (updaterAot && !(await docker('top', service, '-eo', 'pid,args')).split('\n').some(line => /^\s*\d+\s+bun --aot-program-file \/tmp\/updater-fixture\.aot(?: |$)/.test(line))) throw Error('Updater fixture did not run its in-place AOT program');
   // Use the real durable writer and reader against the retained App mount. The
   // provider is deliberately synthetic; this does not verify provider login.
   const journal = `
