@@ -15,6 +15,7 @@ const { values, positionals } = parseArgs({
     from: { type: "string", default: "1" },
     to: { type: "string" },
     out: { type: "string" },
+    junit: { type: "boolean", default: false },
     list: { type: "boolean", default: false },
   },
 });
@@ -65,7 +66,7 @@ const config = join(temporary, "bunfig.toml");
 // Lint once, before tests—not concurrently in every test process. Retain data and
 // namespace isolation, and preserve every other setting from the repository config.
 await Bun.write(config, original.replace(preloads, `preload = [${JSON.stringify(join(root, "scripts/test-data-dir-preload.ts"))}]`));
-interface RunResult { label: string; files: string[]; exitCode: number; elapsedMs: number; maxRssBytes: number | null; pass: number; skip: number; fail: number; log: string }
+interface RunResult { label: string; files: string[]; exitCode: number; elapsedMs: number; maxRssBytes: number | null; pass: number; skip: number; fail: number; log: string; junit?: string }
 const results: RunResult[] = [];
 const report = () => {
   const passed = results.filter(result => result.files.length).length === chosen.length && results.every(result => result.exitCode === 0);
@@ -73,6 +74,11 @@ const report = () => {
 };
 async function run(label: string, argv: string[], paths: string[] = []): Promise<void> {
   const log = join(out, `${label}.log`);
+  const junit = values.junit && paths.length ? join(out, `${label}.xml`) : undefined;
+  if (junit) {
+    await rm(junit, { force: true });
+    argv.push("--reporter=junit", `--reporter-outfile=${junit}`);
+  }
   await Bun.write(log, "");
   const writer = Bun.file(log).writer();
   const started = Date.now();
@@ -87,12 +93,15 @@ async function run(label: string, argv: string[], paths: string[] = []): Promise
   const count = (kind: string): number => Number([...text.matchAll(new RegExp(`^\\s+(\\d+) ${kind}$`, "gm"))].at(-1)?.[1] ?? 0);
   // A successful process exit without a test summary is not evidence of a run.
   const missingTests = paths.length > 0 && !/^Ran \d+ tests? across \d+ files?/m.test(text);
-  const verifiedExitCode = exitCode === 0 && (missingTests || (paths.length > 0 && count("fail") > 0)) ? 1 : exitCode;
-  const result = { label, files: paths, exitCode: verifiedExitCode, elapsedMs: Date.now() - started, maxRssBytes: child.resourceUsage()?.maxRSS ?? null, pass: count("pass"), skip: count("skip"), fail: count("fail"), log };
+  const junitReport = junit && (await Bun.file(junit).exists()) ? junit : undefined;
+  const missingJUnit = junit && !junitReport;
+  const verifiedExitCode = exitCode === 0 && (missingTests || missingJUnit || (paths.length > 0 && count("fail") > 0)) ? 1 : exitCode;
+  const result = { label, files: paths, exitCode: verifiedExitCode, elapsedMs: Date.now() - started, maxRssBytes: child.resourceUsage()?.maxRSS ?? null, pass: count("pass"), skip: count("skip"), fail: count("fail"), log, junit: junitReport };
   results.push(result);
   await report();
   console.log(`[test-batches] ${label}: exit ${verifiedExitCode}; peak subprocess RSS ${result.maxRssBytes === null ? "unavailable" : `${Math.ceil(result.maxRssBytes / 1024 / 1024)} MiB`}`);
   if (missingTests) console.error("Bun did not report test execution; refusing to count this batch as passed.");
+  if (missingJUnit) console.error(`Bun did not write the requested JUnit report: ${junit}`);
   if (verifiedExitCode !== 0) throw new Error(`${label} failed; retained log: ${log}`);
 }
 try {
