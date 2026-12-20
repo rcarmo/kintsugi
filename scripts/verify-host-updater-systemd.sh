@@ -52,6 +52,14 @@ openssl req -new -newkey rsa:2048 -nodes -subj '/CN=ghcr.io' -keyout registry-tl
 printf 'subjectAltName=DNS:ghcr.io\nextendedKeyUsage=serverAuth\n' > registry-tls/server.ext
 openssl x509 -req -in registry-tls/server.csr -CA registry-tls/ca.crt -CAkey registry-tls/ca.key -CAcreateserial -days 1 -extfile registry-tls/server.ext -out registry-tls/server.crt >> tls.log 2>&1
 cp registry-tls/ca.crt fixture-ca.crt
+# App boot pulls its baked workspace pin. This fixture never creates a
+# workspace, so use a tiny architecture-matched image in the private registry.
+printf '%s\n' 'Systemd acceptance only' > workspace-fixture.txt
+docker build -q -t "$ns/workspace:fixture" -f - . <<'WORKSPACE'
+FROM scratch
+LABEL kintsugi.storage-drivers="erofs,overlayfs"
+COPY workspace-fixture.txt /fixture.txt
+WORKSPACE
 for stage in legacy aot-one aot-two aot-three; do
   docker build -q -t "$ns/kintsugi-system:$stage" -f - . <<SYSTEM
 FROM aot-fixture-system-base:local
@@ -68,11 +76,10 @@ LABEL kintsugi.host-updater-aot=1
 COPY install.sh host-updater.js host-updater.aot /opt/kintsugi-system/
 SYSTEM
   fi
-  # Native candidate CI already checks workspace preloads. This test targets
-  # the host service and journal, without creating a workspace container.
   docker build -q -t "$ns/kintsugi:$stage" -f - . <<APP
 FROM aot-fixture-app-base:local
-LABEL org.opencontainers.image.revision="$stage" eagerly-preload="[]"
+LABEL org.opencontainers.image.revision="$stage" eagerly-preload='["$ns/workspace:fixture"]'
+RUN printf '%s\\n' '$ns/workspace:fixture' > /app/.kintsugi-default-workspace-image
 APP
 done
 install -m 0644 fixture-ca.crt /usr/local/share/ca-certificates/kintsugi-fixture.crt
@@ -93,6 +100,7 @@ docker run -d --name kintsugi-fixture-registry --network host \
   registry:3@sha256:5899cc96578f6bebce9d7cf8a910ced5f15b42ca5914544d2552ba8e89cfb92a
 for i in $(seq 1 30); do if curl --noproxy '*' -fsS https://ghcr.io/v2/; then break; fi; sleep 1; done
 curl --noproxy '*' -fsS https://ghcr.io/v2/
+docker push "$ns/workspace:fixture" | tail -1
 revision() { docker "$@" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}'; }
 # Only this VM has the fixture CA and route for this disposable repository.
 point_latest() {
