@@ -86,10 +86,10 @@ try {
   if (baselineApp) {
     // Check the running processes, not only artifact existence: a silent fallback
     // to the source entrypoint must not make the AOT gate green.
-    assert.match(await run(["docker", "top", name, "-eo", "args"]), /^\s*bun --aot-program-file \/opt\/kintsugi-system\/supervisor\.aot(?: |$)/m, "System did not run the AOT program");
-    const appCommand = () => exec("docker", "top", "kintsugi", "-eo", "args");
-    const aotAppCommand = /^\s*bun --aot-program-file \/app\/apps\/web\/main\.aot(?: |$)/m;
-    const normalAppCommand = /^\s*bun run apps\/web\/src\/server\/main\.ts(?: |$)/m;
+    assert.match(await run(["docker", "top", name, "-eo", "pid,args"]), /^\s*\d+\s+bun --aot-program-file \/opt\/kintsugi-system\/supervisor\.aot(?: |$)/m, "System did not run the AOT program");
+    const appCommand = () => exec("docker", "top", "kintsugi", "-eo", "pid,args");
+    const aotAppCommand = /^\s*\d+\s+bun --aot-program-file \/app\/apps\/web\/main\.aot(?: |$)/m;
+    const normalAppCommand = /^\s*\d+\s+bun run apps\/web\/src\/server\/main\.ts(?: |$)/m;
     assert.match(await appCommand(), normalAppCommand, "baseline App must run without AOT");
     const currentApp = () => exec("docker", "inspect", "--format", "{{.Image}}", "kintsugi");
     const baselineId = await currentApp();

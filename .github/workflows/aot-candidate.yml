@@ -113,6 +113,7 @@ jobs:
           cache-from: type=gha,scope=aot-candidate-app-${{ matrix.arch }}
           cache-to: type=gha,scope=aot-candidate-app-${{ matrix.arch }},mode=min
       - name: Boot packaged AOT and verify App update and rollback
+        shell: bash
         timeout-minutes: 25
         env:
           WORKSPACE: ${{ steps.workspace.outputs.ref }}
