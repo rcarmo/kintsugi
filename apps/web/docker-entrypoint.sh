@@ -1,7 +1,13 @@
 #!/bin/sh
 set -eu
 
-if [ "$#" -eq 0 ]; then set -- bun run apps/web/src/server/main.ts; fi
+if [ "$#" -eq 0 ]; then
+  if [ -f /app/apps/web/main.aot ]; then
+    set -- bun --aot-program-file /app/apps/web/main.aot
+  else
+    set -- bun run apps/web/src/server/main.ts
+  fi
+fi
 
 agent_uid=1000
 agent_gid=1000

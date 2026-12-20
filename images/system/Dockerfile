@@ -22,5 +22,15 @@ COPY --from=tailscale /usr/local/bin/tailscale /usr/local/bin/tailscale
 COPY --from=tailscale /usr/local/bin/tailscaled /usr/local/bin/tailscaled
 COPY .build/host-updater.js .build/install.sh /opt/kintsugi-system/
 COPY .build/supervisor.js .build/client.js .build/design-system.css .build/NOTICE /opt/kintsugi-system/
-ENTRYPOINT ["/usr/bin/tini", "--", "bun", "/opt/kintsugi-system/supervisor.js"]
+ARG KINTSUGI_BUILD_AOT=0
+RUN case "$KINTSUGI_BUILD_AOT" in \
+      0) ;; \
+      1) bun compile --compile-in-place --no-compile-runtime /opt/kintsugi-system/supervisor.js --outfile /opt/kintsugi-system/supervisor.aot ;; \
+      *) echo 'KINTSUGI_BUILD_AOT must be 0 or 1' >&2; exit 1 ;; \
+    esac \
+ && printf '%s\n' '#!/bin/sh' \
+    'if [ -f /opt/kintsugi-system/supervisor.aot ]; then exec bun --aot-program-file /opt/kintsugi-system/supervisor.aot "$@"; fi' \
+    'exec bun /opt/kintsugi-system/supervisor.js "$@"' > /opt/kintsugi-system/start-supervisor \
+ && chmod 755 /opt/kintsugi-system/start-supervisor
+ENTRYPOINT ["/usr/bin/tini", "--", "/opt/kintsugi-system/start-supervisor"]
 CMD []

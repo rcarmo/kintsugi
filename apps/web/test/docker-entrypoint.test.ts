@@ -6,7 +6,7 @@ import { join } from "node:path";
 const entrypoint = await Bun.file(new URL("../docker-entrypoint.sh", import.meta.url)).text();
 const defaultCommand = ["bun", "run", "apps/web/src/server/main.ts"];
 
-function run(args: string[], settings: Record<string, string> = {}, inspectEnvironment = false) {
+function run(args: string[], settings: Record<string, string> = {}, inspectEnvironment = false, aot = false) {
   const directory = mkdtempSync(join(tmpdir(), "kintsugi-entrypoint-"));
   try {
     const bin = join(directory, "bin");
@@ -24,7 +24,10 @@ function run(args: string[], settings: Record<string, string> = {}, inspectEnvir
     for (const name of ["chown", "usermod"]) command(name, ":");
     command("gosu", `${inspectEnvironment ? 'printf "DATA=%s\\nNAMESPACE=%s\\n" "$KINTSUGI_DATA_DIR" "$KINTSUGI_NAMESPACE";' : ""} printf "APP\\n"; printf "<%s>\\n" "$@"`);
     const script = join(directory, "entrypoint.sh");
+    const program = join(directory, "main.aot");
+    if (aot) writeFileSync(program, "fixture");
     writeFileSync(script, entrypoint
+      .replaceAll("/app/apps/web/main.aot", program)
       .replaceAll("/var/run/docker.sock", join(directory, "docker.sock"))
       .replaceAll("/run/containerd/containerd.sock", join(directory, "containerd.sock"))
       .replaceAll("/data/app", join(directory, "data"))
@@ -50,6 +53,18 @@ for (const args of [[], defaultCommand, ["custom-app", "argument with spaces"]])
     expect(result.stdout).toBe(`APP\n${["agent", ...(args.length ? args : defaultCommand)].map((arg) => `<${arg}>\n`).join("")}`);
   });
 }
+
+test("app entrypoint uses a packaged AOT program when no command was supplied", () => {
+  const result = run([], {}, false, true);
+  expect(result.status).toBe(0);
+  expect(result.stdout).toBe(`APP\n<agent>\n<bun>\n<--aot-program-file>\n<${join(result.directory, "main.aot")}>\n`);
+});
+
+test("an explicit command overrides a packaged AOT program", () => {
+  const result = run(["custom-app", "argument with spaces"], {}, false, true);
+  expect(result.status).toBe(0);
+  expect(result.stdout).toBe("APP\n<agent>\n<custom-app>\n<argument with spaces>\n");
+});
 
 for (const primary of [false, true]) {
   test(`app entrypoint preserves legacy settings${primary ? " with Kintsugi overrides" : ""}`, () => {

@@ -33,6 +33,19 @@ RUN --mount=type=cache,target=/root/.bun/install/cache \
 FROM deps AS build
 COPY --exclude=packages/workspace-helper/dist --exclude=packages/workspace-helper/workspace_tools . .
 RUN bun run --cwd apps/web build:client
+ARG KINTSUGI_BUILD_AOT=0
+# In-place AOT keeps the source tree, dependency files and Bun CLI at their normal paths.
+RUN case "$KINTSUGI_BUILD_AOT" in \
+      0) ;; \
+      1) bun compile --compile-in-place --no-compile-runtime \
+           apps/web/src/server/main.ts \
+           packages/codemode/node_modules/@earendil-works/pi-codemode/dist/runtime/worker.js \
+           packages/builtin-agent/node_modules/@earendil-works/pi-durable/dist/images/node-worker.js \
+           packages/llm/node_modules/@earendil-works/pi-coding-agent/dist/utils/image-resize-worker.js \
+           --outfile /app/apps/web/main.aot \
+         && bun compile --compile-in-place --no-compile-runtime packages/proxy-ingress/src/ingress/tailscale-serve-helper.ts --outfile /app/packages/proxy-ingress/tailscale-serve-helper.aot ;; \
+      *) echo 'KINTSUGI_BUILD_AOT must be 0 or 1' >&2; exit 1 ;; \
+    esac
 
 FROM ${KINTSUGI_RUNTIME_IMAGE} AS runtime
 # Adapt executable names supplied by the pinned upstream runtime.
@@ -73,7 +86,9 @@ COPY --from=deps /app/node_modules /app/node_modules
 COPY --from=build --exclude=node_modules /app /app
 ARG TARGETARCH
 COPY packages/workspace-helper/dist/linux-${TARGETARCH}/kintsugi-workspace-helper /app/packages/workspace-helper/workspace_tools/kintsugi-workspace-helper
-RUN printf '%s\n' '#!/usr/bin/env sh' 'exec /usr/local/bin/bun /app/packages/proxy-ingress/src/ingress/tailscale-serve-helper.ts "$@"' > /usr/local/bin/kintsugi-tailscale-serve-helper \
+RUN printf '%s\n' '#!/usr/bin/env sh' \
+    'if [ -f /app/packages/proxy-ingress/tailscale-serve-helper.aot ]; then exec /usr/local/bin/bun --aot-program-file /app/packages/proxy-ingress/tailscale-serve-helper.aot "$@"; fi' \
+    'exec /usr/local/bin/bun /app/packages/proxy-ingress/src/ingress/tailscale-serve-helper.ts "$@"' > /usr/local/bin/kintsugi-tailscale-serve-helper \
  && chmod 755 /usr/local/bin/kintsugi-tailscale-serve-helper /app/apps/web/docker-entrypoint.sh
 
 ARG ATELIER_COMMIT_ID
@@ -92,4 +107,4 @@ RUN printf '%s\n' "$KINTSUGI_DEFAULT_WORKSPACE_IMAGE" > /app/.kintsugi-default-w
 EXPOSE 3000
 
 ENTRYPOINT ["/app/apps/web/docker-entrypoint.sh"]
-CMD ["bun", "run", "apps/web/src/server/main.ts"]
+CMD []

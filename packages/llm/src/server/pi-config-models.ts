@@ -18,9 +18,12 @@ import { kintsugiDataPath, getKintsugiRuntimeContext, isJsonObject, readTextIfEx
 import { errorMessage } from "@kintsugi/shared";
 import type { Api, AuthInteraction, AuthPrompt, Model, ProviderHeaders } from "@earendil-works/pi-ai";
 import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
+import { registerBunOAuthFlows } from "@earendil-works/pi-ai/bun-oauth";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
+
+registerBunOAuthFlows();
 
 export interface EnabledModel extends ModelRef { label: string }
 const stringSchema = Type.String();
