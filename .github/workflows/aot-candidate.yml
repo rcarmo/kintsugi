@@ -127,6 +127,7 @@ jobs:
           bun scripts/verify-release-sources-system.ts --app "$APP" --system "$SYSTEM" --workspace "$WORKSPACE" \
             --aot-baseline-app "$BASELINE_APP" --aot-baseline-workspace "$BASELINE_WORKSPACE_LOCAL" 2>&1 | tee artifacts/aot-acceptance.log
       - name: Verify the packaged host updater and installation round trip
+        shell: bash
         timeout-minutes: 18
         env:
           WORKSPACE: ${{ steps.workspace.outputs.ref }}
@@ -136,6 +137,8 @@ jobs:
           bash scripts/verify-host-updater-aot.sh "$SYSTEM" 2>&1 | tee artifacts/aot-host-updater.log
           bun --smol scripts/verify-installation-updater.ts --app "$APP" --system "$SYSTEM" --baseline-system "$BASELINE_SYSTEM" \
             --workspace "$WORKSPACE" --out artifacts/aot-installation-round-trip.json 2>&1 | tee artifacts/aot-installation-round-trip.log
+          jq -e '.updaterFixtureMode == "in-place AOT" and .newPairHealthy and .retainedPairRestored and .durableJournalRetained' \
+            artifacts/aot-installation-round-trip.json
       - name: Retain acceptance evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

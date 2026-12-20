@@ -38,8 +38,8 @@ await Bun.write(systemFile, `FROM ${systemBase}
 LABEL org.opencontainers.image.revision="acceptance-new"
 `);
 await docker('build', '-f', appFile, '-t', newApp, '.'); await docker('build', '-f', systemFile, '-t', newSystem, '.');
-const newAppId = await docker('image', 'inspect', '--format', '{{.Id}}', newApp), newSystemId = await docker('image', 'inspect', '--format', '{{.Id}}', newSystem), oldAppId = await docker('image', 'inspect', '--format', '{{.Id}}', oldApp), oldSystemId = await docker('image', 'inspect', '--format', '{{.Id}}', oldSystem);
-const appRef = 'ghcr.io/example/app@' + newAppId, systemRef = 'ghcr.io/example/system@' + newSystemId;
+const newSystemId = await docker('image', 'inspect', '--format', '{{.Id}}', newSystem), oldSystemId = await docker('image', 'inspect', '--format', '{{.Id}}', oldSystem);
+const systemRef = 'ghcr.io/example/system@' + newSystemId;
 const daemonRoot = await docker('info', '--format', '{{.DockerRootDir}}');
 const updaterAot = (await docker('image', 'inspect', '--format', '{{index .Config.Labels "kintsugi.host-updater-aot"}}', systemBase)) === '1';
 let created = false;
@@ -52,6 +52,21 @@ try {
   const save = Bun.spawn(['docker', 'save', oldApp, newApp, workspace], { stdout: 'pipe', stderr: 'pipe' });
   const load = Bun.spawn(['docker', 'exec', '-i', name, 'docker', 'load'], { stdin: save.stdout, stdout: 'pipe', stderr: 'pipe' });
   const [s, l, loadOut, saveErr, loadErr] = await Promise.all([save.exited, load.exited, new Response(load.stdout).text(), new Response(save.stderr).text(), new Response(load.stderr).text()]); if (s || l) throw Error(saveErr + loadErr); console.log(loadOut.trim());
+  // Resolve App identities in the daemon that will actually run them. Docker
+  // save/load across different image stores can change the inspectable digest.
+  // As in the packaged boot fixture, use the preloaded workspace without a
+  // registry pull; app code and the packaged AOT entrypoint stay unchanged.
+  const inner = (...args: string[]) => docker('exec', name, 'docker', ...args);
+  await inner('image', 'inspect', workspace);
+  async function localApp(ref: string) {
+    await run(['docker', 'exec', '-i', name, 'docker', 'build', '-t', ref, '-'], `FROM ${ref}\nLABEL eagerly-preload="[]"\n`);
+    const id = await inner('image', 'inspect', '--format', '{{.Id}}', ref);
+    await inner('image', 'inspect', id);
+    return id;
+  }
+  const oldAppId = await localApp(oldApp), newAppId = await localApp(newApp);
+  if (oldAppId === newAppId) throw Error('Fixture App versions must resolve to different image IDs');
+  const appRef = 'ghcr.io/example/app@' + newAppId;
   await docker('stop', '--timeout', '60', name); await docker('rm', name);
   let installer = await Bun.file(join(repo, 'scripts/install.sh')).text(); installer = installer.replace('system_name=kintsugi-system', `system_name=${name}`).replace('no_updater=0', 'no_updater=1').replace('updater_mount=()', `updater_mount=(--mount "type=volume,source=${control},target=/run/kintsugi-updater,readonly")`);
   await Bun.write(join(temporary, 'installer.sh'), installer);
