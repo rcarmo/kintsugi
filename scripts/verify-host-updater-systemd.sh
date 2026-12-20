@@ -5,6 +5,8 @@ set -euo pipefail
 test "${GITHUB_ACTIONS:-}" = true
 test "${RUNNER_ENVIRONMENT:-}" = github-hosted
 test "$(id -u)" = 0
+scenario=${1:-handoff}
+case "$scenario" in handoff|clean) ;; *) echo "Unknown scenario: $scenario" >&2; exit 1 ;; esac
 repo=$(cd "$(dirname "$0")/.." && pwd)
 receipt="$repo/artifacts/systemd/acceptance.json"
 unit=kintsugi-updater.service
@@ -192,11 +194,29 @@ apply_latest() {
   done
   echo 'Updater did not restart after the handoff' >&2; return 1
 }
-point_latest legacy
-bash ./install.sh --non-interactive --action install --source-repository "$ns/kintsugi" \
-  --storage-driver overlayfs --access-mode proxy --public-origin http://localhost:3081 \
-  --preview-ports 41000:41009 --ui-publish 127.0.0.1:3081:3081 --acknowledge-lan-trust \
-  --tailscale-hostname kintsugi-updater-systemd-test --result-file "$scratch/legacy-install.json"
+install_latest() {
+  point_latest "$1"
+  bash ./install.sh --non-interactive --action install --source-repository "$ns/kintsugi" \
+    --storage-driver overlayfs --access-mode proxy --public-origin http://localhost:3081 \
+    --preview-ports 41000:41009 --ui-publish 127.0.0.1:3081:3081 --acknowledge-lan-trust \
+    --tailscale-hostname kintsugi-updater-systemd-test --result-file "$scratch/install.json"
+}
+if [ "$scenario" = clean ]; then
+  install_latest aot-three
+  assert_pair aot-three
+  expected=$(docker inspect --format '{{.Image}}' "$system")
+  assert_mode aot "aot-${expected#sha256:}"
+  turn seed > before-journal.json
+  pid=$(systemctl show -p MainPID --value "$unit")
+  systemctl restart "$unit"
+  assert_mode aot "aot-${expected#sha256:}"
+  [ "$(systemctl show -p MainPID --value "$unit")" != "$pid" ]
+  turn read > after-restart.json
+  cmp before-journal.json after-restart.json
+  jq -n --arg arch "$(uname -m)" '{arch:$arch,aotCleanInstall:true,systemdRestart:true,durableJournalRetained:true}' | tee "$receipt"
+  exit 0
+fi
+install_latest legacy
 assert_mode js
 assert_pair legacy
 turn seed > before-journal.json

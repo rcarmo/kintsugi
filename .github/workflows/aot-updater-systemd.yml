@@ -3,6 +3,11 @@ on:
   push:
     branches: [ci/aot-updater-systemd]
   workflow_dispatch:
+    inputs:
+      scenario:
+        type: choice
+        options: [handoff, clean]
+        default: clean
 
 permissions:
   contents: read
@@ -52,10 +57,16 @@ jobs:
           docker tag "$BASELINE_SYSTEM" aot-fixture-system-base:local
       - name: Verify the installed service and rollback
         shell: bash
+        env:
+          SCENARIO: ${{ inputs.scenario || 'clean' }}
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS bash scripts/verify-host-updater-systemd.sh 2>&1 | tee artifacts/systemd/acceptance.log
-          jq -e '.legacyCleanInstall and .automaticHandoffToAot and .systemdRestart and .aotToAotUpdate and .aotDrivenRollback and .durableJournalRetained' artifacts/systemd/acceptance.json
+          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS bash scripts/verify-host-updater-systemd.sh "$SCENARIO" 2>&1 | tee artifacts/systemd/acceptance.log
+          if [ "$SCENARIO" = clean ]; then
+            jq -e '.aotCleanInstall and .systemdRestart and .durableJournalRetained' artifacts/systemd/acceptance.json
+          else
+            jq -e '.legacyCleanInstall and .automaticHandoffToAot and .systemdRestart and .aotToAotUpdate and .aotDrivenRollback and .durableJournalRetained' artifacts/systemd/acceptance.json
+          fi
       - name: Retain systemd receipts
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
