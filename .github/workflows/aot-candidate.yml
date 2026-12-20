@@ -1,0 +1,133 @@
+name: Native AOT candidate
+
+on:
+  # Validate the candidate before the workflow is available for manual dispatch on main.
+  push:
+    branches: [ci/aot-candidate]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aot-candidate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    name: AOT candidate / ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            machine: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            machine: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 85
+    env:
+      APP: kintsugi-aot-ci:app-${{ github.sha }}-${{ matrix.arch }}
+      SYSTEM: kintsugi-aot-ci:system-${{ github.sha }}-${{ matrix.arch }}
+      BASELINE_APP: ghcr.io/rcarmo/kintsugi@sha256:580d9da91e07abf9350bcd34054465e6e9f387b6deb86ae7eefe537fc3fd891d
+      BASELINE_WORKSPACE: ghcr.io/rcarmo/kintsugi-workspace@sha256:a09176fd89f73ee4868a196c227fe005f26e79b5c61b2e92fa3e752d2d9e455c
+      BASELINE_WORKSPACE_LOCAL: kintsugi-aot-ci:workspace-v0.14.0-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: packages/workspace-helper/helper/go.sum
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Check source and prepare native build inputs
+        id: inputs
+        env:
+          MACHINE: ${{ matrix.machine }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          test "$(uname -m)" = "$MACHINE"
+          bun ci
+          bun run check
+          bun run build:system
+          mkdir -p artifacts
+          bun packages/workspace-image/scripts/build-context.mjs "$RUNNER_TEMP/workspace-context"
+          (cd packages/workspace-helper/helper && CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o "../dist/linux-$ARCH/kintsugi-workspace-helper" .)
+          bun -e 'import {systemVersion,systemVersionLabel,requiredSystemVersion,requiredSystemVersionLabel,networkPolicyVersion,networkPolicyVersionLabel,resourcePolicyVersion,resourcePolicyVersionLabel,workspaceReplacementRecoveryAppVersionLabel,workspaceReplacementRecoveryAppVersion} from "./packages/shared/src/system-version.ts";process.stdout.write("system_compatibility="+systemVersionLabel+"="+systemVersion+"\napp_compatibility="+requiredSystemVersionLabel+"="+requiredSystemVersion+"\napp_network="+networkPolicyVersionLabel+"="+networkPolicyVersion+"\napp_resource="+resourcePolicyVersionLabel+"="+resourcePolicyVersion+"\napp_replacement_recovery="+workspaceReplacementRecoveryAppVersionLabel+"="+workspaceReplacementRecoveryAppVersion+"\n");' >> "$GITHUB_OUTPUT"
+      - name: Select the candidate workspace and fetch the retained baseline
+        id: workspace
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          tag=$(jq -er '.tag | select(test("^kintsugi-workspace:[0-9a-f]+$"))' "$RUNNER_TEMP/workspace-context/metadata.json")
+          docker pull --platform "linux/$ARCH" "$BASELINE_APP"
+          docker pull --platform "linux/$ARCH" "$BASELINE_WORKSPACE"
+          docker tag "$BASELINE_WORKSPACE" "$BASELINE_WORKSPACE_LOCAL"
+          signature=$(docker image inspect "$BASELINE_WORKSPACE" --format '{{index .Config.Labels "com.kintsugi.workspace-image.signature"}}')
+          ref=$tag-aot-ci
+          if [ "${tag#*:}" = "$signature" ]; then
+            docker tag "$BASELINE_WORKSPACE" "$ref"
+          else
+            docker buildx build --load --platform "linux/$ARCH" --tag "$ref" "$RUNNER_TEMP/workspace-context"
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+      - name: Build the native AOT System
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: images/system
+          platforms: linux/${{ matrix.arch }}
+          tags: ${{ env.SYSTEM }}
+          build-args: KINTSUGI_BUILD_AOT=1
+          labels: ${{ steps.inputs.outputs.system_compatibility }}
+          load: true
+          push: false
+          provenance: false
+          cache-from: type=gha,scope=aot-candidate-system-${{ matrix.arch }}
+          cache-to: type=gha,scope=aot-candidate-system-${{ matrix.arch }},mode=min
+      - name: Build the native AOT App
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: apps/web/Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          tags: ${{ env.APP }}
+          build-args: |
+            KINTSUGI_BUILD_AOT=1
+            KINTSUGI_COMMIT_ID=${{ github.sha }}
+            KINTSUGI_DEFAULT_WORKSPACE_IMAGE=${{ steps.workspace.outputs.ref }}
+            KINTSUGI_EAGERLY_PRELOAD=["${{ steps.workspace.outputs.ref }}"]
+          labels: |
+            ${{ steps.inputs.outputs.app_compatibility }}
+            ${{ steps.inputs.outputs.app_network }}
+            ${{ steps.inputs.outputs.app_resource }}
+            ${{ steps.inputs.outputs.app_replacement_recovery }}
+          load: true
+          push: false
+          provenance: false
+          cache-from: type=gha,scope=aot-candidate-app-${{ matrix.arch }}
+          cache-to: type=gha,scope=aot-candidate-app-${{ matrix.arch }},mode=min
+      - name: Boot packaged AOT and verify App update and rollback
+        timeout-minutes: 25
+        env:
+          WORKSPACE: ${{ steps.workspace.outputs.ref }}
+          MACHINE: ${{ matrix.machine }}
+        run: |
+          sudo modprobe erofs
+          sudo modprobe loop
+          bash scripts/ci-smoke-app.sh "$APP" "$MACHINE"
+          bun scripts/verify-release-sources-system.ts --app "$APP" --system "$SYSTEM" --workspace "$WORKSPACE" \
+            --aot-baseline-app "$BASELINE_APP" --aot-baseline-workspace "$BASELINE_WORKSPACE_LOCAL" 2>&1 | tee artifacts/aot-acceptance.log
+      - name: Retain acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: aot-acceptance-${{ matrix.arch }}
+          path: artifacts/aot-acceptance.log
+          if-no-files-found: ignore
+          retention-days: 7
