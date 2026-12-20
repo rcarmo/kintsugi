@@ -155,7 +155,8 @@ assert_pair() {
   while ((SECONDS < end)); do
     sys=$(revision inspect "$system" 2>/dev/null || :)
     app=$(docker exec "$system" docker inspect kintsugi --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' 2>/dev/null || :)
-    if [ "$sys" = "$expected" ] && [ "$app" = "$expected" ] && curl -fsS --max-time 3 http://127.0.0.1:3081/up >/dev/null 2>&1; then
+    if [ "$sys" = "$expected" ] && [ "$app" = "$expected" ] &&
+      docker exec "$system" bun --smol -e 'const r=await fetch("http://127.0.0.1:3001/status", {signal:AbortSignal.timeout(3000)}); if (!r.ok || (await r.json()).healthy !== true) process.exit(1);' >/dev/null 2>&1; then
       printf 'PASS: App and System %s healthy\n' "$expected"; return
     fi
     sleep 2
