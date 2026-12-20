@@ -83,7 +83,7 @@ jobs:
           mkdir -p .ci-image-context/system/.probe
           cp images/system/.build/{resource-control-probe.js,resource-budget-probe.js,control.sh,stress.c} .ci-image-context/system/.probe/
           signature=$(jq -er '.tag | select(startswith("kintsugi-workspace:")) | ltrimstr("kintsugi-workspace:")' .ci-image-context/workspace/metadata.json)
-          system_signature=$({ printf '%s\n' KINTSUGI_BUILD_AOT=1; sha256sum images/system/Dockerfile images/system/.build/{supervisor.js,client.js,design-system.css,host-updater.js,install.sh,NOTICE}; } | sha256sum | cut -d' ' -f1)
+          system_signature=$({ printf '%s\n' KINTSUGI_BUILD_AOT=1 KINTSUGI_BUILD_UPDATER_AOT=1; sha256sum images/system/Dockerfile images/system/.build/{supervisor.js,client.js,design-system.css,host-updater.js,install.sh,NOTICE}; } | sha256sum | cut -d' ' -f1)
           owner='${{ github.repository_owner }}'
           {
             echo "commit=$(git rev-parse HEAD)"
@@ -312,7 +312,9 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .ci-image-context/system
-          build-args: KINTSUGI_BUILD_AOT=1
+          build-args: |
+            KINTSUGI_BUILD_AOT=1
+            KINTSUGI_BUILD_UPDATER_AOT=1
           platforms: linux/${{ matrix.arch }}
           load: true
           push: ${{ inputs.publish }}
@@ -465,6 +467,7 @@ jobs:
           workspace='${{ steps.dependency.outputs.ref }}'
           docker pull "$system"
           docker pull "$workspace"
+          bash scripts/verify-host-updater-aot.sh "$system"
           bun scripts/verify-release-sources-system.ts \
             --app 'ghcr.io/${{ github.repository_owner }}/kintsugi:aot-sha-${{ needs.prepare.outputs.commit }}-${{ matrix.arch }}' \
             --system "$system" --workspace "$workspace" --expect-aot

@@ -11,7 +11,8 @@ export class CopyButtonController extends Controller<HTMLButtonElement> {
     const region = this.element.closest<HTMLElement>(".copy-region");
     // A reply can contain its own code-block copy actions. Ignore those nested sources.
     const source = region && [...region.querySelectorAll<HTMLElement>("[data-copy-source]")]
-      .find(candidate => candidate.closest(".copy-region") === region);
+      .find(candidate => candidate.closest(".copy-region") === region &&
+        (!region.hasAttribute("data-copy-visible-source") || candidate.getClientRects().length > 0));
     // Raw Markdown can live in an existing source attribute or a streamed text node.
     const sourceAttribute = region?.dataset.copySourceAttribute;
     const text = this.element.dataset.copyText ?? (sourceAttribute ? region?.getAttribute(sourceAttribute)
