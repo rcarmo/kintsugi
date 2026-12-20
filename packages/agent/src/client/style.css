@@ -257,6 +257,9 @@
 .agent-region-header > :is(.agent-region-actions, .copy-button) { margin-inline-start: auto; }
 .agent-region-header .copy-button { flex: none; }
 .agent-region-actions { display: flex; align-items: center; gap: 8px; max-width: 100%; }
+.agent-region-actions > :is(.agent-region-copy-primary, .agent-region-copy-model) { display: none; flex: none; }
+.agent-region-tabs:has([name="agent-region-view"][value="primary"][aria-pressed="true"]) .agent-region-copy-primary,
+.agent-region-tabs:has([name="agent-region-view"][value="model"][aria-pressed="true"]) .agent-region-copy-model { display: flex; }
 /* In a narrow pane the toggle wraps rather than the region's name. */
 .agent-region-tabs { flex-wrap: wrap; }
 .agent-region-tabs > span { flex: none; }

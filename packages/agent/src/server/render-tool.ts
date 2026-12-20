@@ -296,18 +296,18 @@ function toolRegion(title: string, body: string, { className = "agent-tool-regio
   return `<section class="${className}${action ? " copy-region agent-tool-copy" : ""}"><div class="agent-region-header"><span>${escapeHtml(title)}</span>${action}</div>${body}</section>`;
 }
 
-function comparisonHeader(title: string, copyLabel: string, primaryLabel: string, secondaryLabel = "As seen by model"): string {
+function comparisonHeader(title: string, { primary, primaryCopy, modelCopy, secondary = "As seen by model" }: { primary: string; primaryCopy: string; modelCopy: string; secondary?: string }): string {
   const toggle = toggleHtml({
     variant: "text-subtle",
     label: `${title} view`,
     name: "agent-region-view",
     value: "primary",
     options: [
-      { label: primaryLabel, value: "primary" },
-      { label: secondaryLabel, value: "model" },
+      { label: primary, value: "primary" },
+      { label: secondary, value: "model" },
     ],
   });
-  return `<div class="agent-region-header agent-region-tabs"><span>${escapeHtml(title)}</span><div class="agent-region-actions">${toggle}${toolCopyButton(copyLabel)}</div></div>`;
+  return `<div class="agent-region-header agent-region-tabs"><span>${escapeHtml(title)}</span><div class="agent-region-actions">${toggle}<span class="agent-region-copy-primary">${toolCopyButton(primaryCopy)}</span><span class="agent-region-copy-model">${toolCopyButton(modelCopy)}</span></div></div>`;
 }
 
 function renderBashResultViews(ctx: AgentRenderContext, key: string, tool: ToolView, count: number): string {
@@ -317,19 +317,19 @@ function renderBashResultViews(ctx: AgentRenderContext, key: string, tool: ToolV
   const fullResult = display ? `<pre class="agent-tool-result agent-tool-region-body agent-tool-ansi">${terminalOutputHtml(display)}</pre>` : `<pre class="agent-tool-result agent-tool-region-body">${escapeHtml(model || "(no output)")}</pre>`;
   if (same) return fullscreenSourceRegion("Result", toolRegion("Result", resultHtml, { className: "agent-tool-region agent-bash-output", copyLabel: "result" }), fullResult);
   const modelHtml = tailOutput(toolCopySource(`<pre class="agent-tool-result agent-tool-region-body">${escapeHtml(modelWindow.text)}</pre>`), moreLink(ctx, key, count, modelWindow.hidden, "last"), "last");
-  return `<section class="agent-tool-region agent-bash-output copy-region agent-tool-copy" data-copy-visible-source>${comparisonHeader("Result", "result", "As emitted")}<div class="agent-region-pane region-primary-pane">${fullscreenSourceRegion("Result", resultHtml, fullResult)}</div><div class="agent-region-pane region-model-pane">${fullscreenSourceRegion("As seen by model", modelHtml, `<pre class="agent-tool-result agent-tool-region-body">${escapeHtml(model || "(no output)")}</pre>`)}</div></section>`;
+  return `<section class="agent-tool-region agent-bash-output copy-region agent-tool-copy" data-copy-visible-source>${comparisonHeader("Result", { primary: "As emitted", primaryCopy: "colored result", modelCopy: "model result" })}<div class="agent-region-pane region-primary-pane">${fullscreenSourceRegion("Result", resultHtml, fullResult)}</div><div class="agent-region-pane region-model-pane">${fullscreenSourceRegion("As seen by model", modelHtml, `<pre class="agent-tool-result agent-tool-region-body">${escapeHtml(model || "(no output)")}</pre>`)}</div></section>`;
 }
 
 /** A readable view beside the raw data it was derived from, using the same toggle as other tool regions. */
 export function readableRawRegion(title: string, readableHtml: string, raw: string): string {
   const rawHtml = codeBlockHtml(raw, "data.json", "agent-tool-code");
-  return `<section class="agent-tool-region copy-region agent-tool-copy" data-copy-visible-source>${comparisonHeader(title, "details", "Readable", "Raw")}<div class="agent-region-pane region-primary-pane">${toolCopySource(readableHtml)}</div><div class="agent-region-pane region-model-pane">${fullscreenSourceRegion(`${title} · raw`, toolCopySource(rawHtml), rawHtml)}</div></section>`;
+  return `<section class="agent-tool-region copy-region agent-tool-copy" data-copy-visible-source>${comparisonHeader(title, { primary: "Readable", secondary: "Raw", primaryCopy: "readable details", modelCopy: "raw data" })}<div class="agent-region-pane region-primary-pane">${toolCopySource(readableHtml)}</div><div class="agent-region-pane region-model-pane">${fullscreenSourceRegion(`${title} · raw`, toolCopySource(rawHtml), rawHtml)}</div></section>`;
 }
 
 /** Source as the model wrote it, beside a readable version when formatting changed it. */
 function readableSourceRegion(title: string, label: string, className: string, original: string, readable?: string): string {
   if (readable === undefined) return detailFullscreen(title, toolRegion(title, toolCopySource(original), { className, copyLabel: label }));
-  return `<section class="${className} copy-region agent-tool-copy" data-copy-visible-source>${comparisonHeader(title, label, "Readable", "Original")}<div class="agent-region-pane region-primary-pane">${fullscreenSourceRegion(title, toolCopySource(readable), readable)}</div><div class="agent-region-pane region-model-pane">${fullscreenSourceRegion("Original", toolCopySource(original), original)}</div></section>`;
+  return `<section class="${className} copy-region agent-tool-copy" data-copy-visible-source>${comparisonHeader(title, { primary: "Readable", secondary: "Original", primaryCopy: `readable ${label}`, modelCopy: `original ${label}` })}<div class="agent-region-pane region-primary-pane">${fullscreenSourceRegion(title, toolCopySource(readable), readable)}</div><div class="agent-region-pane region-model-pane">${fullscreenSourceRegion("Original", toolCopySource(original), original)}</div></section>`;
 }
 
 function renderBashCommand(command: string, streaming: boolean): string {
@@ -501,7 +501,7 @@ function renderCodemodeDetail(ctx: AgentRenderContext, key: string, tool: ToolVi
   const originalHtml = original === undefined ? "" : codeBlockHtml(original,undefined,"agent-tool-code");
   const resultViews = original === undefined
     ? fullscreenSourceRegion("Result", outputBody ? toolRegion("Result", `${toolCopySource(outputBody)}${images}`, { copyLabel: "result" }) : images, `${outputBody}${images}`)
-    : `<section class="agent-tool-region copy-region agent-tool-copy" data-copy-visible-source>${comparisonHeader("Result", "result", "As emitted")}<div class="agent-region-pane region-primary-pane">${fullscreenSourceRegion("As emitted", toolCopySource(originalHtml), originalHtml)}${images}</div><div class="agent-region-pane region-model-pane">${fullscreenSourceRegion("As seen by model", toolCopySource(outputBody), outputBody)}${images}</div></section>`;
+    : `<section class="agent-tool-region copy-region agent-tool-copy" data-copy-visible-source>${comparisonHeader("Result", { primary: "As emitted", primaryCopy: "original output", modelCopy: "model output" })}<div class="agent-region-pane region-primary-pane">${fullscreenSourceRegion("As emitted", toolCopySource(originalHtml), originalHtml)}${images}</div><div class="agent-region-pane region-model-pane">${fullscreenSourceRegion("As seen by model", toolCopySource(outputBody), outputBody)}${images}</div></section>`;
   const resultSection = outputBody || images ? codemodeSectionHtml("agent-codemode-result", "Result", true,
     `<div class="agent-tool-detail">${resultViews}</div>`) : "";
   return `<div class="agent-codemode-detail">${script}${execution}${resultSection}</div>`;
