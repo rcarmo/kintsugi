@@ -83,7 +83,7 @@ jobs:
           mkdir -p .ci-image-context/system/.probe
           cp images/system/.build/{resource-control-probe.js,resource-budget-probe.js,control.sh,stress.c} .ci-image-context/system/.probe/
           signature=$(jq -er '.tag | select(startswith("kintsugi-workspace:")) | ltrimstr("kintsugi-workspace:")' .ci-image-context/workspace/metadata.json)
-          system_signature=$(sha256sum images/system/Dockerfile images/system/.build/{supervisor.js,client.js,design-system.css,host-updater.js,install.sh,NOTICE} | sha256sum | cut -d' ' -f1)
+          system_signature=$({ printf '%s\n' KINTSUGI_BUILD_AOT=1; sha256sum images/system/Dockerfile images/system/.build/{supervisor.js,client.js,design-system.css,host-updater.js,install.sh,NOTICE}; } | sha256sum | cut -d' ' -f1)
           owner='${{ github.repository_owner }}'
           {
             echo "commit=$(git rev-parse HEAD)"
@@ -110,7 +110,7 @@ jobs:
       - name: Reuse verified app commit
         id: app
         if: inputs.publish
-        run: bun scripts/ci-images.ts reuse 'ghcr.io/${{ github.repository_owner }}/kintsugi:sha-${{ steps.plan.outputs.commit }}' org.opencontainers.image.revision '${{ steps.plan.outputs.commit }}' >> "$GITHUB_OUTPUT"
+        run: bun scripts/ci-images.ts reuse 'ghcr.io/${{ github.repository_owner }}/kintsugi:aot-sha-${{ steps.plan.outputs.commit }}' org.opencontainers.image.revision '${{ steps.plan.outputs.commit }}' >> "$GITHUB_OUTPUT"
       - name: Skip promotion when verified channels are already current
         id: channels
         if: inputs.publish
@@ -312,6 +312,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .ci-image-context/system
+          build-args: KINTSUGI_BUILD_AOT=1
           platforms: linux/${{ matrix.arch }}
           load: true
           push: ${{ inputs.publish }}
@@ -424,8 +425,9 @@ jobs:
           load: true
           push: ${{ inputs.publish }}
           provenance: false
-          tags: ghcr.io/${{ github.repository_owner }}/kintsugi:sha-${{ needs.prepare.outputs.commit }}-${{ matrix.arch }}
+          tags: ghcr.io/${{ github.repository_owner }}/kintsugi:aot-sha-${{ needs.prepare.outputs.commit }}-${{ matrix.arch }}
           build-args: |
+            KINTSUGI_BUILD_AOT=1
             KINTSUGI_COMMIT_ID=${{ needs.prepare.outputs.commit }}
             KINTSUGI_DEFAULT_WORKSPACE_IMAGE=${{ steps.dependency.outputs.ref }}
             KINTSUGI_EAGERLY_PRELOAD=["${{ steps.dependency.outputs.ref }}"]
@@ -443,7 +445,7 @@ jobs:
       - name: Smoke-test native app
         if: needs.prepare.outputs.app_exists != 'true'
         run: |
-          ref='ghcr.io/${{ github.repository_owner }}/kintsugi:sha-${{ needs.prepare.outputs.commit }}-${{ matrix.arch }}'
+          ref='ghcr.io/${{ github.repository_owner }}/kintsugi:aot-sha-${{ needs.prepare.outputs.commit }}-${{ matrix.arch }}'
           bash scripts/ci-smoke-app.sh "$ref" '${{ matrix.machine }}'
           expected='${{ needs.prepare.outputs.app_replacement_recovery }}'
           test "$(docker inspect "$ref" --format '{{ index .Config.Labels "org.kintsugi.workspace-replacement-recovery-version" }}')" = "${expected#*=}"
@@ -464,8 +466,8 @@ jobs:
           docker pull "$system"
           docker pull "$workspace"
           bun scripts/verify-release-sources-system.ts \
-            --app 'ghcr.io/${{ github.repository_owner }}/kintsugi:sha-${{ needs.prepare.outputs.commit }}-${{ matrix.arch }}' \
-            --system "$system" --workspace "$workspace"
+            --app 'ghcr.io/${{ github.repository_owner }}/kintsugi:aot-sha-${{ needs.prepare.outputs.commit }}-${{ matrix.arch }}' \
+            --system "$system" --workspace "$workspace" --expect-aot
       - name: Save verified native slice
         if: inputs.publish
         run: |
@@ -529,7 +531,7 @@ jobs:
       - name: Assemble only missing manifests
         run: |
           if [ '${{ needs.prepare.outputs.app_exists }}' != true ]; then
-            bun scripts/ci-images.ts merge receipts/app 'ghcr.io/${{ github.repository_owner }}/kintsugi' 'sha-${{ needs.prepare.outputs.commit }}'
+            bun scripts/ci-images.ts merge receipts/app 'ghcr.io/${{ github.repository_owner }}/kintsugi' 'aot-sha-${{ needs.prepare.outputs.commit }}'
           fi
           if [ '${{ needs.prepare.outputs.system_exists }}' != true ]; then
             bun scripts/ci-images.ts merge receipts/system 'ghcr.io/${{ github.repository_owner }}/kintsugi-system' 'content-${{ needs.prepare.outputs.system_signature }}'
@@ -537,7 +539,7 @@ jobs:
       - name: Verify every manifest before changing any channel
         run: |
           bun scripts/ci-images.ts verify '${{ needs.prepare.outputs.workspace }}:${{ needs.prepare.outputs.signature }}' com.kintsugi.workspace-image.signature '${{ needs.prepare.outputs.signature }}' > workspace-receipt.txt
-          bun scripts/ci-images.ts verify 'ghcr.io/${{ github.repository_owner }}/kintsugi:sha-${{ needs.prepare.outputs.commit }}' org.opencontainers.image.revision '${{ needs.prepare.outputs.commit }}' > app-receipt.txt
+          bun scripts/ci-images.ts verify 'ghcr.io/${{ github.repository_owner }}/kintsugi:aot-sha-${{ needs.prepare.outputs.commit }}' org.opencontainers.image.revision '${{ needs.prepare.outputs.commit }}' > app-receipt.txt
           bun scripts/ci-images.ts verify 'ghcr.io/${{ github.repository_owner }}/kintsugi-system:content-${{ needs.prepare.outputs.system_signature }}' com.kintsugi.system.signature '${{ needs.prepare.outputs.system_signature }}' > system-receipt.txt
       - name: Verify candidate app and System compatibility
         run: |

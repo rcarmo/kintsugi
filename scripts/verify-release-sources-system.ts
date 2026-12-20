@@ -9,7 +9,7 @@ import { Value } from "typebox/value";
 import { parseArgs } from "node:util";
 import type { JsonObject } from "@kintsugi/core";
 
-const { values } = parseArgs({ options: { app: { type: "string", default: "kintsugi-release:local" }, system: { type: "string", default: "kintsugi-system:release-local" }, workspace: { type: "string" }, "release-updates": { type: "boolean", default: false }, "installer-system": { type: "string" }, "aot-baseline-app": { type: "string" }, "aot-baseline-workspace": { type: "string" } } });
+const { values } = parseArgs({ options: { app: { type: "string", default: "kintsugi-release:local" }, system: { type: "string", default: "kintsugi-system:release-local" }, workspace: { type: "string" }, "release-updates": { type: "boolean", default: false }, "installer-system": { type: "string" }, "expect-aot": { type: "boolean", default: false }, "aot-baseline-app": { type: "string" }, "aot-baseline-workspace": { type: "string" } } });
 const baselineApp = values["aot-baseline-app"];
 const baselineWorkspace = values["aot-baseline-workspace"];
 if ((baselineApp || baselineWorkspace) && (!baselineApp || !baselineWorkspace || !values.workspace || values["release-updates"] || values["installer-system"])) {
@@ -83,12 +83,18 @@ try {
     const code = `const r=await fetch(${JSON.stringify(`http://127.0.0.1:3001${path}`)},{method:${JSON.stringify(method)},headers:{"content-type":"application/json"},${method === "GET" ? "" : `body:${JSON.stringify(body)},`}});console.log(JSON.stringify({status:r.status,body:await r.json()}));`;
     return JSON.parse(await exec("bun", "-e", code));
   }
-  if (baselineApp) {
-    // Check the running processes, not only artifact existence: a silent fallback
-    // to the source entrypoint must not make the AOT gate green.
+  const appCommand = () => exec("docker", "top", "kintsugi", "-eo", "pid,args");
+  const aotAppCommand = /^\s*\d+\s+bun --aot-program-file \/app\/apps\/web\/main\.aot(?: |$)/m;
+  // Check the running processes: missing AOT files must not make the release
+  // gate green by silently falling back to the source entrypoints.
+  if (values["expect-aot"] || baselineApp) {
     assert.match(await run(["docker", "top", name, "-eo", "pid,args"]), /^\s*\d+\s+bun --aot-program-file \/opt\/kintsugi-system\/supervisor\.aot(?: |$)/m, "System did not run the AOT program");
-    const appCommand = () => exec("docker", "top", "kintsugi", "-eo", "pid,args");
-    const aotAppCommand = /^\s*\d+\s+bun --aot-program-file \/app\/apps\/web\/main\.aot(?: |$)/m;
+  }
+  if (values["expect-aot"] && !baselineApp) {
+    assert.match(await appCommand(), aotAppCommand, "release App did not run the AOT program");
+    console.log("PASS: packaged App and System are running their AOT programs");
+  }
+  if (baselineApp) {
     const normalAppCommand = /^\s*\d+\s+bun run apps\/web\/src\/server\/main\.ts(?: |$)/m;
     assert.match(await appCommand(), normalAppCommand, "baseline App must run without AOT");
     const currentApp = () => exec("docker", "inspect", "--format", "{{.Image}}", "kintsugi");
