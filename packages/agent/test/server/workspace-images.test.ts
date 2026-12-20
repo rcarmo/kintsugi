@@ -24,6 +24,7 @@ test("image requests stay on the management connection with strict SVG isolation
     await symlink(imagePath, linkPath);
     const script = `
       import { expect, mock, spyOn } from "bun:test";
+      import { writeFile } from "node:fs/promises";
       const resolved = [];
       const workspace = await import("@kintsugi/workspace");
       mock.module("@kintsugi/workspace", () => ({ ...workspace,
@@ -89,11 +90,29 @@ test("image requests stay on the management connection with strict SVG isolation
       const invalid = await request(mediaUrl, "GET", { range: "bytes=50-" });
       expect(invalid.status).toBe(416);
       expect(invalid.headers.get("content-range")).toBe("bytes */10");
+      await writeFile(${JSON.stringify(videoPath)}, "abcdefghij");
+      for (const [range, ifRange] of [["bytes=5-", '"old-version"'], ["bytes=-3", 'W/"weak"'], ["bytes=50-", "Sun, 06 Nov 1994 08:49:37 GMT"]]) {
+        const fresh = await request(mediaUrl, "GET", { range, "if-range": ifRange });
+        expect(fresh.status).toBe(200);
+        expect(fresh.headers.get("content-range")).toBeNull();
+        expect(fresh.headers.get("content-length")).toBe("10");
+        expect(fresh.headers.get("cache-control")).toBe("no-store");
+        expect(await fresh.text()).toBe("abcdefghij");
+      }
+      const resumedDownload = await request(workspaceDownloadUrl("fixture", ${JSON.stringify(videoPath)}), "GET", { range: "bytes=5-", "if-range": '"old-version"' });
+      expect(resumedDownload.status).toBe(200);
+      expect(resumedDownload.headers.get("content-disposition")).toStartWith("attachment;");
+      expect(await resumedDownload.text()).toBe("abcdefghij");
       const spawn = spyOn(Bun, "spawn");
       const head = await request(mediaUrl, "HEAD", { range: "bytes=0-1" });
       expect(head.status).toBe(206);
       expect(head.headers.get("content-length")).toBe("2");
       expect(head.body).toBeNull();
+      const conditionalHead = await request(mediaUrl, "HEAD", { range: "bytes=0-1", "if-range": '"old-version"' });
+      expect(conditionalHead.status).toBe(200);
+      expect(conditionalHead.headers.get("content-range")).toBeNull();
+      expect(conditionalHead.headers.get("content-length")).toBe("10");
+      expect(conditionalHead.body).toBeNull();
       expect(spawn).not.toHaveBeenCalled();
       spawn.mockRestore();
       for (const path of [${JSON.stringify(htmlPath)}, ${JSON.stringify(prototypePath)}]) {

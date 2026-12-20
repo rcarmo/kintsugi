@@ -74,7 +74,8 @@ export async function workspaceFileEndpoint(workspaceId: string, path: string, r
   const size = Number(new TextDecoder().decode(stat.stdout).trim());
   if (stat.exitCode !== 0 || !Number.isFinite(size)) return new Response("not found", { status: 404 });
 
-  const rangeHeader = request.headers.get("range");
+  // This route has no representation validator. An If-Range request gets the full file.
+  const rangeHeader = request.headers.has("if-range") ? null : request.headers.get("range");
   const range = parseRange(rangeHeader, size);
   if (rangeHeader && (!range || size === 0)) return new Response(null, { status: 416, headers: { "content-range": `bytes */${size}`, "accept-ranges": "bytes" } });
   const command = range ? `tail -c +${range.start + 1} ${quoted} | head -c ${range.end - range.start + 1}` : `cat ${quoted}`;

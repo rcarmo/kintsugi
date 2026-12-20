@@ -30,6 +30,7 @@
     "check": "bun run --sequential generate:workspace-modules install:system lint typecheck",
     "lint": "bun lint --no-script --threads=1 .",
     "typecheck": "bun check --no-script --threads=1 -p tsconfig.json",
+    "typecheck:incremental": "bun --smol check --no-script --threads=1 --incremental --tsBuildInfoFile artifacts/typecheck.tsbuildinfo -p tsconfig.json",
     "test": "bun run test:bounded",
     "test:bounded": "bun --smol scripts/test-batches.ts",
     "test:gateway": "bun run packages/proxy-ingress/scripts/test-workspace-gateway.ts",
