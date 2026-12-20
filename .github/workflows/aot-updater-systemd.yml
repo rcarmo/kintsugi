@@ -1,0 +1,68 @@
+name: Host updater systemd acceptance
+on:
+  push:
+    branches: [ci/aot-updater-systemd]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  systemd:
+    name: Real systemd handoff / ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+      - name: Build current updater and fetch the released baseline
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+          BASELINE_APP: ghcr.io/rcarmo/kintsugi@sha256:36f6ae3c0105340eb413c47edb673fdf1261515da299ac0196ff212ba70289a6
+          BASELINE_SYSTEM: ghcr.io/rcarmo/kintsugi-system@sha256:b711bc80e887a6a28a974fb79de6325ddc54c17affaf176105f051b5b1bddfaa
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          mkdir -p artifacts/systemd
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends dnsmasq-base
+          sudo modprobe erofs
+          sudo modprobe loop
+          bun ci
+          bun run install:system
+          bun --smol images/system/build.ts
+          bun compile --compile-in-place --no-compile-runtime images/system/.build/host-updater.js --outfile artifacts/systemd/host-updater.aot
+          test "$(bun --aot-program-file artifacts/systemd/host-updater.aot --version)" = "kintsugi-host-updater $(bun --version)"
+          docker pull --platform "linux/$ARCH" "$BASELINE_APP"
+          docker pull --platform "linux/$ARCH" "$BASELINE_SYSTEM"
+          docker pull --platform "linux/$ARCH" registry:3@sha256:5899cc96578f6bebce9d7cf8a910ced5f15b42ca5914544d2552ba8e89cfb92a
+          docker tag "$BASELINE_APP" aot-fixture-app-base:local
+          docker tag "$BASELINE_SYSTEM" aot-fixture-system-base:local
+      - name: Verify the installed service and rollback
+        shell: bash
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS bash scripts/verify-host-updater-systemd.sh 2>&1 | tee artifacts/systemd/acceptance.log
+          jq -e '.legacyCleanInstall and .automaticHandoffToAot and .systemdRestart and .aotToAotUpdate and .aotDrivenRollback and .durableJournalRetained' artifacts/systemd/acceptance.json
+      - name: Retain systemd receipts
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: host-systemd-${{ matrix.arch }}
+          path: |
+            artifacts/systemd/acceptance.log
+            artifacts/systemd/acceptance.json
+          if-no-files-found: warn
+          retention-days: 7
