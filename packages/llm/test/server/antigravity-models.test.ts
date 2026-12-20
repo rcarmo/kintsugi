@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { ModelsError } from "@earendil-works/pi-ai";
-import { fetchAntigravityModelCatalog, forgetAntigravityModelCatalog, getAntigravityModelCatalog } from "../../src/server/antigravity-models.ts";
+import { completeAntigravityPrompt, fetchAntigravityModelCatalog, forgetAntigravityModelCatalog, getAntigravityModelCatalog } from "../../src/server/antigravity-models.ts";
 
 test("normalizes Antigravity model catalog in recommended order with thinking levels and defaults", async () => {
   const calls: Array<{ url: string; body: unknown; userAgent: string | null; auth: string | null }> = [];
@@ -125,4 +125,61 @@ test("caches Antigravity model catalog per token and handles disconnected or exp
   await getAntigravityModelCatalog(connected, { fetcher, now: () => now + 10_000 });
   expect(fetches).toBe(4);
   forgetAntigravityModelCatalog();
+});
+
+test("completes prompts through Antigravity Cloud Code using a flash-lite model and ignoring thought parts", async () => {
+  forgetAntigravityModelCatalog();
+  const requests: Array<{ url: string; body: unknown }> = [];
+  const fetcher = async (url: string, init: RequestInit) => {
+    requests.push({ url, body: JSON.parse(String(init.body)) });
+    if (url.endsWith(":loadCodeAssist")) return Response.json({ cloudaicompanionProject: "aicode-consumers" });
+    if (url.endsWith(":fetchAvailableModels")) {
+      return Response.json({
+        defaultAgentModelId: "gemini-4-neon-high",
+        models: {
+          "tab_flash_lite_preview": { displayName: "Tab" },
+          "gemini-3.5-flash-lite": { displayName: "Gemini 3.5 Flash Lite" },
+          "gemini-4-neon-high": { displayName: "Gemini 4 Neon" },
+        },
+      });
+    }
+    return Response.json({
+      response: {
+        candidates: [{
+          content: {
+            role: "model",
+            parts: [
+              { thought: true, text: "thinking about a slug" },
+              { text: "calendar-app" },
+            ],
+          },
+        }],
+      },
+    });
+  };
+  const connected = {
+    getProviderAuthStatus: () => ({ configured: true, source: "stored" as const }),
+    listCredentials: async () => [{ providerId: "antigravity", type: "oauth" as const }],
+    getAuth: async () => ({ source: "OAuth", auth: { apiKey: "ya29.ok" } }),
+  };
+
+  try {
+    const result = await completeAntigravityPrompt(connected, "Name this task", { fetcher, now: () => 1_000 });
+    expect(result).toEqual({ model: "gemini-3.5-flash-lite", text: "calendar-app" });
+    expect(requests.map((request) => request.url)).toEqual([
+      "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
+      "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels",
+      "https://daily-cloudcode-pa.googleapis.com/v1internal:generateContent",
+    ]);
+    expect(requests[2]!.body).toEqual({
+      project: "aicode-consumers",
+      model: "gemini-3.5-flash-lite",
+      request: {
+        contents: [{ role: "user", parts: [{ text: "Name this task" }] }],
+        generationConfig: { maxOutputTokens: 512 },
+      },
+    });
+  } finally {
+    forgetAntigravityModelCatalog();
+  }
 });

@@ -2,10 +2,10 @@ import { createKeyedOperationQueue, type KintsugiEventBus } from "@kintsugi/core
 import { errorMessage } from "@kintsugi/shared";
 import { getWorkspaceTitle, listWorkspaces, setWorkspaceTitle } from "@kintsugi/workspace";
 import { resolveNewWorkspaceAgentModel } from "@kintsugi/agent/server/model-state";
-import { cheapestAvailableProviderModel, claudeCodeHeaders, createPiModelRuntime, type ModelRef } from "@kintsugi/llm/server";
+import { cheapestAvailableProviderModel, createPiModelRuntime, type ModelRef } from "@kintsugi/llm/server";
 import { listWorkspaceAgents, setWorkspaceAgentTitle, untitledAgentTitle, type WorkspaceAgentInfo } from "./agent-store.ts";
 import { throttleProviderModels } from "./provider-throttle.ts";
-import { agentTitleRequestOptions, normalizeSlug, promptFor, textFromResponse, titleModel } from "@kintsugi/agent/server/slug-suggestion";
+import { requestAgentSlug } from "@kintsugi/agent/server/slug-suggestion";
 import { assertBuiltinWorkspaceAgentGeneration, builtinWorkspaceAgentGeneration, serializeBuiltinWorkspaceAgentReset } from "./builtin-agent-reset-storage.ts";
 
 export function createAutomaticWorkspaceNamingGate() {
@@ -101,27 +101,19 @@ function suggestAgentTitle(agent: { workspaceId: string; agentId?: string }, use
         if (currentAgent.title !== untitledAgentTitle) return true;
       } else if (await getWorkspaceTitle(agent.workspaceId) !== null) return true;
       if (!titleModelRef && !agent.agentId) titleModelRef = await resolveNewWorkspaceAgentModel();
-      const runtime = throttleProviderModels(await createPiModelRuntime());
-      const model = await titleModel(runtime, titleModelRef);
-      if (!model) return fail(titleModelRef, "no connected model can name it");
-      titleModelRef = { provider: model.provider, id: model.id };
-      if (!(await runtime.checkAuth(model.provider))) return fail(titleModelRef, "model authentication is not configured");
-      const response = await runtime.completeSimple(model, {
-        messages: [{ role: "user", content: promptFor(promptText), timestamp: Date.now() }],
-      }, { ...agentTitleRequestOptions(model), headers: claudeCodeHeaders(model), sessionId: crypto.randomUUID(), signal: AbortSignal.timeout(30_000) });
-      if (response.stopReason === "error" || response.stopReason === "aborted") {
-        return fail(titleModelRef, response.errorMessage ?? "model returned an error", {
-          stopReason: response.stopReason,
-          diagnostics: response.diagnostics,
-        });
-      }
-      const responseText = textFromResponse(response);
-      const title = normalizeSlug(responseText);
-      if (!title) {
-        // "error" means the prompt names no task, which is expected rather than a failure.
-        if (responseText.toLowerCase() === "error") return false;
-        return fail(titleModelRef, "model returned an unusable Agent title", { responseText, stopReason: response.stopReason });
-      }
+      const runtime = await createPiModelRuntime();
+      const throttled = throttleProviderModels(runtime);
+      const result = await requestAgentSlug(promptText, titleModelRef, {
+        getAvailable: runtime.getAvailable.bind(runtime), checkAuth: runtime.checkAuth.bind(runtime),
+        getProviderAuthStatus: runtime.getProviderAuthStatus.bind(runtime), listCredentials: runtime.listCredentials.bind(runtime), getAuth: runtime.getAuth.bind(runtime),
+        completeSimple: throttled.completeSimple.bind(throttled),
+      });
+      titleModelRef = result.model;
+      if (result.kind === "insufficient_context") return false;
+      if (result.kind === "error") return fail(result.model, result.message, {
+        stopReason: result.stopReason, diagnostics: result.diagnostics, responseText: result.responseText, error: result.error,
+      });
+      const title = result.slug;
       await serializeBuiltinWorkspaceAgentReset(agent.workspaceId, async () => {
         await assertBuiltinWorkspaceAgentGeneration(agent.workspaceId, generation);
         if (!agent.agentId) {

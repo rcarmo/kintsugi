@@ -31,7 +31,7 @@
     "@earendil-works/pi-coding-agent": "catalog:",
     "typebox": "^1.0.57",
     "@kintsugi/workspace": "workspace:*",
-    "web-push": "3.6.7",
+    "web-push": "4.0.0",
     "@kintsugi/llm": "workspace:*",
     "@kintsugi/prompt": "workspace:*",
     "@earendil-works/pi-durable": "catalog:",

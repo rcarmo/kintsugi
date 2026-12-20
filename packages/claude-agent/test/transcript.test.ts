@@ -129,3 +129,14 @@ test("shows the images a steering message carried", () => {
   expect(items[2]).toMatchObject({ type: "user", text: "Like this", images: [{ entryId: "steer", contentIndex: 0, mimeType: "image/png" }] });
   expect(items[3]).toMatchObject({ live: true });
 });
+
+test("reports of background work stay in the current turn after an assistant reply", () => {
+  const value = state(jsonl(
+    user("prompt", 0, [{ type: "text", text: "Benchmark it" }]),
+    assistant("reply", 1, "message", [{ type: "text", text: "Started the benchmark." }], "end_turn"),
+  ));
+  value.add({ kind: "task", uuid: "finished", timestamp: Date.parse(time(2)), runId: "task", summary: "Benchmark finished." });
+  const items = projectClaudeTranscript(value, false);
+  expect(items.map(item => item.type)).toEqual(["user", "working", "text"]);
+  expect(items[1]).toMatchObject({ items: [{ type: "note", key: "finished", text: "Benchmark finished." }] });
+});

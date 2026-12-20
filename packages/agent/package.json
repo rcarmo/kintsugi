@@ -43,9 +43,9 @@
     "./server/steps": "./src/server/steps.ts"
   },
   "dependencies": {
-    "@wasm-fmt/biome_fmt": "0.2.9",
-    "@wasm-fmt/ruff_fmt": "0.15.20",
-    "@wasm-fmt/shfmt": "0.2.7",
+    "@wasm-fmt/biome_fmt": "0.2.10",
+    "@wasm-fmt/ruff_fmt": "0.17.7",
+    "@wasm-fmt/shfmt": "0.3.0",
     "@kintsugi/core": "workspace:*",
     "@kintsugi/design-system": "workspace:*",
     "@kintsugi/markdown": "workspace:*",
@@ -53,7 +53,7 @@
     "@kintsugi/workspace-templates": "workspace:*",
     "@kintsugi/shared": "workspace:*",
     "@kintsugi/syntax": "workspace:*",
-    "@pierre/diffs": "1.7.2",
+    "@pierre/diffs": "1.7.3",
     "beautiful-mermaid": "1.1.3",
     "@earendil-works/pi-ai": "catalog:",
     "@earendil-works/pi-coding-agent": "catalog:",

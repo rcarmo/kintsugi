@@ -4,6 +4,6 @@
   "type": "module",
   "dependencies": {
     "@hotwired/stimulus": "github:hotwired/dev-builds#339df548999c34d440e04c24b59ad9dc57ce3eb1",
-    "typebox": "^1.0.57"
+    "typebox": "^1.4.9"
   }
 }

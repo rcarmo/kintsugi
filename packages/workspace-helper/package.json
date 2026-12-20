@@ -6,10 +6,10 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@grpc/grpc-js": "1.14.6",
+    "@grpc/grpc-js": "1.14.7",
     "@grpc/proto-loader": "0.8.1",
     "@kintsugi/core": "workspace:*",
-    "protobufjs": "7.6.6"
+    "protobufjs": "8.8.1"
   },
   "scripts": {
     "build": "bun scripts/build.ts",

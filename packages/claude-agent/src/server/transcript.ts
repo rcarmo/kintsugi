@@ -52,20 +52,17 @@ export function projectClaudeTranscript(state: Pick<ClaudeState, "rows" | "strea
   let compaction: TranscriptItem | undefined;
   // A control command's output, such as "Set model to …", already shows in the footer.
   let controlOutput = false;
-  // Claude has yet to end its turn: a background task finishing now is absorbed into it, rather than reported in a turn of its own.
-  let answering = false;
   const begin = (prompt: TranscriptItem, uuid: string, timestamp: number, steered = false) => {
     if (turn && steered) turn.endedAt = Math.max(turn.endedAt, timestamp);
     finish(false, steered);
     prompt.timestamp = timestamp;
     turn = { prompt, command: prompt.type === "user" && prompt.text.startsWith("/"), working: { type: "working", key: `${uuid}:working`, startedAt: timestamp, items: compaction ? [compaction] : [] }, endedAt: timestamp, interrupted: false };
     compaction = undefined;
-    answering = true;
   };
   rows.forEach((row, index) => {
     if (row.kind === "task") {
       const note: TranscriptItem = { type: "note", key: row.uuid, text: row.summary, tone: "system" };
-      if (answering) activity(note, row.timestamp);
+      if (turn) activity(note, row.timestamp);
       else begin(note, row.uuid, row.timestamp);
     } else if (row.kind === "user") {
       const intent = claudeUserIntent(row);
@@ -74,7 +71,6 @@ export function projectClaudeTranscript(state: Pick<ClaudeState, "rows" | "strea
       else if (intent?.kind === "output" && controlOutput) controlOutput = false;
       else if (intent?.kind === "output") activity({ type: "note", key: `${row.uuid}:output`, text: intent.text, tone: "system" }, row.timestamp);
       else if (intent?.kind === "interrupted") {
-        answering = false;
         if (turn) { turn.interrupted = true; turn.endedAt = Math.max(turn.endedAt, row.timestamp); }
       }
       for (const block of row.content) {
@@ -91,7 +87,6 @@ export function projectClaudeTranscript(state: Pick<ClaudeState, "rows" | "strea
         if (turn) turn.endedAt = Math.max(turn.endedAt, row.timestamp);
       }
     } else if (row.kind === "assistant") {
-      answering = row.content.some(block => block.type === "tool_use");
       if (row.error) {
         const error: TranscriptItem = { type: "error", key: `${row.uuid}:error`, timestamp: row.timestamp, text: claudeText(row.content) || "Claude could not reply." };
         if (!turn) { items.push(error); return; }

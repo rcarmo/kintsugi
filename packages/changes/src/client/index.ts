@@ -9,7 +9,7 @@ import type { CodeView, CodeViewItem, CodeViewOptions, CodeViewDiffItem, Virtual
 import { copyTextToClipboard, type WorkspaceClientModule, type WorkspaceClientControllerConstructor } from "@kintsugi/shared";
 import { createDiffEndpointsController } from "./diff-endpoints-controller.ts";
 import { createCommitLinkController } from "./commit-link-controller.ts";
-import { changesDiffOptions, wordDiffCSS } from "@kintsugi/syntax/diff-options";
+import { changesDiffOptions, editorActiveLineCSS, wordDiffCSS } from "@kintsugi/syntax/diff-options";
 
 const layoutStorageKey = "kintsugi:changes-layout";
 const wrapStorageKey = "kintsugi:changes-wrap";
@@ -19,7 +19,7 @@ const groupedStorageKey = "kintsugi:changes-grouped";
 const groupItemPrefix = "/changes-group/";
 
 // Media previews sit on a file’s only, empty line; its number means nothing there.
-const viewerCSS = `${wordDiffCSS} [data-diffs-header] { background: var(--bg); } :host([data-changes-media]) [data-line-number-content] { visibility: hidden; }`;
+const viewerCSS = `${wordDiffCSS} ${editorActiveLineCSS} [data-diffs-header] { background: var(--bg); } :host([data-changes-media]) [data-line-number-content] { visibility: hidden; }`;
 
 function createChangesController(Controller: WorkspaceClientControllerConstructor) {
   return class ChangesController extends Controller {

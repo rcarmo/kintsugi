@@ -16,7 +16,7 @@ export { modelUnavailableReason, providerAvailability } from "./provider-availab
 export { anthropicSubscriptionUnavailableReason, requireProviderSubscription, usesProviderSubscription } from "./subscription.ts";
 
 export { availableProviderModels, cheapestAvailableProviderModel } from "./known-model-provider-incorrectness.ts";
-export { getAntigravityModelCatalog } from "./antigravity-models.ts";
+export { completeAntigravityPrompt, getAntigravityModelCatalog } from "./antigravity-models.ts";
 export { codexAccountId } from "./codex-token.ts";
 
 export { tokenTelemetry, type TelemetryCounter, type TelemetrySnapshotSource } from "./token-telemetry.ts";
