@@ -32,5 +32,13 @@ RUN case "$KINTSUGI_BUILD_AOT" in \
     'if [ -f /opt/kintsugi-system/supervisor.aot ]; then exec bun --aot-program-file /opt/kintsugi-system/supervisor.aot "$@"; fi' \
     'exec bun /opt/kintsugi-system/supervisor.js "$@"' > /opt/kintsugi-system/start-supervisor \
  && chmod 755 /opt/kintsugi-system/start-supervisor
+# Keep host service adoption independent of the released supervisor AOT mode.
+ARG KINTSUGI_BUILD_UPDATER_AOT=0
+LABEL kintsugi.host-updater-aot=$KINTSUGI_BUILD_UPDATER_AOT
+RUN case "$KINTSUGI_BUILD_UPDATER_AOT" in \
+      0) ;; \
+      1) bun compile --compile-in-place --no-compile-runtime /opt/kintsugi-system/host-updater.js --outfile /opt/kintsugi-system/host-updater.aot ;; \
+      *) echo 'KINTSUGI_BUILD_UPDATER_AOT must be 0 or 1' >&2; exit 1 ;; \
+    esac
 ENTRYPOINT ["/usr/bin/tini", "--", "/opt/kintsugi-system/start-supervisor"]
 CMD []

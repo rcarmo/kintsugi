@@ -267,8 +267,10 @@ export function updaterHandler(updater: InstallationUpdater) {
   };
 }
 if (import.meta.main) {
+  const { values } = parseArgs({ options: { version: { type: "boolean" }, directory: { type: "string", default: "/var/lib/kintsugi-updater" }, installer: { type: "string", default: "/usr/local/lib/kintsugi-updater/install.sh" } } });
+  // The installer can load the exact runtime/program pair before stopping System.
+  if (values.version) { console.log(`kintsugi-host-updater ${Bun.version}`); process.exit(0); }
   if (process.getuid?.() !== 0) throw Error("The host updater must run as root.");
-  const { values } = parseArgs({ options: { directory: { type: "string", default: "/var/lib/kintsugi-updater" }, installer: { type: "string", default: "/usr/local/lib/kintsugi-updater/install.sh" } } });
   if ((await stat(values.installer!)).uid !== 0 || ((await stat(values.installer!)).mode & 0o022)) throw Error("Updater installer must be root-owned and not writable by group/others.");
   await ensureUpdaterBootDirectory();
   const updater = new InstallationUpdater({ directory: values.directory!, installer: values.installer!, updated: () => setTimeout(() => process.exit(0), 1000) }); await updater.initialize();

@@ -83,7 +83,9 @@ jobs:
           context: images/system
           platforms: linux/${{ matrix.arch }}
           tags: ${{ env.SYSTEM }}
-          build-args: KINTSUGI_BUILD_AOT=1
+          build-args: |
+            KINTSUGI_BUILD_AOT=1
+            KINTSUGI_BUILD_UPDATER_AOT=1
           labels: ${{ steps.inputs.outputs.system_compatibility }}
           load: true
           push: false
@@ -124,11 +126,24 @@ jobs:
           bash scripts/ci-smoke-app.sh "$APP" "$MACHINE"
           bun scripts/verify-release-sources-system.ts --app "$APP" --system "$SYSTEM" --workspace "$WORKSPACE" \
             --aot-baseline-app "$BASELINE_APP" --aot-baseline-workspace "$BASELINE_WORKSPACE_LOCAL" 2>&1 | tee artifacts/aot-acceptance.log
+      - name: Verify the packaged host updater and installation round trip
+        timeout-minutes: 18
+        env:
+          WORKSPACE: ${{ steps.workspace.outputs.ref }}
+          BASELINE_SYSTEM: ghcr.io/rcarmo/kintsugi-system@sha256:b711bc80e887a6a28a974fb79de6325ddc54c17affaf176105f051b5b1bddfaa
+        run: |
+          docker pull "$BASELINE_SYSTEM"
+          bash scripts/verify-host-updater-aot.sh "$SYSTEM" 2>&1 | tee artifacts/aot-host-updater.log
+          bun --smol scripts/verify-installation-updater.ts --app "$APP" --system "$SYSTEM" --baseline-system "$BASELINE_SYSTEM" \
+            --workspace "$WORKSPACE" --out artifacts/aot-installation-round-trip.json 2>&1 | tee artifacts/aot-installation-round-trip.log
       - name: Retain acceptance evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: aot-acceptance-${{ matrix.arch }}
-          path: artifacts/aot-acceptance.log
+          path: |
+            artifacts/aot-acceptance.log
+            artifacts/aot-host-updater.log
+            artifacts/aot-installation-round-trip.*
           if-no-files-found: ignore
           retention-days: 7

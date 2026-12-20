@@ -129,6 +129,7 @@ cleanup() {
     wait "$active_pid" || :
   fi
   if [ -n "$registry_directory" ]; then rm -rf "$registry_directory"; fi
+  if [ -n "${updater_files:-}" ]; then rm -rf "$updater_files"; fi
   if [ "$code" -ne 0 ] && [ "$stop_on_failure" -eq 1 ]; then
     printf '\n  Stopping Kintsugi services after installation failure.\n' >&2
     if ! docker stop --time 120 "$system_name" >>"$log_file" 2>&1; then
@@ -1107,15 +1108,27 @@ UPDATER_TMPFILES
       [ "$(docker image inspect --format '{{index .Config.Labels "kintsugi.host-updater"}}' "$system_image")" = 1 ] || fail "Selected System lacks the default host updater; use a matching new release"
     fi
     if [ "$host_os" = Linux ] && [ "$no_updater" -eq 0 ] && [ "$action" != rollback ]; then
-  updater_files="$(mktemp -d /tmp/kintsugi-updater.XXXXXX)"
-  updater_container="$(docker create --entrypoint /bin/true "$system_image")"
-  if ! { docker cp "$updater_container:/usr/local/bin/bun" "$updater_files/bun" && docker cp "$updater_container:/opt/kintsugi-system/host-updater.js" "$updater_files/updater.js" && docker cp "$updater_container:/opt/kintsugi-system/install.sh" "$updater_files/install.sh"; }; then
-    docker rm "$updater_container" >>"$log_file" 2>&1
-    fail "Could not extract the host updater"
-  fi
-  docker rm "$updater_container" >>"$log_file" 2>&1
-  chmod 755 "$updater_files/bun"
-  "$updater_files/bun" --version >>"$log_file" 2>&1 || fail "Packaged updater runtime cannot run on this host"
+      updater_aot="$(docker image inspect --format '{{index .Config.Labels "kintsugi.host-updater-aot"}}' "$system_image")"
+      if [ "$updater_aot" = 1 ]; then
+        [[ "$system_image" =~ ^sha256:[a-f0-9]{64}$ ]] || fail "Invalid image ID for the AOT host updater"
+        updater_aot_dir="/usr/local/lib/kintsugi-updater/aot-${system_image#sha256:}"
+      fi
+      updater_files="$(mktemp -d /tmp/kintsugi-updater.XXXXXX)"
+      updater_container="$(docker create --entrypoint /bin/true "$system_image")"
+      if ! { docker cp "$updater_container:/usr/local/bin/bun" "$updater_files/bun" &&
+        docker cp "$updater_container:/opt/kintsugi-system/host-updater.js" "$updater_files/updater.js" &&
+        docker cp "$updater_container:/opt/kintsugi-system/install.sh" "$updater_files/install.sh" &&
+        { [ "$updater_aot" != 1 ] || docker cp "$updater_container:/opt/kintsugi-system/host-updater.aot" "$updater_files/updater.aot"; }; }; then
+        docker rm "$updater_container" >>"$log_file" 2>&1
+        fail "Could not extract the host updater"
+      fi
+      docker rm "$updater_container" >>"$log_file" 2>&1
+      chmod 755 "$updater_files/bun"
+      updater_bun_version="$("$updater_files/bun" --version 2>>"$log_file")" || fail "Packaged updater runtime cannot run on this host"
+      if [ "$updater_aot" = 1 ]; then
+        updater_program_version="$("$updater_files/bun" --aot-program-file "$updater_files/updater.aot" --version 2>>"$log_file")" || fail "Packaged AOT updater cannot run on this host"
+        [ "$updater_program_version" = "kintsugi-host-updater $updater_bun_version" ] || fail "Packaged AOT updater did not report the expected Bun version"
+      fi
     fi
     # Validate the persisted plan with the exact selected image before stopping anything.
     plan="$(release_plan "$system_image" "${plan_operation:-plan}" 2>>"$log_file")" || fail "The selected System image cannot validate this installation"
@@ -1271,8 +1284,18 @@ if [ "$host_os" = Linux ] && [ "$no_updater" -eq 0 ] && { [ "$action" = install 
     run_root install -m 755 "$updater_files/$updater_file" "/usr/local/lib/kintsugi-updater/$updater_file.next"
     run_root mv "/usr/local/lib/kintsugi-updater/$updater_file.next" "/usr/local/lib/kintsugi-updater/$updater_file"
   done
-  rm -rf "$updater_files"
-  run_root tee /etc/systemd/system/kintsugi-updater.service >/dev/null <<'UPDATER_UNIT'
+  updater_exec='/usr/local/lib/kintsugi-updater/bun /usr/local/lib/kintsugi-updater/updater.js'
+  if [ "$updater_aot" = 1 ]; then
+    # Keep the Bun and program pair at an image-specific path. A running or
+    # restarting service on the previous unit never sees a mixed pair.
+    run_root install -d -m 755 "$updater_aot_dir"
+    for updater_file in bun updater.aot; do
+      run_root install -m 755 "$updater_files/$updater_file" "$updater_aot_dir/$updater_file.next"
+      run_root mv "$updater_aot_dir/$updater_file.next" "$updater_aot_dir/$updater_file"
+    done
+    updater_exec="$updater_aot_dir/bun --aot-program-file $updater_aot_dir/updater.aot"
+  fi
+  run_root tee /etc/systemd/system/kintsugi-updater.service >/dev/null <<UPDATER_UNIT
 [Unit]
 Description=Kintsugi installation updater
 After=docker.service
@@ -1284,7 +1307,7 @@ UMask=0077
 RuntimeDirectory=kintsugi-updater
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
-ExecStart=/usr/bin/flock -n /run/kintsugi-updater/service.lock /usr/local/lib/kintsugi-updater/bun /usr/local/lib/kintsugi-updater/updater.js
+ExecStart=/usr/bin/flock -n /run/kintsugi-updater/service.lock $updater_exec
 Restart=always
 RestartSec=2
 TimeoutStopSec=3000

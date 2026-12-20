@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 const installer = (await Bun.file(new URL("./install.sh", import.meta.url)).text()).replace("no_updater=0", "no_updater=1");
 
-function run(options: { healthRecovery?: "transient" | "persistent"; replacementDataVersion?: number; finalReplacementDataVersion?: number; replacementAppCompatibility?: string; resourceDataVersion?: number; finalResourceDataVersion?: number; appResourceCompatibility?: string; rememberedLimits?: string; hostMemoryAvailable?: number; currentMemoryPercent?: string; resourceLimits?: string; hostMemory?: number; hostCpus?: number; networkDataVersion?: number; systemCompatibility?: string; appNetworkCompatibility?: string; hostUpdater?: boolean; systemd?: boolean; tmpfilesFails?: boolean; savedStorageDriver?: string; storageCompatible?: boolean; erofsMissing?: boolean; savedRepository?: string; savedHostname?: string; appPrepareFails?: boolean; savedRegistry?: boolean; rollbackAvailable?: boolean; installerCompatible?: boolean; promptRepository?: string; promptHostname?: string; systemState?: "restarting" | "exited"; portMappings?: string; nonRoot?: boolean; denySudo?: boolean; mac?: boolean; wsl?: boolean; installed?: boolean; old?: boolean; legacyAtelier?: boolean; legacyVolumeOnly?: boolean; legacyPreSystem?: boolean; legacyDownloadFails?: boolean; legacyDelegateFails?: boolean; pullFails?: boolean; pullDenied?: boolean; appFails?: boolean; retryUpdateRequest?: boolean; rejectUpdateRequest?: boolean; pendingHealth?: boolean; missingFilesystem?: boolean; loadable?: boolean; uninstallAnswer?: string; uninstallFails?: boolean; uninstallRequestFails?: boolean; inventoryFails?: boolean; volumeOnly?: boolean; volumeRemovalFails?: boolean; initiallyStopped?: boolean } = {}, args: string[] = []) {
+function run(options: { healthRecovery?: "transient" | "persistent"; replacementDataVersion?: number; finalReplacementDataVersion?: number; replacementAppCompatibility?: string; resourceDataVersion?: number; finalResourceDataVersion?: number; appResourceCompatibility?: string; rememberedLimits?: string; hostMemoryAvailable?: number; currentMemoryPercent?: string; resourceLimits?: string; hostMemory?: number; hostCpus?: number; networkDataVersion?: number; systemCompatibility?: string; appNetworkCompatibility?: string; hostUpdater?: boolean; updaterAot?: "working" | "missing" | "mismatch"; systemd?: boolean; tmpfilesFails?: boolean; savedStorageDriver?: string; storageCompatible?: boolean; erofsMissing?: boolean; savedRepository?: string; savedHostname?: string; appPrepareFails?: boolean; savedRegistry?: boolean; rollbackAvailable?: boolean; installerCompatible?: boolean; promptRepository?: string; promptHostname?: string; systemState?: "restarting" | "exited"; portMappings?: string; nonRoot?: boolean; denySudo?: boolean; mac?: boolean; wsl?: boolean; installed?: boolean; old?: boolean; legacyAtelier?: boolean; legacyVolumeOnly?: boolean; legacyPreSystem?: boolean; legacyDownloadFails?: boolean; legacyDelegateFails?: boolean; pullFails?: boolean; pullDenied?: boolean; appFails?: boolean; retryUpdateRequest?: boolean; rejectUpdateRequest?: boolean; pendingHealth?: boolean; missingFilesystem?: boolean; loadable?: boolean; uninstallAnswer?: string; uninstallFails?: boolean; uninstallRequestFails?: boolean; inventoryFails?: boolean; volumeOnly?: boolean; volumeRemovalFails?: boolean; initiallyStopped?: boolean } = {}, args: string[] = []) {
   const pinned = `sha256:${"c".repeat(64)}`;
   const logPath = `/tmp/kintsugi-install-test-${crypto.randomUUID()}.log`;
   const mock = `
@@ -62,7 +62,9 @@ docker() {
       esac ;;
     'create '*) echo updater-extract; return 0 ;;
     'cp '*)
-      if [[ "$2" == *'/usr/local/bin/bun' ]]; then printf '#!/bin/sh\\nexit 0\\n' > "$3";
+      if [[ "$2" == *'/host-updater.aot' && '${options.updaterAot ?? "legacy"}' = missing ]]; then return 1; fi
+      if [[ "$2" == *'/usr/local/bin/bun' ]]; then
+        printf '#!/bin/sh\\ncase "$1" in\\n  --version) echo 1.5.0 ;;\\n  --aot-program-file) echo "kintsugi-host-updater ${options.updaterAot === "mismatch" ? "1.4.0" : "1.5.0"}" ;;\\n  *) exit 1 ;;\\nesac\\n' > "$3";
       else printf '%s' '{"auths":{"ghcr.io":{"auth":"Zml4dHVyZTp0b2tlbg=="}}}' > "$3"; fi
       return 0 ;;
     'run --rm')
@@ -94,7 +96,7 @@ docker() {
       return 0 ;;
     'stats --no-stream') echo ${options.currentMemoryPercent ?? '0.00%'}; return 0 ;;
     'info --format') if [[ "$*" == *MemTotal* ]]; then echo ${options.hostMemory ?? 17179869184}; else echo ${options.hostCpus ?? 8}; fi; return 0 ;;
-    'image inspect') if [[ "$*" == *'org.kintsugi.system-version'* ]]; then echo ${options.systemCompatibility ?? '0'}; elif [[ "$*" == *'deployment-config'* || "$*" == *'host-updater'* ]]; then echo 1; elif [[ "$*" == *'storage-drivers'* ]]; then echo ${options.storageCompatible === false ? 'erofs' : 'erofs,overlayfs'}; elif [[ "$*" == *'installer-config'* ]]; then echo ${options.installerCompatible === false ? 0 : 1}; elif [[ "$*" == *'{{.Id}}'* ]]; then echo ${pinned}; fi; return 0 ;;
+    'image inspect') if [[ "$*" == *'org.kintsugi.system-version'* ]]; then echo ${options.systemCompatibility ?? '0'}; elif [[ "$*" == *'host-updater-aot'* ]]; then echo ${options.updaterAot ? 1 : 0}; elif [[ "$*" == *'deployment-config'* || "$*" == *'host-updater'* ]]; then echo 1; elif [[ "$*" == *'storage-drivers'* ]]; then echo ${options.storageCompatible === false ? 'erofs' : 'erofs,overlayfs'}; elif [[ "$*" == *'installer-config'* ]]; then echo ${options.installerCompatible === false ? 0 : 1}; elif [[ "$*" == *'{{.Id}}'* ]]; then echo ${pinned}; fi; return 0 ;;
     'pull '*)
       if [ "${options.pullDenied ? 1 : 0}" -eq 1 ]; then echo 'Error response from daemon: Head "https://ghcr.io/v2/rcarmo/kintsugi-system/manifests/latest": denied: denied' >&2; return 1; fi
       return ${options.pullFails ? 1 : 0} ;;
@@ -794,9 +796,30 @@ for (const action of ["install", "update", "rollback"]) {
     if (action !== "rollback") {
       expect(result.unit).toContain("After=docker.service\nRequires=docker.service");
       expect(result.unit).toContain("RuntimeDirectoryMode=0700\nRuntimeDirectoryPreserve=yes");
+      expect(result.unit).toContain("ExecStart=/usr/bin/flock -n /run/kintsugi-updater/service.lock /usr/local/lib/kintsugi-updater/bun /usr/local/lib/kintsugi-updater/updater.js");
       expect(result.unit).not.toContain("Before=docker");
       expect(result.hostTrace.indexOf("SYSTEMCTL enable --now kintsugi-updater.service")).toBeGreaterThan(apply);
     }
+  });
+}
+
+test("installer selects the AOT host updater only from an image with a matching program", () => {
+  const result = run({ hostUpdater: true, systemd: true, updaterAot: "working" }, ["--action", "install"]);
+  expect(result.status).toBe(0);
+  const directory = `/usr/local/lib/kintsugi-updater/aot-${"c".repeat(64)}`;
+  expect(result.unit).toContain(`ExecStart=/usr/bin/flock -n /run/kintsugi-updater/service.lock ${directory}/bun --aot-program-file ${directory}/updater.aot`);
+  expect(result.hostTrace).toContain(`${directory}/updater.aot.next`);
+  expect(result.hostTrace).toContain("/usr/local/lib/kintsugi-updater/updater.js.next");
+});
+
+for (const [updaterAot, message] of [["missing", "Could not extract the host updater"], ["mismatch", "Packaged AOT updater did not report the expected Bun version"]] as const) {
+  test(`installer refuses a ${updaterAot} AOT package before replacing System`, () => {
+    const result = run({ hostUpdater: true, systemd: true, updaterAot, installed: true }, ["--action", "update"]);
+    expect(result.status).not.toBe(0);
+    expect(result.output).toContain(message);
+    expect(result.output).not.toContain("DOCKER stop");
+    expect(result.output).not.toContain("DOCKER run -d");
+    expect(result.unit).toBe("");
   });
 }
 
