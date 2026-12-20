@@ -165,13 +165,32 @@ assert_pair() {
 }
 turn() { docker exec "$system" docker exec --user agent --workdir /app/packages/builtin-agent kintsugi bun --smol -e "$(cat journal.js)" "$1"; }
 apply_latest() {
-  local id message
-  message=$(post check '{}'); jq -c '{phase,message,planId:.plan.id}' <<<"$message"
-  id=$(jq -er '.plan.id | select(type=="string")' <<<"$message")
+  local id='' message old_pid new_pid end=$((SECONDS+90))
+  # The App can check for updates concurrently. Wait for a plan instead of
+  # interpreting the old snapshot returned by a check already in progress.
+  while ((SECONDS < end)); do
+    if message=$(post check '{}' 2>/dev/null) && id=$(jq -er 'select(.phase=="available") | .plan.id | select(type=="string")' <<<"$message"); then
+      break
+    fi
+    sleep 2
+  done
+  test -n "$id"
+  jq -c '{phase,message,planId:.plan.id}' <<<"$message"
   post prepare "$(jq -cn --arg id "$id" '{id:$id}')" | jq -c '{phase,message}'
   wait_phase ready 300
+  old_pid=$(systemctl show -p MainPID --value "$unit")
   post apply "$(jq -cn --arg id "$id" '{id:$id}')" | jq -c '{phase,message}'
   wait_phase succeeded 360
+  end=$((SECONDS+60))
+  while ((SECONDS < end)); do
+    new_pid=$(systemctl show -p MainPID --value "$unit")
+    if [[ "$new_pid" =~ ^[1-9][0-9]*$ ]] && [ "$new_pid" != "$old_pid" ] && updater status >/dev/null 2>&1; then
+      echo "PASS: systemd restarted updater after handoff ($old_pid → $new_pid)"
+      return
+    fi
+    sleep 1
+  done
+  echo 'Updater did not restart after the handoff' >&2; return 1
 }
 point_latest legacy
 bash ./install.sh --non-interactive --action install --source-repository "$ns/kintsugi" \
