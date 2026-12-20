@@ -52,13 +52,13 @@ openssl req -new -newkey rsa:2048 -nodes -subj '/CN=ghcr.io' -keyout registry-tl
 printf 'subjectAltName=DNS:ghcr.io\nextendedKeyUsage=serverAuth\n' > registry-tls/server.ext
 openssl x509 -req -in registry-tls/server.csr -CA registry-tls/ca.crt -CAkey registry-tls/ca.key -CAcreateserial -days 1 -extfile registry-tls/server.ext -out registry-tls/server.crt >> tls.log 2>&1
 cp registry-tls/ca.crt fixture-ca.crt
-# App boot pulls its baked workspace pin. This fixture never creates a
-# workspace, so use a tiny architecture-matched image in the private registry.
+# App boot pulls its baked workspace pin, copies the home defaults and runs
+# the inotify helper using /bin/sh. No workspace container is created.
 printf '%s\n' 'Systemd acceptance only' > workspace-fixture.txt
 docker build -q -t "$ns/workspace:fixture" -f - . <<'WORKSPACE'
-FROM scratch
+FROM alpine:3.23@sha256:85fe1e81d6758c208f3e1eed4338a1997e19d4be002d4dd32d3100c9a8c010a0
 LABEL kintsugi.storage-drivers="erofs,overlayfs"
-COPY workspace-fixture.txt /fixture.txt
+COPY workspace-fixture.txt /opt/kintsugi/home-defaults/fixture.txt
 WORKSPACE
 for stage in legacy aot-one aot-two aot-three; do
   docker build -q -t "$ns/kintsugi-system:$stage" -f - . <<SYSTEM
