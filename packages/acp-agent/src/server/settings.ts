@@ -7,7 +7,7 @@ import { acpDefinitions, parseAcpDefinition, requireAcpSetup, validateAcpTemplat
 import { invalidArguments } from "@kintsugi/core";
 
 const path = "/settings/acp-agent";
-const sectionId = "settings-sec-acp-agent";
+const panelId = "acp-agent-settings";
 type TemplateChoice = { id: string; name: string };
 const definitionIcon = (definition: SavedAcpDefinition) => definition.icon === "code" ? Icons.Code : Icons.Terminal;
 const option = (value: string, caption: string, selected = false) => `<option value="${escapeHtml(value)}"${selected ? " selected" : ""}>${escapeHtml(caption)}</option>`;
@@ -36,13 +36,13 @@ function definitionForm(templates: readonly TemplateChoice[], definition?: Saved
 
 export async function renderAcpSettings(message?: string): Promise<string> {
   const [definitions, { workspaceTemplates }] = await Promise.all([acpDefinitions().list(), listWorkspaceTemplates()]);
-  return `<section id="${sectionId}" class="settings-sec"><h2>ACP agents</h2>
+  return `<div id="${panelId}" class="form-stack">
     <p>Run a trusted ACP-compatible executable as the Workspace user. Arguments are literal. Put credentials in Workspace Secrets, not in this form.</p>
     <p>Changes apply to new ACP tabs. Close existing tabs to stop them. An install script runs only when you choose Install in the Agent tab.</p>
     ${message ? `<p role="status">${escapeHtml(message)}</p>` : ""}
     ${definitions.map(definition => `<details><summary>${definitionIcon(definition)} ${escapeHtml(definition.name)}</summary>${definitionForm(workspaceTemplates, definition)}<p>Definition ID: <code>${escapeHtml(definition.id)}</code> ${copyButtonHtml({ label: "Copy ACP definition ID", copyText: definition.id })}</p></details>`).join("")}
     <details${definitions.length ? "" : " open"}><summary>Add definition</summary>${definitionForm(workspaceTemplates)}</details>
-  </section>`;
+  </div>`;
 }
 
 export const acpSettings: SettingsContribution = {
@@ -61,7 +61,7 @@ export const acpSettings: SettingsContribution = {
       await validateAcpTemplate(definition);
       await acpDefinitions().save(definition, id || undefined);
     }
-    return turboStreamResponse(turboStream("replace", sectionId, await renderAcpSettings(remove ? "ACP definition removed." : "ACP definition saved.")));
+    return turboStreamResponse(turboStream("replace", panelId, await renderAcpSettings(remove ? "ACP definition removed." : "ACP definition saved.")));
   },
 };
 
