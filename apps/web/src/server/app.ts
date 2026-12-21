@@ -27,7 +27,7 @@ import { panelHtml } from "@kintsugi/design-system/panel";
 import { Icons } from "@kintsugi/design-system/icons";
 import { warningBannerHtml } from "@kintsugi/design-system/warning-banner";
 import { parseModelRef, renderModelsDialog } from "@kintsugi/llm/server";
-import { workspacePageTitle } from "../page-title.ts";
+import { sectionPageTitle, settingsPageTitle, workspacePageTitle, workViewPageTitle } from "../page-title.ts";
 import { getWorkspaceTemplateConfiguration, isGitWorkspaceTemplateInit, workspaceTemplateIdFromInit, workspaceTemplateIdOfInit, isSshAuthenticationFailure, listWorkspaceTemplates, sshHostTrustFailure, scanSshHost, trustScannedSshHost, workspaceSshTrustRequests, onWorkspaceSshTrustChanged, decideWorkspaceSshTrust, cancelWorkspaceSshTrust, workspaceInitFromTemplate, type WorkspaceTemplateConfiguration, type WorkspaceTemplateSummary } from "@kintsugi/workspace-templates";
 import { validDraftId } from "@kintsugi/prompt/server";
 import {
@@ -74,7 +74,7 @@ import { handleOnboardingRequest, renderOnboardingDialog } from "./onboarding/ro
 import { kintsugiOpenApi } from "./openapi.ts";
 import { createPageLayout } from "./page-layout.ts";
 import { createWorkspaceTemplateRoutes, type WorkspaceTemplateEditorOptions } from "./workspace-template-routes.ts";
-import { appSettingsFrameId, renderDeveloperToolsSettings, renderAppSettings } from "./settings/page.ts";
+import { appSettingsFrameId, renderDeveloperToolsSettings, renderAppSettings, settingsSectionTitle } from "./settings/page.ts";
 import { handleSettingsRequest } from "./settings/routes.ts";
 import { themeRegionHtml, themeRegionId } from "./settings/theme.ts";
 import { parseCloseWorkViewRequest, parseReorderWorkViewRequest } from "./work-view-api.ts";
@@ -670,7 +670,12 @@ export function createWebApp(deps: WebAppDeps): WebApp {
 
   async function surfacePage(surface: ShellSurface): Promise<Response> {
     const selected = registry.list().find((entry) => !entry.parked);
-    return response(layout(await renderWorkspaceShell(selected?.id, surface)));
+    const title = surface.kind === "settings" ? surface.section === "host" ? sectionPageTitle("Host") : settingsPageTitle(settingsSectionTitle(surface.developerTools ? "developer-tools" : surface.section))
+      : surface.kind === "models" ? sectionPageTitle("Models")
+      : surface.kind === "new-workspace" ? sectionPageTitle("New workspace")
+      : surface.kind === "template-settings" || surface.kind === "workspace-template-editor" ? sectionPageTitle("Workspace template")
+      : sectionPageTitle();
+    return response(layout(await renderWorkspaceShell(selected?.id, surface), title));
   }
 
   function requireWorkspace(id: string): WorkspaceEntry {
@@ -732,7 +737,21 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     const entry = requireWorkspace(id);
     if (entry.parked) return Response.redirect(new URL("/", request.url).toString(), 302);
     const params = new URL(request.url).searchParams;
-    return response(layout(await renderWorkspaceShell(id, undefined, { agent: params.get("agent") ?? undefined, workView: params.get("workView") ?? undefined }), workspacePageTitle(workspaceTitle(entry))));
+    const agent = params.get("agent") ?? undefined;
+    const workView = params.get("workView") ?? undefined;
+    let title = workspacePageTitle(workspaceTitle(entry));
+    // Only use App-owned metadata here. Never wait on the Workspace or render an Agent to obtain a title.
+    if (entry.phase.kind === "runningPhase") {
+      try {
+        const views = workView ? await presentationStore.listWorkViews(id) : [];
+        if (workView && views.some(view => workViewKey(view.reference) === workView)) title = workViewPageTitle(workView);
+        else {
+          const tabs = await agentTabs.list({ workspaceId: id });
+          title = workspacePageTitle(workspaceTitle(entry), (tabs.find(tab => tab.id === agent) ?? tabs[0])?.title);
+        }
+      } catch { /* Keep the Workspace title while unavailable metadata recovers. */ }
+    }
+    return response(layout(await renderWorkspaceShell(id, undefined, { agent, workView }), title));
   }
 
   // ---------------------------------------------------------------------------
@@ -1330,7 +1349,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     const status = httpErrorStatus(error);
     const message = error.message;
     const backLink = actionLinkHtml({ href: "/", variant: "secondary", content: { kind: "caption", caption: "Back home" } });
-    return response(layout(`<div class="app no-sidebar"><div class="main"><header class="header"><h1>Error</h1></header><div class="body"><p>${escapeHtml(message)}</p><p>${backLink}</p></div></div></div>`), { status });
+    return response(layout(`<div class="app no-sidebar" data-title-section="Error"><div class="main"><header class="header"><h1>Error</h1></header><div class="body"><p>${escapeHtml(message)}</p><p>${backLink}</p></div></div></div>`, sectionPageTitle("Error")), { status });
   }
 
   async function route(request: Request): Promise<Response> {

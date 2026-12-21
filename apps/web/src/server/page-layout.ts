@@ -1,4 +1,5 @@
-import { kintsugiName, escapeHtml, type WorkspaceModule } from "@kintsugi/shared";
+import { sectionPageTitle } from "../page-title.ts";
+import { escapeHtml, type WorkspaceModule } from "@kintsugi/shared";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { kintsugiThemes, readThemeSetting, themeColorScheme, themeColorSchemeMetaHtml } from "@kintsugi/shared/theme";
@@ -41,7 +42,7 @@ export function createPageLayout(options: { devReload?: boolean; workspaceModule
     return [...styles].map((path) => `<link rel="stylesheet" href="${assetPath(path)}">`).join("\n");
   }
 
-  return (body, title = kintsugiName) => {
+  return (body, title = sectionPageTitle()) => {
     if (options.devReload) cachedAssetManifest = loadAssetManifest();
     const pageId = randomUUID();
     const theme = readThemeSetting();

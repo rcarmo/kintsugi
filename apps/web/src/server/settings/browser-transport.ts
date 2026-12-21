@@ -14,7 +14,7 @@ export function renderBrowserTransportSettings(request: Request): string {
     options: [{ value: "websocket", label: "WebSocket" }, { value: "sse", label: "SSE" }],
   });
   const retry = buttonHtml({ type: "button", variant: "secondary", content: { kind: "caption", caption: "Retry live connection" }, attributesHtml: 'data-action="cable-shell#retry"' });
-  return `<section class="settings-sec" id="settings-sec-${browserTransportSectionId}"><h2>Browser connection</h2>
+  return `<section class="settings-sec" data-settings-section-title="Browser connection" id="settings-sec-${browserTransportSectionId}"><h2>Browser connection</h2>
     <div class="browser-transport-status"><p role="status">Live updates are paused. You can retry without switching transports.</p>${retry}</div>
     <p>Use SSE if WebSockets cannot connect, for example on iOS with a self-signed certificate. HTTPS still needs to be accepted by your browser.</p>
     ${toggle}<p>Saved for this browser. Switching reloads the page; Agents keep running.</p></section>`;

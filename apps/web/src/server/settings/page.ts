@@ -106,6 +106,14 @@ for (const module of workspaceModules) {
 export const appSettingsFrameId = "app_settings_frame";
 
 const disclosureSections = new Set(["commit-identity", "git-hosting", "mcp", "theme", "credentials", "network", "workspace-resources", "models", "telemetry", "token-optimizer", "acp-agent", globalWorkspaceSettingsSectionId, "host", "developer-tools"]);
+const sectionTitles = new Map([
+  [browserTransportSectionId, "Browser connection"], ["url", "Kintsugi URL"], ["developer-tools", "Developer tools"],
+  ["git-identity", "Git"], ["commit-identity", "Git"], ["git-hosting", "Git"],
+  [globalWorkspaceSettingsSectionId, "Global workspace settings"],
+]);
+export function settingsSectionTitle(id?: string): string | undefined {
+  return id ? sectionTitles.get(id) ?? listSettingsContributions().find(section => section.id === id)?.label : undefined;
+}
 const sectionFrameId = (id: string) => `app_settings_section_${id}`;
 
 function renderSection(section: SettingsContribution, focus: string | null): Promise<string> {
@@ -113,13 +121,13 @@ function renderSection(section: SettingsContribution, focus: string | null): Pro
 }
 
 async function renderSettingsSectionFrame(id: string, request: Request): Promise<string> {
-  if (id === browserTransportSectionId) return `<turbo-frame class="app-settings-section-frame" id="${sectionFrameId(id)}">${renderBrowserTransportSettings(request)}</turbo-frame>`;
+  if (id === browserTransportSectionId) return `<turbo-frame class="app-settings-section-frame" id="${sectionFrameId(id)}" data-settings-section-title="${escapeHtml(settingsSectionTitle(id) ?? "")}">${renderBrowserTransportSettings(request)}</turbo-frame>`;
   const section = listSettingsContributions().find(contribution => contribution.id === id);
   if (!section && id !== "developer-tools") throw invalidArguments(`settings section not found: ${id}`);
   const content = id === "developer-tools"
     ? `${await renderDeveloperTools()}${actionLinkHtml({ href: "/design-system-catalogue.html", variant: "secondary", content: { kind: "caption", caption: "Design system catalogue" }, attributesHtml: 'data-turbo="false"' })}${renderBuildIdentity()}`
     : await renderSection(section!, new URL(request.url).searchParams.get("focus"));
-  return `<turbo-frame class="app-settings-section-frame" id="${sectionFrameId(id)}">${disclosureSections.has(id) ? `<div class="app-settings-expanded">${content}</div>` : content}</turbo-frame>`;
+  return `<turbo-frame class="app-settings-section-frame" id="${sectionFrameId(id)}" data-settings-section-title="${escapeHtml(settingsSectionTitle(id) ?? "")}">${disclosureSections.has(id) ? `<div class="app-settings-expanded">${content}</div>` : content}</turbo-frame>`;
 }
 
 export async function renderSettingsFrame(request: Request, sectionId?: string): Promise<string> {
@@ -129,16 +137,16 @@ export async function renderSettingsFrame(request: Request, sectionId?: string):
   // Opening the panel never waits for a contribution's I/O. Each section owns its request.
   const inline = new Map(contributions
     .filter(contribution => !disclosureSections.has(contribution.id))
-    .map(({ id, label }) => [id, `<turbo-frame class="app-settings-section-frame" id="${sectionFrameId(id)}" src="/settings/sections/${id}"><section class="settings-sec" id="settings-sec-${id}"><span role="status">Loading ${escapeHtml(label)}…</span></section></turbo-frame>`]));
+    .map(({ id, label }) => [id, `<turbo-frame class="app-settings-section-frame" id="${sectionFrameId(id)}" data-settings-section-title="${escapeHtml(settingsSectionTitle(id) ?? "")}" src="/settings/sections/${id}"><section class="settings-sec" id="settings-sec-${id}"><span role="status">Loading ${escapeHtml(label)}…</span></section></turbo-frame>`]));
   const take = (...ids: string[]) => ids.map(id => { const html = inline.get(id) ?? ""; inline.delete(id); return html; }).join("");
   const disclosure = (id: string, label: string) => disclosureHtml({
-    element: { id: `settings-sec-${id}`, attributesHtml: id === "developer-tools" ? 'hidden data-app-settings-target="developer"' : undefined }, open: sectionId === id,
+    element: { id: `settings-sec-${id}`, attributesHtml: `data-settings-section-title="${escapeHtml(settingsSectionTitle(id) ?? label)}"${id === "developer-tools" ? ' hidden data-app-settings-target="developer"' : ""}` }, open: sectionId === id,
     summary: {
       kind: id === "models" ? "multiline" : "compact",
       label: { kind: "text", text: label },
       trailingHtml: id === "models" ? popularProviderIds.map(provider => providerBadgeHtml(provider, provider, "settings-provider-icon")).join("") : undefined,
     },
-    bodyHtml: `${id === "git-hosting" ? `<div class="app-settings-expanded"><turbo-frame class="app-settings-section-frame" id="${sectionFrameId("commit-identity")}" src="/settings/sections/commit-identity" loading="lazy"><span role="status">Loading…</span></turbo-frame>` : ""}<turbo-frame class="app-settings-section-frame" id="${sectionFrameId(id)}" src="/settings/sections/${id}${sectionId === id && focus ? `?focus=${encodeURIComponent(focus)}` : ""}" loading="lazy"><span role="status">Loading…</span></turbo-frame>${id === "git-hosting" ? "</div>" : ""}`,
+    bodyHtml: `${id === "git-hosting" ? `<div class="app-settings-expanded"><turbo-frame class="app-settings-section-frame" id="${sectionFrameId("commit-identity")}" src="/settings/sections/commit-identity" loading="lazy"><span role="status">Loading…</span></turbo-frame>` : ""}<turbo-frame class="app-settings-section-frame" id="${sectionFrameId(id)}" data-settings-section-title="${escapeHtml(settingsSectionTitle(id) ?? "")}" src="/settings/sections/${id}${sectionId === id && focus ? `?focus=${encodeURIComponent(focus)}` : ""}" loading="lazy"><span role="status">Loading…</span></turbo-frame>${id === "git-hosting" ? "</div>" : ""}`,
   });
   const versionFooter = `<footer class="app-settings-version" aria-label="Kintsugi version">${escapeHtml(kintsugiVersion)}</footer>`;
   // The recovery destination loads no other sections: hung section requests
@@ -153,7 +161,7 @@ export async function renderSettingsFrame(request: Request, sectionId?: string):
     <div class="app-settings-disclosures">${disclosure("theme", "Theme")}${disclosure("git-hosting", "Git")}${disclosure("credentials", "Credentials")}${disclosure("network", "Network")}${disclosure("workspace-resources", "Workspace resources")}${disclosure("models", "Models")}${disclosure(globalWorkspaceSettingsSectionId, "Global workspace settings that apply to all new workspaces")}${disclosure("telemetry", "Token telemetry")}${disclosure("token-optimizer", "Token optimizer")}${disclosure("mcp", "MCP servers")}${disclosure("acp-agent", "ACP agents")}${disclosure("host", "Host")}${disclosure("developer-tools", "Developer tools")}</div>
   </div>${versionFooter}`;
   const header = `<h1 class="panel__title" tabindex="-1" data-app-settings-heading>${Icons.Settings}<span>Settings</span></h1>${buttonHtml({ type: "button", variant: "secondary", content: { kind: "icon-only", iconHtml: Icons.Close, label: "Close settings" }, attributesHtml: 'data-action="app-settings#close"' })}`;
-  return `<turbo-frame id="${appSettingsFrameId}" data-app-settings-target="frame">${panelHtml({ element: { tag: "section", attributesHtml: 'aria-label="Settings"' }, headerHtml: header, bodyHtml: `<div class="template-settings-content app-settings-content"${sectionId ? ` data-app-settings-anchor="settings-sec-${escapeHtml(sectionId)}"` : ""} data-app-settings-location="/settings${sectionId ? `?section=${encodeURIComponent(sectionId)}` : ""}">${content}</div>`, bodyLayout: "full-bleed", bodyOverflow: "scroll" })}</turbo-frame>`;
+  return `<turbo-frame id="${appSettingsFrameId}" data-app-settings-target="frame">${panelHtml({ element: { tag: "section", attributesHtml: 'aria-label="Settings"' }, headerHtml: header, bodyHtml: `<div class="template-settings-content app-settings-content" data-app-settings-title="${escapeHtml(settingsSectionTitle(sectionId) ?? "")}"${sectionId ? ` data-app-settings-anchor="settings-sec-${escapeHtml(sectionId)}"` : ""} data-app-settings-location="/settings${sectionId ? `?section=${encodeURIComponent(sectionId)}` : ""}">${content}</div>`, bodyLayout: "full-bleed", bodyOverflow: "scroll" })}</turbo-frame>`;
 }
 
 export async function renderAppSettings(request: Request, sectionId?: string): Promise<string> {

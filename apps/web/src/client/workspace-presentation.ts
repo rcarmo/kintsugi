@@ -135,17 +135,23 @@ export function createWorkspacePresentationController(
       this.visiblePanes().forEach((pane) => this.emitHidden(pane));
     }
 
+    private titleDestination(pane: "agent" | "work"): void {
+      this.element.dispatchEvent(new CustomEvent("kintsugi:title-destination", { bubbles: true, detail: pane }));
+    }
+
     selectAgent(event: Event): void {
       // SAFETY: The server-rendered DOM and connected controller contract establish this element shape.
       const id = (event.currentTarget as HTMLElement).dataset.agentId;
       if (!id) return;
       this.state.activeAgentId = id;
+      this.titleDestination("agent");
       this.state.phoneDestination = "agents";
       this.persistAndApply();
     }
 
     selectAgentById(agentId: string): void {
       this.state.activeAgentId = agentId;
+      this.titleDestination("agent");
       this.state.phoneDestination = "agents";
       this.persistAndApply();
     }
@@ -260,6 +266,7 @@ export function createWorkspacePresentationController(
       if (!destination) return;
       this.selectWorkspaceMobileDestination();
       this.state.phoneDestination = destination;
+      this.titleDestination(destination.startsWith("work:") ? "work" : "agent");
       if (destination.startsWith("work:")) {
         this.state.activeWorkViewKey = destination.slice(5);
         this.state.workPaneVisible = true;
@@ -343,6 +350,7 @@ export function createWorkspacePresentationController(
     private activateWorkView(key: string, contextual: boolean): void {
       this.selectWorkspaceMobileDestination();
       this.selectWorkViewState(key, contextual);
+      this.titleDestination("work");
       this.persistAndApply({ focus: true });
     }
 
