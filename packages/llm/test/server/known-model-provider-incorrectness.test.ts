@@ -13,9 +13,10 @@ async function fixture() {
 test("OpenAI API keys retain the full catalogue and its cheapest model", async () => {
   const { credentials, runtime } = await fixture();
   await credentials.modify("openai", async () => ({ type: "api_key", key: "sk-test" }));
-  expect(await availableProviderModels(runtime, "openai")).toEqual(await runtime.getAvailable("openai"));
-  expect((await availableProviderModels(runtime, "openai")).some((model) => model.id === "gpt-5.3-codex")).toBe(true);
-  expect((await cheapestAvailableProviderModel(runtime, "openai"))!.id).toBe("gpt-5-nano");
+  const available = await availableProviderModels(runtime, "openai");
+  expect(available).toEqual(await runtime.getAvailable("openai"));
+  expect(available.some((model) => model.id === "gpt-5.3-codex")).toBe(true);
+  expect((await cheapestAvailableProviderModel(runtime, "openai"))?.cost.input).toBe(Math.min(...available.map(model => model.cost.input)));
 });
 
 test("ChatGPT sign-in excludes API-only models without switching providers", async () => {
@@ -27,15 +28,16 @@ test("ChatGPT sign-in excludes API-only models without switching providers", asy
   expect(available.some((model) => model.id === "gpt-5.6-luna")).toBe(true);
   expect(available.every((model) => model.provider === "openai")).toBe(true);
   const cheapest = await cheapestAvailableProviderModel(runtime, "openai");
-  expect(cheapest!.id).toBe("gpt-6-luna");
+  expect(available).toContainEqual(cheapest);
+  expect(cheapest?.cost.input).toBe(Math.min(...available.map(model => model.cost.input)));
   expect(cheapest!.api).toBe("openai-responses");
   const availability = (await providerAvailability(runtime, ["openai"])).get("openai")!;
   expect(availability.connection).toBe("connected");
-  expect(availability.modelIds.has("gpt-5-nano")).toBe(false);
+  expect(availability.modelIds.has("gpt-5.3-codex")).toBe(false);
 
   // Read current authentication on every resolution, including after reconnect.
   await credentials.modify("openai", async () => ({ type: "api_key", key: "sk-test" }));
-  expect((await cheapestAvailableProviderModel(runtime, "openai"))!.id).toBe("gpt-5-nano");
+  expect((await availableProviderModels(runtime, "openai")).some(model => model.id === "gpt-5.3-codex")).toBe(true);
 });
 
 test("other providers and disconnected providers are unchanged", async () => {
@@ -50,15 +52,18 @@ test("subscription disallowlist preserves unknown models and matches exact IDs o
   const { runtime } = await fixture();
   const base = runtime.getModels("openai")[0]!;
   const models = [
-    { ...base, id: "gpt-future-model" },
-    { ...base, id: "gpt-5-nano-next" },
-    { ...base, id: "gpt-5-nano" },
-    { ...base, provider: "custom", id: "gpt-5-nano" },
+    { ...base, id: "gpt-future-model", cost:{...base.cost,input:1} },
+    { ...base, id: "gpt-5-nano-next", cost:{...base.cost,input:2} },
+    { ...base, id: "gpt-5-nano", cost:{...base.cost,input:0.1} },
+    { ...base, id: "gpt-5-nano", provider: "custom",cost:{...base.cost,input:3} },
   ];
   const subscription = {
     getAvailable: async () => models,
     checkAuth: async () => ({ type: "oauth" as const, source: "OAuth" }),
   };
   expect(await availableProviderModels(subscription)).toEqual([models[0]!, models[1]!, models[3]!]);
-  expect(await availableProviderModels({ ...subscription, checkAuth: async () => ({ type: "api_key" as const, source: "API key" }) })).toEqual(models);
+  const apiKey = { ...subscription, checkAuth: async () => ({ type: "api_key" as const, source: "API key" }) };
+  expect(await availableProviderModels(apiKey)).toEqual(models);
+  expect(await cheapestAvailableProviderModel(subscription,"openai")).toEqual(models[0]);
+  expect(await cheapestAvailableProviderModel(apiKey,"openai")).toEqual(models[2]);
 });
