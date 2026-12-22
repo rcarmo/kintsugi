@@ -7,4 +7,29 @@ if [ -z "$browser" ]; then
   exit 127
 fi
 
+# Chromium uses NSS rather than the system bundle for private trust anchors.
+# Only import the single read-only CA mounted by Kintsugi's egress proxy.
+ca=/run/kintsugi-mitm-ca.crt
+nssdb="${XDG_DATA_HOME:-$HOME/.local/share}/pki/nssdb"
+if [ -d "$HOME/.pki/nssdb" ]; then nssdb="$HOME/.pki/nssdb"; fi
+nickname=kintsugi-mitm-ca
+if [ -e "$ca" ] || [ -f "$nssdb/cert9.db" ]; then
+  (
+    umask 077
+    mkdir -p "$nssdb"
+    exec 9>"$nssdb/.kintsugi-ca.lock"
+    flock -x 9
+    db="sql:$nssdb"
+    if [ ! -f "$nssdb/cert9.db" ]; then certutil -d "$db" -N --empty-password; fi
+    fingerprint=""
+    if [ -e "$ca" ]; then fingerprint=$(openssl x509 -in "$ca" -noout -fingerprint -sha256); fi
+    if installed=$(certutil -d "$db" -L -n "$nickname" -a 2>/dev/null); then
+      current=$(printf '%s\n' "$installed" | openssl x509 -noout -fingerprint -sha256)
+      if [ "$current" = "$fingerprint" ]; then exit 0; fi
+      certutil -d "$db" -D -n "$nickname"
+    fi
+    if [ -n "$fingerprint" ]; then certutil -d "$db" -A -n "$nickname" -t 'C,,' -i "$ca"; fi
+  )
+fi
+
 exec "$browser" "$@"

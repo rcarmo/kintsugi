@@ -40,7 +40,9 @@ export async function workspaceHomeMounts(workspaceId: string): Promise<Workspac
   await ensureSharedHome();
   const runtime = getKintsugiRuntimeContext();
   const mounts: WorkspaceDockerMount[] = [{ type: "bind", source: dockerHostKintsugiDataPath(runtime, "home"), target: "/home/agent" }];
-  for (const path of [".local/share", ".local/state", ".cache"]) {
+  // Chromium uses .local/share for NSS on newer installations and .pki for
+  // legacy profiles. Neither certificate store should be shared by workspaces.
+  for (const path of [".local/share", ".local/state", ".cache", ".pki"]) {
     // Pre-create mountpoints as the host user, not as Docker's root user.
     await mkdir(kintsugiDataPath(runtime, "home", path), { recursive: true });
     await mkdir(kintsugiDataPath(runtime, "workspaces", workspaceId, "home-local", path), { recursive: true, mode: 0o700 });

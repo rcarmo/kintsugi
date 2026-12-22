@@ -18,6 +18,7 @@
       "iputils-ping",
       "jq",
       "less",
+      "libnss3-tools",
       "locales",
       "lsof",
       "nano",
