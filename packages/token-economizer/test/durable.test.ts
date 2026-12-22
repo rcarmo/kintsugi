@@ -186,9 +186,9 @@ for(const kind of ["memory","sqlite"] as const)test(`automatic ${kind} publicati
  expect(sessions[sessionKey(f.host("suppressed").scope,"suppressed")].section).toBe("");expect(sessions[sessionKey(other.scope,"other")].section).toBe("");
 });
 
-test("reconciled uncertain proposer replies get the same validation, redaction and accounting as live replies",async()=>{
+test("reconciled uncertain proposer replies are validated and accounted without retaining invalid output",async()=>{
  const f=await setup("sqlite",async()=>{throw Error("reply lost");});const queued=await f.queue.enqueue(f.root.id,{id:"reconcile-facts",purpose:"proposer",model:reply.model,prompt:"bounded",maxOutputTokens:1024,deadlineMs:1000},{sessionKey:"session",account:"account",runId:null,revision:"1",digest:"digest",estimatedMaximumCost:null});
  await f.harness.waitForTask(queued.job!.taskId!,context);expect((await f.harness.snapshot(JobsDoc,context))!.jobs["reconcile-facts"].status).toBe("unknown");
  await f.queue.reconcile("reconcile-facts",{...reply,text:"password=synthetic-sensitive-value"});const state=(await f.harness.snapshot(JobsDoc,context))!;
- expect(state.jobs["reconcile-facts"].status).toBe("failed");expect(state.jobs["reconcile-facts"].result!.text).toContain("[REDACTED]");expect(JSON.stringify(state)).not.toContain("synthetic-sensitive-value");expect(state.budget.ledger.filter(r=>r.id==="reconcile-facts")).toHaveLength(1);expect(state.budget.ledger.at(-1)?.cost).toBe(reply.cost);
+ expect(state.jobs["reconcile-facts"].status).toBe("failed");expect(state.jobs["reconcile-facts"].result!.text).toBe("");expect(state.jobs["reconcile-facts"].error).toStartWith("Invalid fact proposal:");expect(JSON.stringify(state)).not.toContain("synthetic-sensitive-value");expect(state.budget.ledger.filter(r=>r.id==="reconcile-facts")).toHaveLength(1);expect(state.budget.ledger.at(-1)?.cost).toBe(reply.cost);
 });
