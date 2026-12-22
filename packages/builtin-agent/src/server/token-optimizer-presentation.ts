@@ -5,7 +5,6 @@ import { isJsonObject, type JsonObject } from "@kintsugi/core";
 import { escapeHtml } from "@kintsugi/shared";
 import { disclosureHtml } from "@kintsugi/design-system/disclosure";
 import type { AgentToolPresentation } from "@kintsugi/agent/server";
-import { codeBlockHtml } from "@kintsugi/agent/server/render-markup";
 import { readableRawRegion } from "@kintsugi/agent/server/render-tool";
 import { formatCost, formatDuration, formatTokens, type ToolView } from "@kintsugi/agent/server/transcript";
 import type { AgentRenderContext } from "@kintsugi/agent/server/render-context";
@@ -75,6 +74,7 @@ function newFacts(output:JsonObject|undefined):Fact[] {
 }
 /** The model's reply, parsed for the operations whose output has a known shape. */
 function parsedReply(output:JsonObject|undefined):JsonValue|undefined {
+  if (output?.decision !== undefined) return output.decision;
   const reply = text(output?.result);if (!reply) return undefined;
   const json = reply.match(/\{[\s\S]*\}/)?.[0];if (!json) return undefined;
   try {const value:JsonValue = JSON.parse(json);return value;} catch {return undefined;}
@@ -170,7 +170,7 @@ function modelRows(operation:OptimizerOperation,input:JsonObject|undefined,outpu
   const reply = parsedReply(output), replyObject = object(reply);
   if (operation.status === "complete") {
     let result = "";
-    if (operation.name === "optimizer.proposer") {
+    if (operation.name === "optimizer.proposer" && output?.decision === undefined) {
       const claims = list(replyObject?.facts).flatMap(item => text(object(item)?.claim) ?? text(object(item)?.id) ?? []);
       result = claims.length ? bullets(claims.map(escapeHtml)) : para("No new facts suggested.");
     } else if (operation.name === "optimizer.loop-judge" && replyObject) {
@@ -184,8 +184,6 @@ function modelRows(operation:OptimizerOperation,input:JsonObject|undefined,outpu
       const label = text(replyObject.label), probabilities = object(replyObject.probabilities), score = label ? count(probabilities?.[label]) : undefined;
       result = para(label ? `${label}${score === undefined ? "" : ` (${Math.round(score*100)}%)`}` : "Unsure.");
     }
-    const reply = text(output?.result);
-    if (!result && reply) result = `<p class="token-optimizer-op__quote">${escapeHtml(reply.slice(0,2000))}</p>`;
     if (result) rows.push({label:"Result",html:result});
   }
   const usage = object(output?.usage), parts:string[] = [];
@@ -196,8 +194,6 @@ function modelRows(operation:OptimizerOperation,input:JsonObject|undefined,outpu
 
   if (parts.length) rows.push({label:"Usage",html:para(parts.join(" · "))});
   else if (operation.status === "unknown") rows.push({label:"Usage",html:para("Unknown: a restart interrupted the call. It wasn’t retried.")});
-  const prompt = text(input?.prompt);
-  if (prompt) rows.push({label:"Sent",html:folded("Prompt",codeBlockHtml(prompt,undefined,"agent-tool-code"))});
   return rows;
 }
 

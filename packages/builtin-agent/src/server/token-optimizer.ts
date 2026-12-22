@@ -216,8 +216,10 @@ export function createNativeTokenOptimizer(options:{workspaceId:string;harness:(
     scope:outputScope,mark:id => captureMark(options.harness(),id,context),store:outputStore,readSaved:options.readSavedOutput ?? (path => readSavedWorkspaceOutput(options.workspaceId,path)),
     summarize:(id,input,timeoutMs) => optimizer.summarizeOutput(id,input,timeoutMs),
   });
-  let pruneTimer:ReturnType<typeof setInterval>|undefined,pruning:Promise<number>|undefined;
-  const pruneOutputs = () => pruning ??= outputStore.prune().catch(error=>{console.error("Could not prune stored tool outputs",error);return 0;}).finally(()=>{pruning=undefined;});
+  let pruneTimer:ReturnType<typeof setInterval>|undefined,pruning:Promise<void>|undefined;
+  const prune = () => pruning ??= Promise.allSettled([outputStore.prune(),optimizer.purge()]).then(results => {
+    for (const result of results) if (result.status === "rejected") console.error("Could not prune Token Optimizer storage",result.reason);
+  }).finally(()=>{pruning=undefined;});
   const goalExtension = createOptimizerGoalsExtension({harness:options.harness,host:domain.session,policy:host => options.configuration.policy(options.workspaceId,actor(host)),drained:optimizer.drained,goal:goalFor,plan:planFor});
   optimizer.extension = {...optimizer.extension,tools:[...optimizer.extension.tools ?? [],...createToolOutputTools(outputStore,outputScope)],hooks:[...optimizer.extension.hooks ?? [],...outputExtension.hooks ?? [],...goalExtension.hooks ?? []]};
   async function start(conversation:Conversation,record:Pick<DurableAgentRecord,"agentId"|"parentId"|"readOnly"|"oneShotCallId">,event:"startup"|"new"|"resume"|"fork" = "startup",parentGroup?:string) {
@@ -277,7 +279,7 @@ export function createNativeTokenOptimizer(options:{workspaceId:string;harness:(
       detached = false;
       maintenance = (await options.harness().root(context)).id;await optimizer.attach();
       // Expired outputs are never returned; this also removes them while nobody is using the workspace.
-      await pruneOutputs();clearInterval(pruneTimer);pruneTimer = setInterval(pruneOutputs,3_600_000);pruneTimer.unref?.();
+      await prune();clearInterval(pruneTimer);pruneTimer = setInterval(prune,900_000);pruneTimer.unref?.();
       const catalogue = await options.harness().snapshot(WorkspaceAgents,context), gates = await options.harness().snapshot(WorkspaceAdmission,context);
       if (!gates?.deleted) for (const record of catalogue?.agents ?? []) if (!record.readOnly && !record.parentId && !record.oneShotCallId && !gates?.closed.includes(record.durableId)) await start((await options.harness().conversation(record.durableId,context))!,record,"resume");
       stop = options.configuration.watch(async () => {await optimizer.updatePolicy(true);void refreshChips();});active.set(options.workspaceId,this);

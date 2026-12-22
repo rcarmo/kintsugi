@@ -434,10 +434,9 @@ index 047a2a4e88a1c9f9bc8b8b34fef411e8d36595a4..d6be9f139d221a44c6af6a02ee589a2f
      candidateNextId(writes) {
          let nextId = this.nextId;
 diff --git a/dist/harness/live.d.ts b/dist/harness/live.d.ts
-index d83366f..7f4d891 100644
 --- a/dist/harness/live.d.ts
 +++ b/dist/harness/live.d.ts
-@@ -63,7 +63,7 @@ export type CompactionStatus = {
+@@ -64,7 +64,7 @@
      attempt: number;
      /** Durable backoff before the next summarization attempt: scheduled `from`, due `at`, as `generation.retry`. */
      retry?: {
@@ -446,21 +445,11 @@ index d83366f..7f4d891 100644
          at: number;
          error: string;
      };
-@@ -155,7 +155,7 @@ export type LiveState = {
-          * that joins during it can show how much of it has passed.
-          */
-         retry?: {
--            from: number;
-+            from?: number;
-             at: number;
-             error: string;
-         };
 diff --git a/dist/harness/live.js b/dist/harness/live.js
-index e0443c7..1cbd5d2 100644
 --- a/dist/harness/live.js
 +++ b/dist/harness/live.js
-@@ -2,14 +2,15 @@ import { defineDoc } from "../documents.js";
- import { convertPartial } from "./generation.js";
+@@ -3,14 +3,15 @@
+ import { conversationTail, noteRunEnd } from "./run-ends.js";
  export const LiveDoc = defineDoc({
      kind: "pi.live",
 -    version: 4,
@@ -477,7 +466,7 @@ index e0443c7..1cbd5d2 100644
      // retry backoff without its start `from`: a pending one gets `from = at`, a backoff of unknown length shown as due.
      migrate: (value) => {
          const live = value;
-@@ -37,7 +38,7 @@ export const LiveDoc = defineDoc({
+@@ -38,7 +39,7 @@
  function renameReason(value) {
      return Object.fromEntries(Object.entries(value).map(([key, field]) => [key === "reason" ? "trigger" : key, field]));
  }

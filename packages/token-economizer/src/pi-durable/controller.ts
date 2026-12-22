@@ -97,6 +97,11 @@ export function createTokenEconomizer(options:TokenEconomizerOptions) {
       const guard = detach(run.guard), knowledge = await tx.doc(KnowledgeDoc,scopeKey(host.scope),host.scope);
       if (observing(policy) && !host.parent) knowledge.envelope = recordTurn(detach(knowledge.envelope),guard.cum_turns,resolvedProxy(guard,normal),spiralSnapshot(guard.whole));
       run.closed = true;run.guard.held = null;
+      run.guard.judge_pending = null;run.guard.nudge_ready = null;
+      run.guard.window = [];run.guard.seen = [];run.guard.exactSignatures = [];
+      for (const spiral of [run.guard.st,run.guard.whole]) {
+        spiral.edit_counts = {};spiral.edit_order = [];spiral.fail_sigs = {};spiral.recent = [];
+      }
       for (const decision of run.decisions) if (["proposed","queued"].includes(decision.status)) {
         const queued = decision.status === "queued";decision.status = "undelivered";
         if (queued) await reportDecision(tx,host,decision);
@@ -184,7 +189,7 @@ export function createTokenEconomizer(options:TokenEconomizerOptions) {
         // A cache entry for another goal or admitted input cannot supply a goal verdict.
         const goalStamp = stamp(folded.state);
         const cacheIdentity = {...reuseInput,goalStamp};
-        const job:GuardJob = {effect:folded.judge,host,sessionKey:key,model,writerModel:modelFor(policy,"writer"),classifier,threshold:thresholds.judge_confidence,template:policy.savers.templates,status:"queued",result:null,features:features?.kind === "features" ? features.values : null,revision:fingerprint(JSON.stringify(policy)),artifactId:classifiers.loop?.identity.id ?? null,sampleId,reuse:policy.savers.reuse ? {key:reuseKey(cacheIdentity),canonical:JSON.stringify([cacheIdentity,folded.state.window])} : null,compactFull:folded.judge.digest !== fullDigest ? fullDigest : null};
+        const job:GuardJob = {effect:folded.judge,host,sessionKey:key,model,writerModel:modelFor(policy,"writer"),classifier,threshold:thresholds.judge_confidence,template:policy.savers.templates,status:"queued",result:null,features:features?.kind === "features" ? features.values : null,revision:fingerprint(JSON.stringify(policy)),artifactId:classifiers.loop?.identity.id ?? null,sampleId,reuse:policy.savers.reuse ? {key:reuseKey(cacheIdentity),canonical:fingerprint(JSON.stringify([cacheIdentity,folded.state.window]))} : null,compactFull:folded.judge.digest !== fullDigest ? fullDigest : null};
         if (currentGoal && goalStamp && goal) {job.goal = currentGoal;job.goalStamp = goalStamp;job.planTask = goal.task;}
         const sample:Sample = {id:sampleId,recordId:folded.judge.id,scope:scopeKey(host.scope),group:host.classificationGroup,sessionId:host.id,at:clock(),kind:"loop",tool:null,features:job.features ?? [],tokens:[],label:null,reviewed:false,source:"reference",complete:job.features !== null && catalogue.complete,eligible:true,uniform:true,featureVersion:loopFeatureVersion,labelPolicy:`reference-loop-v1:${thresholds.judge_confidence}`,catalogueRevision:catalogue.revision,environmentRevision:host.environmentRevision,teacher:model,classifier:null,textScore:null};
         if (!await pipeline.schedule(tx,job,sample)) run.guard!.judge_pending = null;
@@ -202,6 +207,7 @@ export function createTokenEconomizer(options:TokenEconomizerOptions) {
   const extension = defineExtension({name:"token-economizer",tasks:[...queue.extension.tasks ?? [],...lifecycle.extension.tasks ?? [],...pipeline.extension.tasks ?? [],...publication.extension.tasks ?? [],...training.extension.tasks ?? []],hooks:[...recorder.extension.hooks ?? [],...facts.hooks],sections:facts.sections});
   return {
     extension,
+    async purge() {await queue.purge();await recorder.purge();await pipeline.purge();},
     async attach() {
       const sessions = await options.harness().snapshot(SessionsDoc,BACKGROUND_CONTEXT);
       for (const host of Object.values(sessions?.hosts ?? {})) hosts.set(sessionKey(host.scope,host.id),host);
@@ -242,11 +248,11 @@ export function createTokenEconomizer(options:TokenEconomizerOptions) {
       const choices = await taskJudge(host,task,catalogue,knowledge.tools.applied,knowledge.tools.used,knowledge.tools.kept,attachments,requestId,isCurrent,stage.expiresAt);
       const current = await options.domain.catalogue(host), mask = unionExclusions(knowledge.tools.applied,choices,current.tools,knowledge.tools.used,knowledge.tools.kept);
       if (!await isCurrent()) {
-        await options.harness().commit(async tx => options.onOperation?.(tx,host.conversationId,{id:operationId,name:"optimizer.prepare-tools",status:"failed",startedAt,at:clock(),input:{task,attachments},output:{error:"Task preparation expired; no tool changes applied"}}),BACKGROUND_CONTEXT);
+        await options.harness().commit(async tx => options.onOperation?.(tx,host.conversationId,{id:operationId,name:"optimizer.prepare-tools",status:"failed",startedAt,at:clock(),input:{},output:{error:"Task preparation expired; no tool changes applied"}}),BACKGROUND_CONTEXT);
         throw new Error("Task preparation expired; retry at an idle boundary");
       }
       if (emitting(policyFor(key))) {await options.domain.setTools(host,mask,stage.expiresAt);await options.harness().commit(async tx => {(await tx.doc(SessionsDoc)).sessions[key].frozenMask = mask;},BACKGROUND_CONTEXT);}
-      if (options.onOperation && Object.keys(choices).length) await options.harness().commit(async tx => options.onOperation?.(tx,host.conversationId,{id:operationId,name:"optimizer.prepare-tools",status:"complete",startedAt,at:clock(),input:{task,attachments,mode:policyFor(key).mode},output:{decisions:choices,hidden:mask,applied:emitting(policyFor(key))}}),BACKGROUND_CONTEXT);
+      if (options.onOperation && Object.keys(choices).length) await options.harness().commit(async tx => options.onOperation?.(tx,host.conversationId,{id:operationId,name:"optimizer.prepare-tools",status:"complete",startedAt,at:clock(),input:{mode:policyFor(key).mode},output:{hidden:mask,applied:emitting(policyFor(key))}}),BACKGROUND_CONTEXT);
       return mask;
     },
     async status(host:HostSession) {

@@ -69,12 +69,10 @@ function endSummary(end: CallEnd): string {
 
 /** A code mode call's API, recording each call its script makes, with a line of running output as it starts and ends. */
 function recordingCalls(api: ToolExecutionApi): ToolExecutionApi {
-  type NestedOptions = {readonly key?:string;readonly progress?:boolean};
+  type NestedOptions = {readonly key?:string;readonly progress?:boolean;readonly namespace?:string};
   function executeTool(name:string,toolArgs:JsonObject,callContext:Context,options?:NestedOptions & {readonly wait?:true}):Promise<NestedToolExecutionResult>;
   function executeTool(name:string,toolArgs:JsonObject,callContext:Context,options:NestedOptions & {readonly wait:false}):Promise<NestedToolCall>;
   async function executeTool(name:string,toolArgs:JsonObject,callContext:Context,options?:NestedOptions & {readonly wait?:boolean}) {
-    // The SDK's Code Mode waits for results. A non-waiting handle must not create an unmatched transcript start.
-    if (options?.wait === false) return api.executeTool(name,toolArgs,callContext,{...options,wait:false});
     // Code mode names each call `c<VM call id>`, so a rerun after a restart reattaches to it.
     const key = options?.key;
     if (key === undefined) throw new Error("Code mode calls tools by key");
@@ -84,11 +82,16 @@ function recordingCalls(api: ToolExecutionApi): ToolExecutionApi {
     const argumentsJson = displayJson(toolArgs);
     await record(callStart(name, argumentsJson));
     api.output(`started ${key}: ${name} ${argumentsJson.slice(0, 200)}\n`);
-    const result = await api.executeTool(name,toolArgs,callContext,{...options,wait:true});
-    const end = callEnd(result);
-    await record(end);
-    api.output(`finished ${key}: ${endSummary(end)}\n`);
-    return result;
+    const nested = await api.executeTool(name,toolArgs,callContext,{...options,wait:false});
+    let completion: Promise<NestedToolExecutionResult> | undefined;
+    const result = (context: Context) => completion ??= (async () => {
+      const value = await nested.result(context);
+      const end = callEnd(value);
+      await record(end);
+      api.output(`finished ${key}: ${endSummary(end)}\n`);
+      return value;
+    })();
+    return options?.wait === false ? { taskId: nested.taskId, result } : result(callContext);
   }
   return {...api,executeTool};
 }

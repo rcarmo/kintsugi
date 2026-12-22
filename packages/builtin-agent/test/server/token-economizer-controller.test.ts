@@ -54,10 +54,12 @@ test("installed optimizer: live nested observations, isolated judge/writer, task
   await f.optimizer.prepareTools(f.host,"Read the code; no rare helper needed");
   f.faux.setResponses([fauxAssistantMessage([fauxToolCall("codemode",{code:"for(let i=0;i<45;i++) await tools.bash({command:'pytest -q'});"})],{stopReason:"toolUse"}),fauxAssistantMessage("Done"),fauxAssistantMessage("Done")]);
   await (await f.root.submit({type:"input",content:"Run tests",requestId:"active"},context)).wait(context);
+  await f.optimizer.drained();
+  expect((await f.harness.snapshot(ObservationsDoc,sessionKey(f.host.scope,f.host.id),context))?.observations).toHaveLength(45);
   await f.optimizer.sessionEnded(f.host);
   for (const row of (await f.harness.inspect(context)).tasks.filter(row => row.record.kind.startsWith("token-economizer."))) await f.harness.waitForTask(row.record.id,context);
   const status = await f.optimizer.status(f.host);
-  expect((await f.harness.snapshot(ObservationsDoc,sessionKey(f.host.scope,f.host.id),context))?.observations).toHaveLength(45);
+  expect(await f.harness.snapshot(ObservationsDoc,sessionKey(f.host.scope,f.host.id),context)).toBeUndefined();
   expect(f.calls.some(call => call.purpose === "loop-judge")).toBe(true);
   expect(f.calls.some(call => call.purpose === "writer")).toBe(true);
   expect(f.calls.some(call => call.purpose === "tool-judge")).toBe(true);

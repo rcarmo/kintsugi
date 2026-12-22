@@ -6,6 +6,7 @@ import { emitting, observing, type Policy } from "../core/config.ts";
 import { claimFold, deferFold, endSession, finishFold, prepareSession, recoverableSessions, sessionKey, transcriptChanged, type LearningSession } from "../core/sessions.ts";
 import { scopeKey } from "../core/types.ts";
 import { renderFacts, permittedFactSection } from "../core/microskills/render.ts";
+import { trimObservations } from "./observations.ts";
 import { KnowledgeDoc, ObservationsDoc, SessionsDoc, type Knowledge } from "./documents.ts";
 import type { HostDomain, HostSession, SessionStart, Trajectory } from "./domain.ts";
 import type { OperationSink, OptimizerOperation } from "./operations.ts";
@@ -54,7 +55,7 @@ export function createSessionLifecycle(options: { harness: () => Harness; backgr
       const activity:OptimizerOperation = {id:`learning:${key}:${claim}`,name:incremental ? "optimizer.learn" : "optimizer.fold",status:"running",startedAt,at:startedAt,
         input:{mode:options.policy(key).mode,from:session.learning?.cutoff ?? null,to:trajectory.kind === "ready" ? trajectory.cutoff : null,prompts:trajectory.kind === "ready" ? trajectory.prompts : null,
           observations:trajectory.kind === "ready" ? trajectory.observations.length : 0,
-          evidence:trajectory.kind === "ready" ? trajectory.observations.slice(-16).map(call => ({tool:call.tool,command:call.command.slice(0,1024),output:call.output.slice(-1024),exitCode:call.exitCode,coverage:call.coverage})) : []},output:null};
+          incomplete:trajectory.kind !== "ready"},output:null};
       const show = trajectory.kind !== "ready" || trajectory.observations.length > 0 || !session.learning?.toolCounted && trajectory.prompts !== 0 && options.policy(key).pruning !== "off";
       let result: FoldResult | null = null;
       let before:Knowledge|null = null;
@@ -107,8 +108,8 @@ export function createSessionLifecycle(options: { harness: () => Harness; backgr
             if (result?.learning) row.learning = result.learning;
             sessions.sessions[key] = finishFold(row,claim,runtime.now(),trajectory.kind === "unreadable" || trajectory.kind === "absent" ? trajectory.reason : null);
           }
-          const observations = await tx.doc(ObservationsDoc,key,null);
-          observations.observations = observations.observations.slice(-256);observations.ids = observations.ids.slice(-256);
+          if (!incremental && trajectory.kind === "ready") await tx.retireDoc(ObservationsDoc,key);
+          else trimObservations(await tx.doc(ObservationsDoc,key,null));
           if (!incremental) knowledge.foldOrder.push(key); knowledge.foldClaim = null;
         }
         knowledge.foldQueue = knowledge.foldQueue.filter(item => item !== key);

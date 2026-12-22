@@ -41,7 +41,7 @@ export function createTaskToolJudge(options:{harness:() => Harness;policy:(key:s
       const admission = await options.queue.enqueue(host.conversationId,{...request,deadlineMs:remaining},{sessionKey:key,account:JSON.stringify([host.scope.host,request.model.provider]),runId:null,revision:fingerprint(JSON.stringify(policy)),digest:fingerprint(request.prompt),estimatedMaximumCost:null,expiresAt});
       if (!admission.job?.taskId) return null;
       await options.harness().waitForTask(admission.job.taskId,BACKGROUND_CONTEXT);
-      const row = (await options.harness().snapshot(JobsDoc,BACKGROUND_CONTEXT))!.jobs[request.id];return row.status === "complete" ? row.result : null;
+      const row = (await options.harness().snapshot(JobsDoc,BACKGROUND_CONTEXT))!.jobs[request.id];return row?.status === "complete" ? row.result : null;
     }
     for (const sample of samples) {
       const tool = sample.tool!, artifact = data?.tools.find(row => row.tool === tool && provenanceMatches(row.identity.provenance,sample,null));

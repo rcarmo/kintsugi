@@ -78,7 +78,7 @@ export function createMechanismFolder(options: {harness:() => Harness;domain:Hos
           if (learning) {learning.lastProposalAt = now;learning.lastProposalDigest = proposalDigest;learning.ticks = 0;}
           await options.harness().waitForTask(admission.job.taskId,BACKGROUND_CONTEXT);signal.throwIfAborted();
           const job = (await options.harness().snapshot(JobsDoc,BACKGROUND_CONTEXT))!.jobs[key];
-          if (job.status !== "cancelled") {
+          if (job && job.status !== "cancelled") {
             if (audit) {novelty.audits++;const preview = completeProposal(distiller,job.status === "complete" ? job.result!.text : null).state;novelty.missed += preview.facts.filter(fact => !distiller.facts.some(prior => prior.spec.id === fact.spec.id)).length;}
             else {if (evaluated) novelty = {...novelty,...evaluated.state};const completed = completeProposal(distiller,job.status === "complete" ? job.result!.text : null);distiller = completed.state;
               diagnostics.proposer = job.status === "complete" ? "completed" : job.status;

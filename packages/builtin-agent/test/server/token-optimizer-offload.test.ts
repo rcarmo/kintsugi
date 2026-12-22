@@ -144,12 +144,12 @@ test("Settings store offloading limits and opt-in summaries, and refuse summarie
 });
 
 test("detach drains in-flight output housekeeping before storage can close",async()=>{
-  const original=globalThis.setInterval;let tick:(()=>Promise<number>)|undefined;
+  const original=globalThis.setInterval;let tick:(()=>Promise<void>)|undefined;
   const implementation=(...args:Parameters<typeof globalThis.setInterval>)=>{
     const [callback,ms]=args,handle=original(...args);
-    if(ms===3_600_000){
-      // SAFETY: this exact hourly interval is the output-prune callback, whose declared return is Promise<number>.
-      tick=callback as ()=>Promise<number>;
+    if(ms===900_000){
+      // SAFETY: this interval is the optimiser housekeeping callback, whose return is Promise<void>.
+      tick=callback as ()=>Promise<void>;
     }
     return handle;
   };

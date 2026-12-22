@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+import { Type } from "typebox";
+import { Value } from "typebox/value";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineExtension, defineTask, type ConversationId, type Harness, type Tx } from "@earendil-works/pi-durable";
 import { reserve, settle } from "../core/accounting.ts";
@@ -10,20 +12,72 @@ import { JobsDoc, type InferenceJob } from "./documents.ts";
 import type { OperationSink } from "./operations.ts";
 export type JobOrigin = { sessionKey: string; account: string; runId: string | null; revision: string; digest: string; estimatedMaximumCost: number | null; expiresAt?: number };
 export type JobAdmission = { accepted: boolean; reason: string; job: InferenceJob | null };
+const decisionRecord = Type.Record(Type.String(),Type.Unknown());
+const payloadSlots = 128;
+const resultLifetimeMs = 3_600_000;
+const encoder = new TextEncoder();
+const bytes = (value:string|NonNullable<InferenceRequest["classification"]>) => encoder.encode(JSON.stringify(value)).byteLength;
+const active = (job:InferenceJob) => job.status === "queued" || job.status === "running";
+function discardRequest(job:InferenceJob) {
+  if (job.request.prompt) job.request.prompt = "";
+  delete job.request.classification;
+  delete job.request.planBinding;
+  delete job.request.cacheScope;
+}
+
+/** The request is needed for retry only before a call starts. Keep results briefly for durable consumers;
+ * preserve uncertain charges, reservations and duplicate IDs independently of the payload lifetime. */
+export function purgeInferencePayloads(state:{jobs:Record<string,InferenceJob>},now:number) {
+  for (const [id,job] of Object.entries(state.jobs)) {
+    if (active(job)) continue;
+    if (job.status !== "unknown" && now-(job.finishedAt ?? job.created) >= resultLifetimeMs) {
+      delete state.jobs[id];continue;
+    }
+    discardRequest(job);
+    if (job.status !== "complete" && job.result?.text) job.result.text = "";
+  }
+}
+
+function displayDecision(purpose:InferenceRequest["purpose"],text:string|undefined) {
+  if (!text || !["loop-judge","tool-judge","classifier"].includes(purpose)) return null;
+  const json = text.match(/\{[\s\S]*\}/)?.[0];if (!json) return null;
+  try {
+    const reply:unknown = JSON.parse(json);
+    if (!Value.Check(decisionRecord,reply)) return null;
+    if (purpose === "loop-judge") return {
+      stuck:Value.Check(Type.Boolean(),reply.stuck) ? reply.stuck : null,
+      confidence:Value.Check(Type.Number(),reply.confidence) ? reply.confidence : null,
+    };
+    if (purpose === "classifier") {
+      const label = Value.Check(Type.String(),reply.label) && /^[a-z0-9_-]{1,40}$/i.test(reply.label) ? reply.label : null;
+      const score = label && Value.Check(decisionRecord,reply.probabilities) ? reply.probabilities[label] : null;
+      return {label,probabilities:label && Value.Check(Type.Number(),score) ? {[label]:score} : null};
+    }
+    return Object.fromEntries(Object.entries(reply).flatMap(([name,value]) => /^[\w.:-]{1,128}$/.test(name) && Value.Check(decisionRecord,value) && (value.load === true || value.load === false) ? [[name,{load:value.load}]] : []).slice(0,32));
+  } catch {return null;}
+}
+
 export function createInferenceQueue(options: { harness: () => Harness; backgroundOwner?:() => ConversationId; policy: (sessionKey: string) => Policy; sideCall: SideCall; currentPlan?:(job:InferenceJob) => Promise<boolean>; maximumCost?:(request:InferenceRequest) => number|null;onAuthPause?:(account:string,revision:number,key:string) => Promise<void>; now?:() => number;onOperation?:OperationSink }) {
   async function report(tx:Tx,job:InferenceJob,at:number) {
     if (!options.onOperation || job.conversationId === undefined) return;
     await options.onOperation(tx,job.conversationId,{
       id:`inference:${job.id}`,name:`optimizer.${job.request.purpose}`,status:job.status,startedAt:job.created,at,
-      input:{model:job.request.model,prompt:job.request.prompt,classification:job.request.classification ?? null,maxOutputTokens:job.request.maxOutputTokens,deadlineMs:job.request.deadlineMs},
-      output:job.status === "queued" || job.status === "running" ? null : {status:job.status,result:job.result?.text ?? null,model:job.result?.model ?? job.request.model,usage:job.result?.usage ?? null,cost:job.result?.cost ?? null,durationMs:job.result?.durationMs ?? null,error:job.error},
+      input:{model:job.request.model},
+      output:job.status === "queued" || job.status === "running" ? null : {status:job.status,decision:job.status === "complete" ? displayDecision(job.request.purpose,job.result?.text) : null,usage:job.result?.usage ?? null,cost:job.result?.cost ?? null,durationMs:job.result?.durationMs ?? null,error:job.error === null ? null : "Optimizer request did not complete"},
     });
   }
   function checkedResult(request:InferenceRequest,reply:InferenceResult):InferenceResult {
     if (reply.cost !== null && (!Number.isFinite(reply.cost) || reply.cost < 0) || !Number.isFinite(reply.durationMs) || reply.durationMs < 0) throw new Error("Invalid optimization billing metadata");
-    const text = redact(reply.text).slice(0,64_000);
+    const overLimit = reply.text.length > 64_000 || bytes(reply.text) > 64_000;
+    const text = overLimit ? "" : redact(reply.text);
     const invalidProposal = reply.error === null && (request.purpose === "proposer" || request.purpose === "audit" && request.auditFor === "proposer") ? proposalError(text) : null;
-    return {...reply,text,error:reply.text.length > 64_000 ? "Optimization output limit exceeded" : reply.error !== null ? redact(reply.error) : invalidProposal ? `Invalid fact proposal: ${invalidProposal}` : null};
+    return {...reply,text,error:overLimit ? "Optimization output limit exceeded" : reply.error !== null ? redact(reply.error).slice(0,1024) : invalidProposal ? `Invalid fact proposal: ${invalidProposal}` : null};
+  }
+  async function finish(tx:Tx,job:InferenceJob,at:number) {
+    job.finishedAt = at;
+    await report(tx,job,at);
+    discardRequest(job);
+    if (job.status !== "complete" && job.result?.text) job.result.text = "";
   }
   const controllers = new Map<string, AbortController>();
   const task = defineTask<{ id: string }, { phase: "queued" | "invoke" }, null>({
@@ -37,7 +91,7 @@ export function createInferenceQueue(options: { harness: () => Harness; backgrou
           if (!purposeAllowed(options.policy(job.sessionKey),job.request) || state.paused.includes(job.account) || runtime.now() >= job.deadline) {
             job.status = "cancelled"; job.error = "Policy, authentication or deadline prevents execution";
             settle(state.budget, spend(job, null, "failed"));
-            await report(tx,job,runtime.now());
+            await finish(tx,job,runtime.now());
             return { status: "terminal", outcome: { status: "completed", result: null } };
           }
           const priority = (row:InferenceJob) => ["loop-judge","writer","output-summary"].includes(row.request.purpose) || row.request.classification?.purpose === "loop";
@@ -59,7 +113,7 @@ export function createInferenceQueue(options: { harness: () => Harness; backgrou
             row.status = "unknown"; row.error = "Restart interrupted a provider attempt; not retried";
             state.budget.ledger.push(spend(row, null, "unknown")); state.budget.unknown.push(id);
             if (state.worker === id) state.worker = null;
-            await report(tx,row,runtime.now());
+            await finish(tx,row,runtime.now());
             return { status: "terminal", outcome: { status: "completed", result: null } };
           }, context);
           return;
@@ -76,7 +130,7 @@ export function createInferenceQueue(options: { harness: () => Harness; backgrou
             if (!purposeAllowed(options.policy(job.sessionKey),job.request)) throw new Error("Optimisation disabled");
             if (runtime.now() >= job.deadline) throw new Error("Optimisation deadline exceeded before invocation");
           } catch (cause) {
-            attempted = false;error = redact(Error.isError(cause) ? cause.message : String(cause));throw cause;
+            attempted = false;error = redact(Error.isError(cause) ? cause.message : String(cause)).slice(0,1024);throw cause;
           }
         };
         try {
@@ -102,7 +156,7 @@ export function createInferenceQueue(options: { harness: () => Harness; backgrou
           if (usage.status === "unknown") { state.budget.ledger.push(usage); state.budget.unknown.push(id); }
           else settle(state.budget, usage);
           if (state.worker === id) state.worker = null;
-          await report(tx,row,runtime.now());
+          await finish(tx,row,runtime.now());
           return { status: "terminal", outcome: { status: "completed", result: null } };
         }, context);
         if (pauseRevision !== null) await options.onAuthPause?.(job.account,pauseRevision,job.sessionKey);
@@ -121,7 +175,7 @@ export function createInferenceQueue(options: { harness: () => Harness; backgrou
           }
         }
         if (state.worker === current.input.id) state.worker = null;
-        if (row) await report(tx,row,runtime.now());
+        if (row && !active(row)) await finish(tx,row,runtime.now());
         return { status: "terminal", outcome: { status: "aborted", result: null, reason: "Optimisation cancelled" } };
       }, context);
     },
@@ -135,13 +189,17 @@ export function createInferenceQueue(options: { harness: () => Harness; backgrou
     async enqueue(conversationId: ConversationId, request: InferenceRequest, origin: JobOrigin): Promise<JobAdmission> {
       return options.harness().commit(async tx => {
         const state = await tx.doc(JobsDoc);
+        const now = (options.now ?? Date.now)();
+        purgeInferencePayloads(state,now);
         if (Object.hasOwn(state.jobs,request.id)) return { accepted: false, reason: "duplicate", job: state.jobs[request.id] };
         const policy = options.policy(origin.sessionKey);
-        if (request.prompt.length > 64_000 || request.classification && JSON.stringify(request.classification).length > 64_000) return {accepted:false,reason:"input_limit",job:null};
+        if (request.prompt.length > 64_000 || bytes(request.prompt) > 64_000 || request.classification && bytes(request.classification) > 64_000) return {accepted:false,reason:"input_limit",job:null};
         if (!purposeAllowed(policy,request)) return { accepted: false, reason: "disabled", job: null };
         if (state.paused.includes(origin.account)) return { accepted: false, reason: "auth_paused", job: null };
         if (Object.values(state.jobs).filter(row => ["queued","running"].includes(row.status)).length >= 32) return { accepted: false, reason: "queue_full", job: null };
-        const now = (options.now ?? Date.now)();
+        // Reserve a result slot before sending. Never evict a recent result or an uncertain charge to make room.
+        if (Object.keys(state.jobs).length >= payloadSlots)
+          return { accepted:false,reason:"retention_full",job:null };
         const deadlineMs = Math.min(policy.budget.deadlineMs,request.deadlineMs,origin.expiresAt === undefined ? Infinity : origin.expiresAt-now);
         if (deadlineMs <= 0) return {accepted:false,reason:"expired",job:null};
         const admission = reserve(state.budget, request.id, origin.sessionKey, new Date(now).toISOString().slice(0,10), origin.estimatedMaximumCost ?? options.maximumCost?.(request) ?? null, policy);
@@ -153,6 +211,10 @@ export function createInferenceQueue(options: { harness: () => Harness; backgrou
         await report(tx,job,now);
         return { accepted: true, reason: "queued", job };
       }, BACKGROUND_CONTEXT);
+    },
+    async purge() {
+      if (!await options.harness().snapshot(JobsDoc,BACKGROUND_CONTEXT)) return;
+      await options.harness().commit(async tx => {purgeInferencePayloads(await tx.doc(JobsDoc),(options.now ?? Date.now)());},BACKGROUND_CONTEXT);
     },
     async cancelDisabled() {
       for (const [id, controller] of controllers) {
@@ -173,7 +235,7 @@ export function createInferenceQueue(options: { harness: () => Harness; backgrou
         job.result = checked; job.status = checked.error ? "failed" : "complete"; job.error = checked.error;
         settle(state.budget, spend(job, checked, job.status === "complete" ? "complete" : "failed"));
         state.budget.unknown = state.budget.unknown.filter(key => key !== id);
-        await report(tx,job,(options.now ?? Date.now)());
+        await finish(tx,job,(options.now ?? Date.now)());
       }, BACKGROUND_CONTEXT);
     },
   };

@@ -6,7 +6,7 @@ import { shellQuote } from "@kintsugi/core";
 import { terminalProcessSession, type TerminalProcesses } from "@kintsugi/observable-terminal/server";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
-import { createRegistry, LiveDoc } from "@earendil-works/pi-durable";
+import { createRegistry, LiveDoc, type ConversationAbortResult } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { createDurableBashExtension } from "../../src/server/durable-bash.ts";
@@ -208,7 +208,7 @@ test("aborting a bash tool stops its command but lets the agent finish the turn"
 // bun test fails on the unhandled rejection; in the app, Bun exits on one.
 test("stopping while the command is starting stops it without an unhandled rejection", async () => {
   const f = await fixture();
-  let stop!: () => Promise<void>;
+  let stop!: () => Promise<ConversationAbortResult>;
   const processes: TerminalProcesses = { ...f.processes, async start(options) {
     await f.processes.start(options);
     // Stop lands after the command started but before the tool waits for it.

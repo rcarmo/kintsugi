@@ -18,6 +18,20 @@ import { scopeKey, type InferenceRequest } from "../core/types.ts";
 import { ClassifiersDoc, ReuseDoc, GuardJobsDoc, JobsDoc, RunDoc, type GuardJob } from "./documents.ts";
 import { detach } from "./detach.ts";
 import type { createInferenceQueue } from "./sidecall.ts";
+function clearGuardPayload(job:GuardJob) {
+  if (job.effect.digest) job.effect.digest = "";
+  job.features = null;job.reuse = null;job.compactFull = null;
+  delete job.goal;delete job.planTask;
+}
+const digest = (canonical:string) => /^[a-f0-9]{64}$/.test(canonical) ? canonical : fingerprint(canonical);
+async function purgeGuardJobs(tx:Tx,jobs:Record<string,GuardJob>) {
+  for (const [id,job] of Object.entries(jobs)) {
+    if (job.status !== "complete") continue;
+    const run = await tx.doc(RunDoc,job.sessionKey,null);
+    if (run.closed || run.guard?.judge_pending?.id !== id) delete jobs[id];
+    else clearGuardPayload(job);
+  }
+}
 const classifierSchema = Type.Object({label:Type.Union([Type.String(),Type.Null()]),probabilities:Type.Record(Type.String(),Type.Number())});
 export function createGuardJobs(options: {harness:() => Harness;backgroundOwner?:() => ConversationId;policy:(key:string) => Policy;queue:ReturnType<typeof createInferenceQueue>}) {
   async function call(job:GuardJob,purpose:"loop-judge"|"writer"|"classifier"|"audit",prompt:string,policy:Policy, includesPlan = false) {
@@ -34,7 +48,7 @@ export function createGuardJobs(options: {harness:() => Harness;backgroundOwner?
     const admitted = await options.queue.enqueue(job.host.conversationId,request,{sessionKey:job.sessionKey,account:JSON.stringify([job.host.scope.host,model.provider]),runId:job.effect.runId,revision:job.revision,digest:fingerprint(job.effect.digest),estimatedMaximumCost:null});
     if (!admitted.job?.taskId) return null;
     await options.harness().waitForTask(admitted.job.taskId,BACKGROUND_CONTEXT);
-    const result = (await options.harness().snapshot(JobsDoc,BACKGROUND_CONTEXT))!.jobs[id];return result.status === "complete" ? result.result : null;
+    const result = (await options.harness().snapshot(JobsDoc,BACKGROUND_CONTEXT))!.jobs[id];return result?.status === "complete" ? result.result : null;
   }
   const worker = defineTask<{id:string},{phase:"judge"},null>({name:"token-economizer.guard-judge",version:1,initial:() => ({phase:"judge"}),phases:{async judge(task,runtime,context) {
     const source = (await runtime.snapshot(GuardJobsDoc,context))!.jobs[task.input.id];if (!source) throw new Error("Missing guard pipeline");
@@ -46,7 +60,7 @@ export function createGuardJobs(options: {harness:() => Harness;backgroundOwner?
     let localMs = 0, localPredictions = 0;
     let referenceModel = job.model, classifierModel = job.classifier;
     const cache = job.reuse && policy.savers.reuse ? (await runtime.snapshot(ReuseDoc,context))?.items[job.reuse.key] : null;
-    if (cache && cache.canonical === job.reuse!.canonical) {verdict = cache.verdict;written = cache.writer;local = true;reused = true;}
+    if (cache && digest(cache.canonical) === digest(job.reuse!.canonical)) {verdict = cache.verdict;written = cache.writer;local = true;reused = true;}
     const data = await runtime.snapshot(ClassifiersDoc,scope,context), artifact = data?.loop, frozenSample = data?.samples.find(row => row.id === job.sampleId);
     if (!verdict && policy.savers.localLoop && job.features && frozenSample && artifact?.model && artifact.identity.id === job.artifactId && provenanceMatches(artifact.identity.provenance,frozenSample,null)) {
       const began = performance.now(), decision = loopDecision(logisticScore(artifact.model,job.features),artifact.identity,policy.savers.authorizeLocalStuck);
@@ -91,8 +105,9 @@ export function createGuardJobs(options: {harness:() => Harness;backgroundOwner?
         sample.uniform = audited || !local && !(policy.savers.localLoop && artifact?.identity.state === "active_bands") && !data?.text.some(artifact => artifact.state === "active_bands" && artifact.provenance.featureVersion === frozenSample?.featureVersion && artifact.provenance.backend?.id === job.classifier?.id);
         sample.teacher = referenceModel;sample.classifier = classifierModel;sample.textScore = textScore;
       }
-      if (enabled && job.reuse && verdict && verdict.stuck !== null && !reused) {const cache = await tx.doc(ReuseDoc);cache.items[job.reuse.key] = {canonical:job.reuse.canonical,verdict,writer:written};const keys = Object.keys(cache.items);for (const key of keys.slice(0,Math.max(0,keys.length-64))) delete cache.items[key];}
+      if (enabled && job.reuse && verdict && verdict.stuck !== null && !reused) {const cache = await tx.doc(ReuseDoc);cache.items[job.reuse.key] = {canonical:digest(job.reuse.canonical),verdict,writer:written};const keys = Object.keys(cache.items);for (const key of keys.slice(0,Math.max(0,keys.length-64))) delete cache.items[key];}
       if (enabled && reused) (await tx.doc(ReuseDoc)).hits++;
+      await purgeGuardJobs(tx,jobs.jobs);
       classifiers.local.predictMs += localMs;classifiers.local.predictions += localPredictions;
       if (enabled && local) classifiers.skipped++;
       if (enabled && audited) {classifiers.audits++;if (!reference || reference.stuck === null) classifiers.auditMissing++;else if (reference.stuck !== verdict?.stuck) classifiers.disagreements++;}
@@ -103,6 +118,8 @@ export function createGuardJobs(options: {harness:() => Harness;backgroundOwner?
   }});
   async function schedule(tx:Tx,job:GuardJob,sample:Sample) {
     const jobs = await tx.doc(GuardJobsDoc);if (Object.hasOwn(jobs.jobs,job.effect.id)) return true;
+    if (Object.keys(jobs.jobs).length >= 64) await purgeGuardJobs(tx,jobs.jobs);
+    if (Object.keys(jobs.jobs).length >= 64) return false;
     if (!observing(oversightPolicy(options.policy(job.sessionKey))) || options.policy(job.sessionKey).loop !== "judge") return false;
     const classifiers = await tx.doc(ClassifiersDoc,scopeKey(job.host.scope),null);classifiers.samples = retainSamples(detach({samples:classifiers.samples}).samples,[sample]);
     jobs.jobs[job.effect.id] = job;
@@ -110,6 +127,16 @@ export function createGuardJobs(options: {harness:() => Harness;backgroundOwner?
     return true;
   }
   return {extension:defineExtension({name:"token-economizer.guard-jobs",tasks:[worker]}),schedule,
+    async purge() {
+      const harness = options.harness(), guards = await harness.snapshot(GuardJobsDoc,BACKGROUND_CONTEXT), reuse = await harness.snapshot(ReuseDoc,BACKGROUND_CONTEXT);
+      if (!guards && !reuse) return;
+      await harness.commit(async tx => {
+        if (guards) await purgeGuardJobs(tx,(await tx.doc(GuardJobsDoc)).jobs);
+        if (reuse) for (const row of Object.values((await tx.doc(ReuseDoc)).items)) {
+          const hash = digest(row.canonical);if (hash !== row.canonical) row.canonical = hash;
+        }
+      },BACKGROUND_CONTEXT);
+    },
     async enqueue(job:GuardJob,sample:Sample) {await options.harness().commit(tx => schedule(tx,job,sample),BACKGROUND_CONTEXT);},
   };
 }

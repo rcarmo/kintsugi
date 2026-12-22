@@ -481,6 +481,7 @@ for (const kind of ["memory","sqlite","jsonl"] as const) test(`native ${kind}: o
   expect(learned.map(entry => entry.data.status)).toEqual(["running","complete"]);
   expect(learned[0]!.data.id).toBe(learned[1]!.data.id);
   expect(learned[0]!.data.input.observations).toBe(1);
+  expect(learned[0]!.data.input).not.toHaveProperty("evidence");
   expect(learned[1]!.data.output).toMatchObject({newFacts:["absent_tool:pytest"],changes:{facts:[{id:"absent_tool:pytest",state:"CANDIDATE"}],suggestedTools:[],withdrawnTools:[]},activeFactsChanged:false});
   expect(learned[0]!.data.startedAt).toBe(learned[0]!.data.at);
   const final = (await f.conversation.entries({order:"ascending"},500,undefined,context)).items.filter(AssistantEntry.is).at(-1)!;
@@ -505,8 +506,13 @@ test("optimizer model receipts follow the originating Agent, include actual usag
   expect(calls[0]!.data.input.model).toEqual({provider:"faux",id:"faux-1"});
   const job = Object.values((await f.harness.snapshot(JobsDoc,context))!.jobs)[0]!;
   expect(job.conversationId).toBe(f.conversation.id);
-  expect(calls[2]!.data.output).toMatchObject({result:job.result!.text,usage:job.result!.usage,cost:job.result!.cost});
+  expect(calls[0]!.data.input).not.toHaveProperty("prompt");
+  expect(calls[2]!.data.output).not.toHaveProperty("result");
+  expect(calls[2]!.data.output).toMatchObject({decision:{rare:{load:false}},usage:job.result!.usage,cost:job.result!.cost});
+  expect(job.request.prompt).toBe("");
   const preparation = operations.find(entry => entry.data.name === "optimizer.prepare-tools")!;
+  expect(preparation.data.input).not.toHaveProperty("task");
+  expect(preparation.data.input).not.toHaveProperty("attachments");
   expect(preparation.data.at).toBeGreaterThanOrEqual(calls[2]!.data.at);
   expect(operations.indexOf(preparation)).toBeGreaterThan(operations.indexOf(calls[2]!));
   expect((await (await f.harness.root(context)).entries({order:"ascending"},500,undefined,context)).items.filter(OptimizerOperationEntry.is)).toHaveLength(0);
@@ -518,10 +524,12 @@ test("optimizer model receipts follow the originating Agent, include actual usag
 
 test("optimizer display receipts redact and bound nested values without changing their source",async () => {
   const f = await setup(), input = {token:"must-not-persist",prompt:"Authorization: Bearer another-secret",text:"x".repeat(20_000)}, original = JSON.stringify(input);
-  await f.harness.commit(tx => recordOptimizerOperation(tx,f.conversation.id,{id:"privacy",name:"optimizer.proposer",status:"complete",startedAt:1,at:2,input,output:{result:"sk-abcdefghijklmnopqrstuv",cost:null,usage:null}}),context);
+  const wide = Object.fromEntries(Array.from({length:64},(_,index) => [`branch-${index}`,["😀".repeat(2000),"a".repeat(3000)]]));
+  await f.harness.commit(tx => recordOptimizerOperation(tx,f.conversation.id,{id:"privacy",name:"optimizer.proposer",status:"complete",startedAt:1,at:2,input:{...input,...wide},output:{result:"sk-abcdefghijklmnopqrstuv",cost:null,usage:null}}),context);
   const receipt = (await f.conversation.entries({order:"ascending"},500,undefined,context)).items.filter(OptimizerOperationEntry.is)[0]!;
   expect(JSON.stringify(receipt.data)).not.toContain("must-not-persist");expect(JSON.stringify(receipt.data)).not.toContain("another-secret");expect(JSON.stringify(receipt.data)).not.toContain("sk-abcdefghijklmnopqrstuv");
   expect(String(receipt.data.input.text)).toContain("[display truncated]");expect(JSON.stringify(input)).toBe(original);
+  expect(Buffer.byteLength(JSON.stringify(receipt.data))).toBeLessThan(12*1024+512);
   expect(receipt.model).toBeUndefined();expect(receipt.data.output).toMatchObject({cost:null,usage:null});
 });
 

@@ -28,10 +28,12 @@ export const SessionsDoc = defineDoc<{ version: 1; sessions: Record<string, Lear
 });
 export const ObservationsDoc = defineDocFamily<{ version: 1; observations: Observation[]; ids: string[] }, null>({
   kind: "token-economizer.observations", version: 1, scope: "session", family: true,
-  initial: () => ({ version: 1, observations: [], ids: [] }), checkpointWhen: (_value,_ops,info) => info.deltasSinceBase >= 128,
+  initial: () => ({ version: 1, observations: [], ids: [] }), checkpointWhen: (_value,ops,info) => info.deltasSinceBase >= 128 || ops.some(op => op[0] !== "p" || op[3] > 0),
 });
 export type ToolMetadata = {host:HostSession;key:string|null;outerTask:TaskId;taskId:TaskId;runId:string;name:string;command:string;targets:string[];partial:boolean;mapping:ToolMapping;at:number};
 export const ToolMetadataDoc = defineDocFamily<{value:ToolMetadata|null},null>({kind:"token-economizer.tool-metadata",version:1,scope:"session",family:true,initial:() => ({value:null}),checkpointWhen:() => true});
+// Current-only buffer; unlike the legacy per-task family this cannot accumulate abandoned documents.
+export const ToolMetadataBuffer = defineDoc<{items:Record<string,ToolMetadata>}>({kind:"token-economizer.tool-metadata-buffer",version:1,scope:"session",initial:()=>({items:{}}),checkpointWhen:()=>true});
 export const ContextSnapshotEntry = defineEntry<{sessionId:string;section:string;injectedIds:string[]}>("token-economizer.context-snapshot");
 export type AutoWaiterItem = {scope:Scope;sessionKey:string;host:HostSession};
 export const AutoWaitersDoc = defineDoc<{repositories:Record<string,{task:TaskId|null;items:AutoWaiterItem[]}>}>({kind:"token-economizer.auto-waiters",version:1,scope:"session",initial:() => ({repositories:{}}),checkpointWhen:() => false});
@@ -39,9 +41,9 @@ export const NoticesDoc = defineDoc<{items:Record<string,{notice:import("../core
 export type GuardDecisionRecord = {id:string;runId:string;action:"redirect"|"notice";mode:"observe"|"active";status:"proposed"|"queued"|"consumed"|"simulated"|"undelivered";submissionId:SubmissionId|null;reason:string;
   /** Added after v1 records existed: older decisions lack the text and time. */
   text?:string;at?:number};
-export const RunDoc = defineDocFamily<{guard:Guard|null;inputs:SubmissionId[];closed:boolean;decisions:GuardDecisionRecord[]},null>({kind:"token-economizer.run",version:1,scope:"session",family:true,initial:() => ({guard:null,inputs:[],closed:true,decisions:[]}),checkpointWhen:() => false});
+export const RunDoc = defineDocFamily<{guard:Guard|null;inputs:SubmissionId[];closed:boolean;decisions:GuardDecisionRecord[]},null>({kind:"token-economizer.run",version:1,scope:"session",family:true,initial:() => ({guard:null,inputs:[],closed:true,decisions:[]}),checkpointWhen:(value,_ops,info) => value.closed || info.deltasSinceBase >= 16});
 export type GuardJob = {effect:GuardEffect;host:HostSession;sessionKey:string;model:ModelRef|null;writerModel:ModelRef|null;classifier:ModelRef|null;threshold:number;template:boolean;status:"queued"|"running"|"complete";result:BackgroundVerdict|null;features:number[]|null;revision:string;artifactId:string|null;sampleId:string;reuse:{key:string;canonical:string}|null;compactFull:string|null;goal?:JudgeGoal;goalStamp?:string;planTask?:string};
-export const GuardJobsDoc = defineDoc<{jobs:Record<string,GuardJob>}>({kind:"token-economizer.guard-jobs",version:1,scope:"session",initial:() => ({jobs:{}}),checkpointWhen:() => false});
+export const GuardJobsDoc = defineDoc<{jobs:Record<string,GuardJob>}>({kind:"token-economizer.guard-jobs",version:1,scope:"session",initial:() => ({jobs:{}}),checkpointWhen:() => true});
 export const ClassifiersDoc = defineDocFamily<{local:{fitMs:number;predictMs:number;predictions:number;lastFitAt:number|null};samples:Sample[];loop:LoopArtifact|null;tools:ToolArtifact[];lexical:BM25|null;text:ArtifactIdentity[];textScores:Record<string,number>;usedAcceptanceGroups:string[];lastFitGroups:number;generation:number;fitTask:TaskId|null;lastError:string|null;skipped:number;audits:number;auditMissing:number;disagreements:number},null>({kind:"token-economizer.classifiers",version:1,scope:"session",family:true,initial:() => ({local:{fitMs:0,predictMs:0,predictions:0,lastFitAt:null},samples:[],loop:null,tools:[],lexical:null,text:[],textScores:{},usedAcceptanceGroups:[],lastFitGroups:0,generation:0,fitTask:null,lastError:null,skipped:0,audits:0,auditMissing:0,disagreements:0}),checkpointWhen:() => false});
 export type InferenceJob = {
   id: string; sessionKey: string; account: string; runId: string | null; revision: string; digest: string;
@@ -49,11 +51,11 @@ export type InferenceJob = {
   conversationId?: ConversationId;
   request: InferenceRequest; created: number; deadline: number; taskId: TaskId | null;
   status: "queued" | "running" | "complete" | "failed" | "cancelled" | "unknown";
-  result: InferenceResult | null; error: string | null;
+  result: InferenceResult | null; error: string | null; finishedAt?: number;
 };
 export const JobsDoc = defineDoc<{ version: 1; jobs: Record<string, InferenceJob>; budget: BudgetState; worker: string | null; paused: string[]; pauseRevisions:Record<string,number> }>({
   kind: "token-economizer.jobs", version: 1, scope: "session",
   initial: () => ({ version: 1, jobs: {}, budget: emptyBudget(), worker: null, paused: [],pauseRevisions:{} }), checkpointWhen: () => true,
 });
 
-export const ReuseDoc = defineDoc<{items:Record<string,{canonical:string;verdict:import("../core/loopguard/rules.ts").JudgeVerdict;writer:string|null}>;hits:number}>({kind:"token-economizer.reuse",version:1,scope:"session",initial:() => ({items:{},hits:0}),checkpointWhen:() => false});
+export const ReuseDoc = defineDoc<{items:Record<string,{canonical:string;verdict:import("../core/loopguard/rules.ts").JudgeVerdict;writer:string|null}>;hits:number}>({kind:"token-economizer.reuse",version:1,scope:"session",initial:() => ({items:{},hits:0}),checkpointWhen:() => true});
