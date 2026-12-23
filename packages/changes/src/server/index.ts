@@ -376,9 +376,11 @@ export const kintsugiServerModule: WorkspaceModule = {
       if (url.searchParams.get("snapshot") !== snapshot.id) return textResponse("This comparison has changed. Reopen Changes to load the current snapshot.", { status: 409 });
       if (match[1] === "unchanged") return response(renderUnchangedPaths([...await unchanged(workspaceId, snapshot)]));
       const path = url.searchParams.get("path") ?? "";
+      const file = snapshot.files.get(path);
+      const deferred = file?.kind === "deferred";
       if (match[1] === "unchanged-media") {
         const contentType = unchangedMediaType(path);
-        if (!contentType || !await isUnchanged(workspaceId, snapshot, path)) return textResponse("Unchanged file not found", { status: 404 });
+        if (!contentType || (!deferred && !await isUnchanged(workspaceId, snapshot, path))) return textResponse("Unchanged file not found", { status: 404 });
         const { contents, oversized } = await readUnchangedContents(rootFor(workspaceId, snapshot.repository ?? ""), snapshot.target, path);
         if (oversized) return textResponse("File is too large to preview safely", { status: 413 });
         return new Response(new Uint8Array(contents), { headers: {
@@ -386,10 +388,10 @@ export const kintsugiServerModule: WorkspaceModule = {
           "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'",
         } });
       }
-      const file = snapshot.files.get(path);
-      if (!file && match[1] === "file" && await isUnchanged(workspaceId, snapshot, path)) {
+      if (match[1] === "file" && (deferred || (!file && await isUnchanged(workspaceId, snapshot, path)))) {
         const unchangedFile = await readUnchangedFile(rootFor(workspaceId, snapshot.repository ?? ""), snapshot.target, path);
-        const editable = editableUnchangedFile(snapshot, path, unchangedFile);
+        // Deferred content is a live preview, not pinned text for edits or revert.
+        const editable = deferred ? undefined : editableUnchangedFile(snapshot, path, unchangedFile);
         return response(renderUnchangedFile(workspaceId, snapshot.id, path, unchangedFile, editable !== undefined && canEditFile(editable)));
       }
       if (!file) return textResponse("Changed file not found", { status: 404 });

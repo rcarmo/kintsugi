@@ -24,9 +24,10 @@ const viewerCSS = `${wordDiffCSS} ${editorActiveLineCSS} [data-diffs-header] { b
 function createChangesController(Controller: WorkspaceClientControllerConstructor) {
   return class ChangesController extends Controller {
     declare readonly element: HTMLElement;
-    static targets = ["unchangedHeader", "empty", "revertBlock", "viewHeader", "viewer", "model", "error", "errorMessage", "collapseToggle", "commentGutter", "commentEditor", "commentCard", "commentsModel", "listEditor", "orphanHost", "orphanDisclosure", "orphanContent"];
+    static targets = ["unchangedHeader", "deferredHeader", "empty", "revertBlock", "viewHeader", "viewer", "model", "error", "errorMessage", "collapseToggle", "commentGutter", "commentEditor", "commentCard", "commentsModel", "listEditor", "orphanHost", "orphanDisclosure", "orphanContent"];
     static values = { workspaceId: String, snapshotId: String, repository: String, collapsed: Boolean };
     declare readonly unchangedHeaderTarget: HTMLTemplateElement;
+    declare readonly deferredHeaderTarget: HTMLTemplateElement;
     declare readonly emptyTarget: HTMLElement;
     declare readonly hasEmptyTarget: boolean;
     declare readonly revertBlockTarget: HTMLTemplateElement;
@@ -61,6 +62,7 @@ function createChangesController(Controller: WorkspaceClientControllerConstructo
     private hasOrphans = false;
     private gutters = new WeakMap<HTMLElement, { path: string; hovered: () => { lineNumber: number; side?: "additions" | "deletions" } | undefined }>();
     private files = new Set<string>();
+    private deferred = new Set<string>();
     private loaded = new Set<string>();
     private pending = new Set<string>();
     private abort?: AbortController;
@@ -155,13 +157,14 @@ function createChangesController(Controller: WorkspaceClientControllerConstructo
       this.element.querySelector('[data-action="changes#toggleUnchanged"]')!.setAttribute("aria-checked", String(this.showUnchanged));
       for (const template of this.element.querySelectorAll<HTMLTemplateElement>("template[data-changes-header]")) this.headerTemplates.set(template.dataset.changesHeader!, template);
       // SAFETY: renderChanges emits this private model with type-matched loading items.
-      const model = JSON.parse(this.modelTarget.textContent!) as { items: CodeViewItem<ChangesAnnotation>[]; files: { path: string; bucket?: number }[] };
+      const model = JSON.parse(this.modelTarget.textContent!) as { items: CodeViewItem<ChangesAnnotation>[]; files: { path: string; bucket?: number; deferred?: boolean }[] };
       this.files = new Set(model.files.map(file => file.path));
+      this.deferred = new Set(model.files.filter(file => file.deferred).map(file => file.path));
       this.groups = new Map(model.files.map(file => [file.path, file.bucket === undefined ? "main" : String(file.bucket)]));
       for (const template of this.element.querySelectorAll<HTMLTemplateElement>("template[data-changes-media]")) this.media.set(template.dataset.changesMedia!, template);
       // SAFETY: The edit controller transfers only file disclosure booleans in this presentation model.
       const disclosure = new Map(Object.entries(JSON.parse(shell.dataset.changesFileCollapse ?? "{}") as Record<string, boolean>));
-      for (const item of model.items) if (item.type === "file") this.loaded.add(item.id);
+      for (const item of model.items) if (item.type === "file" && !this.deferred.has(item.id)) this.loaded.add(item.id);
       if (!model.files.length && !this.showUnchanged) { this.syncCollapseControl(); return; }
       const abort = this.abort = new AbortController();
       const [[{ CodeView }]] = await Promise.all([
@@ -194,8 +197,8 @@ function createChangesController(Controller: WorkspaceClientControllerConstructo
         unsafeCSS: viewerCSS,
         onPostRender: (node, _instance, _phase, context) => {
           node.toggleAttribute("data-changes-media", context.item.annotations?.some(annotation => annotation.metadata.kind === "media") === true);
-          // Unchanged files load on demand; there can be thousands of them.
-          if (this.files.has(context.item.id) || !context.item.collapsed) void this.loadFile(context.item.id, abort.signal);
+          // Unchanged and deferred untracked files load only when expanded.
+          if ((this.files.has(context.item.id) && !this.deferred.has(context.item.id)) || !context.item.collapsed) void this.loadFile(context.item.id, abort.signal);
           if (context.type === "diff" && !this.element.dataset.codeEditing && this.loaded.has(context.item.id)) this.revealCommentLines(context.item, context.instance);
         },
         renderCustomHeader: (_file, context) => context.item.id.startsWith(groupItemPrefix)
@@ -262,13 +265,15 @@ function createChangesController(Controller: WorkspaceClientControllerConstructo
     }
 
     private header(path: string, collapsed: boolean): HTMLElement {
-      const template = this.headerTemplates.get(path) ?? this.unchangedHeaderTarget;
+      const template = this.headerTemplates.get(path) ?? (this.deferred.has(path) ? this.deferredHeaderTarget : this.unchangedHeaderTarget);
       // SAFETY: Header templates contain one server-rendered div with an Content row button.
       const header = template.content.firstElementChild!.cloneNode(true) as HTMLElement;
       const button = header.querySelector("button")!;
-      if (template === this.unchangedHeaderTarget) {
+      if (template === this.unchangedHeaderTarget || template === this.deferredHeaderTarget) {
         button.dataset.path = path;
         header.querySelector(".content-row__label-text")!.textContent = path;
+      }
+      if (template === this.unchangedHeaderTarget) {
         const edit = header.querySelector<HTMLButtonElement>('[data-action="changes-edit#begin"]')!;
         if (this.editable.has(path)) { edit.dataset.path = path; edit.setAttribute("aria-label", `Edit ${path}`); }
         else { edit.remove(); header.querySelector(".changes-file-edit-actions")!.remove(); }

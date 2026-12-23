@@ -4,7 +4,11 @@ import { parseDiffFromFile, type FileContents, type FileDiffMetadata } from "@pi
 import { git, readRepositoryBlob, parseGitStatus, parseGitNumstat, type RepositoryContent, type GitStatusEntry, type GitNumstat, type Repository } from "@kintsugi/workspace/git";
 import { maxChangesTextBytes, maxChangesTextLines } from "../editing.ts";
 
-type ChangesFileKind = "text" | "binary" | "large" | "mode";
+type ChangesFileKind = "text" | "binary" | "large" | "mode" | "deferred";
+
+// Avoid eager content reads when generated output dominates the working tree.
+export const maxEagerUntrackedFiles = 128;
+const statsBatchSize = 8;
 type ChangesFileChange = "added" | "modified" | "removed";
 
 interface ChangesImage { contents: Buffer; contentType: string }
@@ -186,7 +190,10 @@ export async function collectChangesStats(root: Repository, index: ChangesIndex)
     return { ...file, ...counts };
   }
   const results: ChangesFileStats[] = [];
-  for (const file of index.files) results.push(await fileStats(file));
+  // Queue a bounded set together so independent reads share one workspace exec.
+  for (let offset = 0; offset < index.files.length; offset += statsBatchSize) {
+    results.push(...await Promise.all(index.files.slice(offset, offset + statsBatchSize).map(fileStats)));
+  }
   return results;
 }
 
@@ -256,8 +263,11 @@ export async function collectChangesComparison(root: Repository, base: string, e
     end ? undefined : statusEntries(root),
     git(root, ["diff", "--numstat", "-z", "-M", base, ...(end ? [end] : []), "--"]),
   ]);
+  let deferUntracked = false;
   if (!end) {
-    const untracked = status!.filter((entry) => entry.code === "??" && !entries.some((tracked) => tracked.path === entry.path));
+    const trackedPaths = new Set(entries.map(entry => entry.path));
+    const untracked = status!.filter(entry => entry.code === "??" && !trackedPaths.has(entry.path));
+    deferUntracked = untracked.length > maxEagerUntrackedFiles;
     for (const entry of untracked) entries.push({ ...entry, oldMode: "000000", newMode: "100644", oldHash: "", newHash: "" });
   }
   entries.sort((a, b) => a.path.localeCompare(b.path));
@@ -277,6 +287,11 @@ export async function collectChangesComparison(root: Repository, base: string, e
     }
     if (isNestedRepository(entry)) {
       files.set(entry.path, { ...summary, kind: "mode", detail: "Nested Git repository" });
+      stats[position] = { ...summary, additions: 0, deletions: 0 };
+      continue;
+    }
+    if (deferUntracked && summary.untracked) {
+      files.set(entry.path, { ...summary, kind: "deferred", detail: "Open to preview this untracked file." });
       stats[position] = { ...summary, additions: 0, deletions: 0 };
       continue;
     }

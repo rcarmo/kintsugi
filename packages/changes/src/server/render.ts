@@ -29,7 +29,8 @@ const historyModel = (history: ChangesHistory, snapshot: ChangesSnapshot): Histo
 export function renderChangesTitle(snapshot: ChangesSnapshot): string {
   const additions = snapshot.stats.reduce((sum, file) => sum + file.additions, 0);
   const deletions = snapshot.stats.reduce((sum, file) => sum + file.deletions, 0);
-  return snapshot.index.phase === "ready" ? `Changes +${additions} −${deletions}` : "Changes";
+  const partial = snapshot.stats.some(file => snapshot.files.get(file.path)?.kind === "deferred");
+  return snapshot.index.phase === "ready" && !partial ? `Changes +${additions} −${deletions}` : "Changes";
 }
 
 export function renderHistory(snapshot: ChangesSnapshot): string {
@@ -153,9 +154,9 @@ function renderImageComparison(workspaceId: string, snapshot: ChangesSnapshot, f
 const lineCounts = (totals: BucketTotals) => `<span class="changes-additions">+${totals.additions}</span><span class="changes-deletions">−${totals.deletions}</span>`;
 
 /** All files, the main work's lines, then each bucket that has files. */
-function renderSummary(fileCount: number, totals: ChangeTotals): string {
+function renderSummary(fileCount: number, totals: ChangeTotals, partial: boolean): string {
   const buckets = totals.buckets.filter(bucket => bucket.files).map(bucket => `<span class="changes-summary-bucket">${escapeHtml(bucket.name)} ${lineCounts(bucket)}</span>`).join("");
-  return `<span class="changes-summary"><span>${fileCount} ${fileCount === 1 ? "file" : "files"}</span>${lineCounts(totals.main)}${buckets}</span>`;
+  return `<span class="changes-summary"><span>${fileCount} ${fileCount === 1 ? "file" : "files"}</span>${lineCounts(totals.main)}${buckets}${partial ? "<span>Line counts exclude deferred untracked files</span>" : ""}</span>`;
 }
 
 /** Headings the viewer places above each group when files are grouped by bucket. */
@@ -168,10 +169,11 @@ export function renderDiff(workspaceId: string, snapshot: ChangesSnapshot, bucke
   const comments = placeReviewComments(reviewComments.list(workspaceId, snapshot.repository ?? ""), snapshot);
   const files = snapshot.stats.map(file => {
     const captured = snapshot.files.get(file.path)!, working = snapshot.endpoints.target === workingTree;
-    return { ...file, image: !!captured.images, editable: working && canEditFile(captured), revertible: working && canRevertFile(captured) };
+    const deferred = captured.kind === "deferred";
+    return { ...file, deferred, image: !!captured.images, editable: working && !deferred && canEditFile(captured), revertible: working && !deferred && canRevertFile(captured) };
   });
   const totals = bucketTotals(buckets, files);
-  const groupedFiles = files.map(file => ({ ...file, bucket: totals.bucketOf.get(file.path) }));
+  const groupedFiles = files.map(({ path, deferred, revertible }) => ({ path, deferred, revertible, bucket: totals.bucketOf.get(path) }));
   const items: CodeViewItem<MediaAnnotation>[] = files.map((file) => {
     const captured = snapshot.files.get(file.path)!;
     if (file.image) return mediaItem(file.path, `${snapshot.id}:${file.path}`, 0);
@@ -191,12 +193,17 @@ export function renderDiff(workspaceId: string, snapshot: ChangesSnapshot, bucke
     contentHtml: `${layoutItem("unified", "Unified diff")}${layoutItem("split", "Side-by-side diff")}<hr class="popup-menu__separator">${checkItem("Wrap long lines", "toggleWrap", true)}<hr class="popup-menu__separator">${checkItem("Show unchanged files", "toggleUnchanged", false)}${buckets.length ? checkItem("Group files by bucket", "toggleGrouped", false) : ""}`,
   });
   const collapseIcons = `<span class="changes-collapse-icon">${Icons.CollapseAll}</span><span class="changes-expand-icon">${Icons.ExpandAll}</span>`;
-  const headers = files.map((file) => `<template data-changes-header="${escapeHtml(file.path)}"><div class="changes-file-header" data-changes-edit-target="fileHeader">${contentRowHtml({
+  const headers = files.filter(file => !file.deferred).map((file) => `<template data-changes-header="${escapeHtml(file.path)}"><div class="changes-file-header" data-changes-edit-target="fileHeader">${contentRowHtml({
     width: "fill",
     kind: "compact", label: { kind: "text", text: file.path }, leadingHtml: Icons.Disclosure,
     trailingHtml: `${renderRename(file)}<span class="changes-file-stats">${file.image ? `<span class="${imageStatus[file.change].color}">${imageStatus[file.change].label}</span>` : file.binarySizes ? "<span>Binary</span>" : `<span class="changes-additions">+${file.additions}</span><span class="changes-deletions">−${file.deletions}</span>`}</span>`,
     element: { tag: "button", attributesHtml: `type="button" data-path="${escapeHtml(file.path)}" data-action="changes#toggleFile" aria-expanded="${!collapsed}"` },
   })}${file.editable ? buttonHtml({ type: "button", variant: "secondary", content: { kind: "caption", caption: "Edit" }, attributesHtml: `data-action="changes-edit#begin" data-path="${escapeHtml(file.path)}" aria-label="Edit ${escapeHtml(file.path)}"${collapsed ? " hidden" : ""}` }) + renderFileEditActions() : ""}</div></template>`).join("");
+  const deferredHeader = `<template data-changes-target="deferredHeader"><div class="changes-file-header">${contentRowHtml({
+    width: "fill", kind: "compact", label: { kind: "text", text: "" }, leadingHtml: Icons.Disclosure,
+    trailingHtml: '<span class="changes-file-stats">Untracked · open to preview</span>',
+    element: { tag: "button", attributesHtml: 'type="button" data-action="changes#toggleFile"' },
+  })}</div></template>`;
   const unchangedHeader = `<template data-changes-target="unchangedHeader"><div class="changes-file-header changes-unchanged-header" data-changes-edit-target="fileHeader">${contentRowHtml({
     width: "fill", kind: "compact", label: { kind: "text", text: "" }, leadingHtml: Icons.Disclosure,
     element: { tag: "button", attributesHtml: 'type="button" data-action="changes#toggleFile"' },
@@ -209,13 +216,13 @@ export function renderDiff(workspaceId: string, snapshot: ChangesSnapshot, bucke
   // The history-keyed parent protects Pierre’s managed DOM during live shell morphs.
   return `<section id="${domId("changes", snapshot.id, "diff")}" class="changes-diff" data-controller="changes changes-edit" data-action="changes-edit:viewer->changes#shareViewer" data-changes-edit-workspace-id-value="${escapeHtml(workspaceId)}" data-changes-edit-snapshot-id-value="${snapshot.id}" data-changes-workspace-id-value="${escapeHtml(workspaceId)}" data-changes-snapshot-id-value="${snapshot.id}" data-changes-repository-value="${escapeHtml(snapshot.repository ?? "")}" data-changes-collapsed-value="${collapsed}">
     <header class="changes-toolbar">
-      <div class="changes-controls">${renderSummary(files.length, totals)}${files.length || comments.some(comment => comment.status !== "inline") ? buttonHtml({ type: "button", variant: "secondary", disabled: files.length > 0, content: { kind: "icon-only", iconHtml: collapseIcons, label: collapsed ? "Expand all" : "Collapse all" }, attributesHtml: `data-action="changes#toggleCollapse" data-changes-target="collapseToggle" data-collapsed="${collapsed}"` }) : ""}${displayMenu}</div>
+      <div class="changes-controls">${renderSummary(files.length, totals, files.some(file => file.deferred))}${files.length || comments.some(comment => comment.status !== "inline") ? buttonHtml({ type: "button", variant: "secondary", disabled: files.length > 0, content: { kind: "icon-only", iconHtml: collapseIcons, label: collapsed ? "Expand all" : "Collapse all" }, attributesHtml: `data-action="changes#toggleCollapse" data-changes-target="collapseToggle" data-collapsed="${collapsed}"` }) : ""}${displayMenu}</div>
     </header>
     ${renderEditFeedback()}
     <div data-controller="live-surface" data-live-surface-workspace-value="${escapeHtml(workspaceId)}" data-live-surface-kind-value="review-comments" data-live-surface-key-value="${snapshot.id}" data-live-surface-eager-value="true">${renderCommentsModel(snapshot.id, comments)}</div>
     ${renderCommentActions(workspaceId, snapshot.id, comments, snapshot.repository ?? "")}
     <div id="${changesBodyId(workspaceId, snapshot.id)}-error" class="changes-error" data-changes-target="error" role="alert" hidden><span data-changes-target="errorMessage"></span>${iconButton("Dismiss file error", "dismissError", Icons.Close)}</div>
     <div class="changes-surface"><div class="changes-viewer kintsugi-pierre-host" data-changes-target="viewer" aria-label="Changes diff">${files.length ? "" : `<div class="changes-empty" data-changes-target="empty">${escapeHtml(empty)}</div>`}<div data-changes-target="viewHeader"></div><div data-changes-target="orphanHost">${renderOrphanComments(snapshot.id, comments)}<div class="changes-orphan-editor" data-changes-target="listEditor" hidden></div></div></div></div>
-    <script type="application/json" data-changes-target="model">${json({ files: groupedFiles, items })}</script>${buckets.length ? renderGroupHeadings(totals) : ""}<script type="application/json" data-changes-diff-endpoints-target="comparisonModel">${json({ endpoints: snapshot.endpoints, label: snapshot.label, baseLabel: snapshot.baseLabel, targetLabel: snapshot.targetLabel })}</script>${headers}${mediaTemplates}${unchangedHeader}${commentTemplates}
+    <script type="application/json" data-changes-target="model">${json({ files: groupedFiles, items })}</script>${buckets.length ? renderGroupHeadings(totals) : ""}<script type="application/json" data-changes-diff-endpoints-target="comparisonModel">${json({ endpoints: snapshot.endpoints, label: snapshot.label, baseLabel: snapshot.baseLabel, targetLabel: snapshot.targetLabel })}</script>${headers}${mediaTemplates}${unchangedHeader}${deferredHeader}${commentTemplates}
   </section>`;
 }

@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { captureChanges, captureHistory, commitHistory } from "../src/server/snapshot.ts";
+import { maxEagerUntrackedFiles, readUnchangedFile } from "../src/server/diff.ts";
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
@@ -20,6 +21,29 @@ async function repository(): Promise<string> {
   await git(root, "config", "user.email", "changes@example.com");
   return root;
 }
+
+test("captures a large untracked list without reading its file contents", async () => {
+  const root = await repository();
+  await writeFile(join(root, "tracked.txt"), "first\n");
+  await git(root, "add", "tracked.txt");
+  await git(root, "commit", "-m", "Initial");
+  await writeFile(join(root, "tracked.txt"), "second\n");
+  await mkdir(join(root, "generated"));
+  const count = maxEagerUntrackedFiles + 1;
+  for (let index = 0; index < count; index++) await writeFile(join(root, "generated", `${index}.txt`), `generated ${index}\n`);
+  const repo = localRepository(root);
+  const reads: string[] = [];
+  const snapshot = await captureChanges({ ...repo, workingFile: (path, editable, maxBytes) => {
+    reads.push(path);
+    return repo.workingFile(path, editable, maxBytes);
+  } });
+  expect(snapshot.stats).toHaveLength(count + 1);
+  expect(reads).toEqual(["tracked.txt"]);
+  expect(snapshot.files.get("tracked.txt")?.diff?.hunks).toHaveLength(1);
+  expect(snapshot.files.get("generated/0.txt")).toMatchObject({ kind: "deferred", change: "added" });
+  expect(snapshot.history.commits[0]?.stats).toEqual({ files: count + 1, additions: 1, deletions: 1, partial: true });
+  expect(await readUnchangedFile(repo, undefined, "generated/0.txt")).toMatchObject({ kind: "text", text: "generated 0\n" });
+});
 
 test("captures staged, unstaged, untracked, removed and renamed files without changing Git", async () => {
   const root = await repository();

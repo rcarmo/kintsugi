@@ -3,7 +3,7 @@ export const workingTree = "working";
 export const stagedChanges = "staged";
 export type { DiffEndpoints } from "./diff-endpoints.ts";
 export interface ChangesRef { name: string; kind: "local" | "remote" | "tag" }
-export interface ChangesNodeStats { files: number; additions: number; deletions: number }
+export interface ChangesNodeStats { files: number; additions: number; deletions: number; partial?: true }
 export interface ChangesCommit {
   id: string;
   parents: string[];
