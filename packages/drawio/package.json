@@ -7,6 +7,7 @@
     "./client": "./src/client/index.ts"
   },
   "dependencies": {
+    "@kintsugi/agent": "workspace:*",
     "@kintsugi/core": "workspace:*",
     "@kintsugi/design-system": "workspace:*",
     "@kintsugi/files": "workspace:*",

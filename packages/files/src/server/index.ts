@@ -1,4 +1,5 @@
-import { registerWorkspaceAgentTool } from "@kintsugi/agent/server/tools";
+import { registerWorkspaceAgentTool, registerWorkspacePresenter } from "@kintsugi/agent/server/tools";
+import { createFilePresenter } from "./agent-presenter.ts";
 import { officeFileKind } from "../office-format.ts";
 import { createOpenOfficeTool, handleOfficeRequest, officeCommands, officeCommandContributions, officeOpenApiPaths, openOfficeView, renderOfficeWorkPane } from "./office.ts";
 import { renderDelimitedRequest } from "./delimited-preview.ts";
@@ -7,7 +8,7 @@ import { Icons } from "@kintsugi/design-system/icons";
 import { markdownFileReferenceCandidates, renderMarkdown } from "@kintsugi/markdown";
 import { parseWorkspaceFileTarget, type WorkspaceFileTarget, type WorkspaceModule, type WorkspaceModuleRouteContext } from "@kintsugi/shared";
 import { jsonResponse, matchRoute, response, textResponse } from "@kintsugi/shared/http";
-import { statFilesInWorkspace, workspaceRoot } from "@kintsugi/workspace";
+import { existingFilesInWorkspace, statFilesInWorkspace, workspaceRoot } from "@kintsugi/workspace";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { fileSaveRequestSchema, type FileSaveRequest } from "../protocol.ts";
@@ -176,6 +177,12 @@ const filesWorkspaceModule: WorkspaceModule = {
     },
   }],
   initialize(context) {
+    for (const kind of ["file", "files", "office"] as const) {
+      registerWorkspacePresenter(kind, workspaceId => createFilePresenter(workspaceId, kind, {
+        existingFiles: (id, paths) => existingFilesInWorkspace(id, "agent", paths),
+        present: (id, reference) => context.presentWorkView(id, reference),
+      }));
+    }
     registerWorkspaceAgentTool("open_office_viewer", workspaceId => createOpenOfficeTool(workspaceId, async reference => { await context.presentWorkView(workspaceId, reference); context.invalidateWorkspace(workspaceId); }));
     context.events.on("workspace_agent_turn_finished", ({ workspaceId }) => {
       filesDiskChanged(workspaceId);

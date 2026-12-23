@@ -12,3 +12,7 @@ export function createView(workspaceId: string, path = ""): DiagramView {
   views.write(workspaceId, [...existing, view]);
   return view;
 }
+
+export function findOrCreateView(workspaceId: string, path: string): DiagramView {
+  return views.read(workspaceId).find(view => view.path === path) ?? createView(workspaceId, path);
+}

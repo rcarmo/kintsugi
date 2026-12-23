@@ -44,6 +44,16 @@ export function registerWorkspacePresenter(kind: string, factory: WorkspacePrese
   };
 }
 
+export function createWorkViewPresenter(kind: string, label: string, description: string, open: () => Promise<WorkspaceWorkViewReference>): WorkspacePresenterDefinition {
+  return {
+    kind, description, parameters: {},
+    async execute() {
+      const workView = await open();
+      return { content: [{ type: "text", text: `${label} pane opened.` }], details: { workView } };
+    },
+  };
+}
+
 const presentEmbedHint = " Images, videos, SVGs, and HTML files are already automatically visible to the user when you reference them with an Kintsugi embed URL in Markdown image syntax, for example: ![](artifact-preview:/work/app/screenshot.png) or ![](artifact-preview:/work/app/demo.html).";
 
 function createPresentTool(workspaceId: string, options: WorkspaceAgentToolOptions): WorkspaceTool<any, any> | undefined {

@@ -1,3 +1,4 @@
+import { createWorkViewPresenter, registerWorkspacePresenter } from "@kintsugi/agent/server/tools";
 import { Icons } from "@kintsugi/design-system/icons";
 import type { JsonValue } from "@kintsugi/core";
 import { turboStreamResponse, type WorkspaceFileTarget, type WorkspaceModuleRouteContext, type WorkspaceCommandContribution, type WorkspaceModule, type WorkspaceWorkViewPresentation, type WorkspaceWorkViewReference } from "@kintsugi/shared";
@@ -8,6 +9,11 @@ import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { handleVSCodePublicResource } from "./public-resources.ts";
 import { publicWorkspaceAppOrigin } from "@kintsugi/proxy-ingress/server";
+
+function defaultVSCodeReference(workspaceId: string): VSCodeWorkViewReference {
+  const existing = listWorkspaceVSCodeViews(workspaceId)[0];
+  return { type: "vscode", title: existing?.title ?? createWorkspaceVSCodeView(workspaceId).title };
+}
 
 function vscodeWorkViewPresentation(view: WorkspaceVSCodeView): WorkspaceWorkViewPresentation {
   return {
@@ -59,6 +65,11 @@ export const vscodeWorkspaceModule: WorkspaceModule = {
   staticFiles: { "/vscode.css": { url: new URL("../client/style.css", import.meta.url), contentType: "text/css; charset=utf-8" } },
   routes: [{ handle: (request, url) => handleVSCodePublicResource(request, url) }],
   initialize(context) {
+    registerWorkspacePresenter("vscode", workspaceId => createWorkViewPresenter("vscode", "VS Code", "Open or reuse the workspace’s VS Code pane.", async () => {
+      const workView = defaultVSCodeReference(workspaceId);
+      await context.presentWorkView(workspaceId, workView);
+      return workView;
+    }));
     context.registerWorkspaceAppResolver(async (app, requestUrl) => app.appKey === vscodeAppKey
       ? {
           ...await resolveVSCodeWorkspaceAppBackend(app, requestUrl),
@@ -71,8 +82,7 @@ export const vscodeWorkspaceModule: WorkspaceModule = {
   commands: [{
     id: "vscode.open",
     async execute({ workspaceId }) {
-      const existing = listWorkspaceVSCodeViews(workspaceId)[0];
-      return { createdWorkView: { type: "vscode", title: existing?.title ?? createWorkspaceVSCodeView(workspaceId).title } };
+      return { createdWorkView: defaultVSCodeReference(workspaceId) };
     },
   }],
   attachToWorkspace({ workspaceId }) {

@@ -112,6 +112,12 @@ function planSummary(tool: ToolView): string {
 function presentSummary(tool: ToolView): string {
   const args = toolArgs(tool), kind = stringArg(args, "kind");
   if (kind === "desktop") return "Show desktop";
+  if (kind === "drawio") return "Open Draw.io";
+  if (kind === "office") return "Open Office file";
+  if (kind === "file" || kind === "files") return "Show Files";
+  if (kind === "changes") return "Show Changes";
+  if (kind === "subagents") return "Show Subagents";
+  if (kind === "vscode") return "Open VS Code";
   if (kind === "tmux") {
     const session = stringArg(args, "session")?.replace(/\s+/g, " ").trim();
     return summaryHtml(["Show terminal", session ? truncateOneLine(session, 120) : undefined]);
