@@ -1,4 +1,4 @@
-import { registerWorkspaceAgentTool } from "@kintsugi/agent/server/tools";
+import { createWorkViewPresenter, registerWorkspaceAgentTool, registerWorkspacePresenter } from "@kintsugi/agent/server/tools";
 import { createCodeReviewTool } from "./review-tool.ts";
 import { createWorkspaceMetadataState } from "@kintsugi/workspace";
 import { reviewDeliveries } from "./review-delivery.ts";
@@ -473,6 +473,10 @@ export const kintsugiServerModule: WorkspaceModule = {
     return turboStreamResponse(replace(comparisonId(workspaceId, shown), renderComparison(workspaceId, next, state.buckets, true)) + replace(errorId(workspaceId, shown), renderError(workspaceId, shown)));
   } }],
   initialize(context) {
+    registerWorkspacePresenter("changes", workspaceId => createWorkViewPresenter("changes", "Changes", "Show the workspace’s Changes pane without submitting review comments.", async () => {
+      await context.presentWorkView(workspaceId, reference);
+      return reference;
+    }));
     invalidateWorkspace = context.invalidateWorkspace;
     registerWorkspaceAgentTool("code_review", workspaceId => createCodeReviewTool(workspaceId, reviewDeliveries, () => reviewComments.list(workspaceId)));
     context.events.on("workspace_agent_turn_finished", async ({ workspaceId }) => {

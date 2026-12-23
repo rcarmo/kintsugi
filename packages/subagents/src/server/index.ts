@@ -4,6 +4,7 @@ import type { WorkspaceModule } from "@kintsugi/shared";
 import { invalidArguments } from "@kintsugi/core";
 import { Icons } from "@kintsugi/design-system/icons";
 import { registerAgentToolPresentations } from "@kintsugi/agent/server";
+import { createWorkViewPresenter, registerWorkspacePresenter } from "@kintsugi/agent/server/tools";
 import { enabledModelOptionViews } from "@kintsugi/agent/server/model-state";
 import { listWorkspaceAgents, configureAgentDelegation, registerBuiltinAgentIntegration } from "@kintsugi/builtin-agent/server";
 import { createNativeDelegationExtension } from "./native-runtime.ts";
@@ -21,7 +22,11 @@ const reference = { type: "subagents" } as const;
 
 export const kintsugiServerModule: WorkspaceModule = {
   id: "subagents",
-  initialize() {
+  initialize(context) {
+    registerWorkspacePresenter("subagents", workspaceId => createWorkViewPresenter("subagents", "Subagents", "Show the workspace’s Subagents pane without starting delegated work.", async () => {
+      await context.presentWorkView(workspaceId, reference);
+      return reference;
+    }));
     configureAgentDelegation({
       create(models, harness) {
         const extension = createNativeDelegationExtension(harness, async (provider, id) => {

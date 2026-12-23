@@ -1,13 +1,15 @@
 import { join, posix } from "node:path";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
+import { registerWorkspacePresenter } from "@kintsugi/agent/server/tools";
 import { readJsonObject, invalidArguments, type JsonValue } from "@kintsugi/core";
 import { buttonHtml } from "@kintsugi/design-system/button";
 import { Icons } from "@kintsugi/design-system/icons";
 import { readEditableFile, writeEditableFile, EditableFileError, uploadFile, FilesPathError, filesDiskChanged } from "@kintsugi/files/server";
 import { escapeHtml, type WorkspaceModule, type WorkspaceWorkViewPresentation } from "@kintsugi/shared";
 import { textResponse } from "@kintsugi/shared/http";
-import { createView, views, type DiagramView } from "./state.ts";
+import { createDrawioPresenter } from "./agent-tool.ts";
+import { createView, findOrCreateView, views, type DiagramView } from "./state.ts";
 import { diagramPath, emptyDiagram, vendorPath } from "./paths.ts";
 import { renderDiagramPreview } from "./preview.ts";
 
@@ -80,7 +82,13 @@ export const kintsugiServerModule: WorkspaceModule = {
       return { createdWorkView: { type: "drawio", id: view.id } };
     },
   }],
-  initialize(context) { context.onWorkspaceRemoved(workspaceId => views.delete(workspaceId)); },
+  initialize(context) {
+    context.onWorkspaceRemoved(workspaceId => views.delete(workspaceId));
+    registerWorkspacePresenter("drawio", workspaceId => createDrawioPresenter(workspaceId, {
+      readFile: readEditableFile,
+      present: (id, reference) => context.presentWorkView(id, reference),
+    }));
+  },
   attachToWorkspace({ workspaceId }) {
     return { workViews: views.read(workspaceId).map(presentation), commands: [{ id: "drawio.create", label: "New Draw.io", scope: "workspace", surfaces: { ui: { placement: "work-launcher", iconHtml: Icons.Code, label: "Draw.io" } } }] };
   },
@@ -102,7 +110,7 @@ export const kintsugiServerModule: WorkspaceModule = {
       const form = await request.formData();
       try {
         const path = await openPath(workspaceId, String(form.get("path") ?? ""), false);
-        const view = views.read(workspaceId).find(view => view.path === path) ?? createView(workspaceId, path);
+        const view = findOrCreateView(workspaceId, path);
         return await context.openWorkView(workspaceId, { type: "drawio", id: view.id });
       } catch (error) {
         if (error instanceof EditableFileError || error instanceof FilesPathError) return textResponse(error.message, { status: error.status });

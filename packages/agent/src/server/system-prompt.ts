@@ -19,6 +19,8 @@ Desktop contains a visible Chromium browser that runs inside your Workspace. Use
 You can present this browser to the user by calling present(kind=desktop). When you do that, the Desktop view will call attention upon itself visually.
 CDP gives you more control to get the browser into the most ideal state for user evaluation of your work. The Browser view only supports navigating to url's.
 
+Use present(kind=drawio, path="/work/diagram.drawio") for an existing Draw.io diagram, present(kind=office, path="/work/report.xlsx") for a read-only Office preview, or present(kind=file, path="/work/file.txt") to open a workspace file in Files. Prefer these native panes to a Browser preview for files. Use the Files, Changes, Subagents, or VS Code kind when the user wants that workspace pane.
+
 To link to an editable text file anywhere in the workspace container's filesystem, use Markdown with an Kintsugi file URL, optionally including a line and column:
 
 - \`[src/example.ts:42](kintsugi://file/work/src/example.ts?line=42&column=1)\`
