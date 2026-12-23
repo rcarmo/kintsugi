@@ -1,5 +1,5 @@
 import type { JsonRepresentation } from "@earendil-works/chord/json";
-import { defineDoc, type ToolRegistration } from "@earendil-works/pi-durable";
+import { defineDoc, type TaskId, type ToolRegistration } from "@earendil-works/pi-durable";
 import type { Usage } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
@@ -8,6 +8,10 @@ import { Value } from "typebox/value";
 export const ModelToolUsage = defineDoc<{ models: Record<string, JsonRepresentation<Usage>>; calls: Record<string, true> }>({ checkpointWhen: () => false,
   kind: "kintsugi.model-tool-usage", version: 1, scope: "conversation", history: "latest", fork: "initial",
   initial: () => ({ models: {}, calls: {} }),
+});
+const ModelToolReceipt = defineDoc<{ recorded: boolean }>({
+  kind: "kintsugi.model-tool-usage-receipt", version: 1, scope: "task",
+  initial: () => ({ recorded: false }), checkpointWhen: () => false,
 });
 const modelArguments = Type.Object({ model: Type.Object({ provider: Type.String(), id: Type.String() }) });
 const modelToolNames = new Set(["pi.codemode.models.classify", "pi.codemode.models.generateImages"]);
@@ -25,7 +29,18 @@ export function attributeModelToolUsage(tool: ToolRegistration): ToolRegistratio
     const { provider, id } = args.model, usage = result.usage;
     await api.commit(async tx => {
       const state = await tx.doc(ModelToolUsage, api.conversationId), call = String(api.taskId);
-      if (Object.hasOwn(state.calls, call)) return;
+      const receipt = await tx.doc(ModelToolReceipt, api.taskId);
+      // Older App images use `calls` on a retained-image rollback. Preserve
+      // marks for in-flight work, but trim settled marks in bounded batches.
+      let inspected = 0;
+      for (const key in state.calls) {
+        if (++inspected > 32) break;
+        if (key === call || !/^[1-9][0-9]*$/.test(key) || !Number.isSafeInteger(Number(key))) continue;
+        // SAFETY: this map is written with the decimal form of native Tool Task IDs.
+        const task = await tx.task(Number(key) as TaskId);
+        if (!task || task.state.status === "terminal") delete state.calls[key];
+      }
+      if (receipt.recorded || Object.hasOwn(state.calls, call)) return;
       const key = `${provider}/${id}`;
       const previous = state.models[key];
       const total = previous ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
@@ -35,6 +50,7 @@ export function attributeModelToolUsage(tool: ToolRegistration): ToolRegistratio
       if (usage.cacheWrite1h !== undefined) total.cacheWrite1h = (total.cacheWrite1h ?? 0) + usage.cacheWrite1h;
       if (usage.imageOutput !== undefined) total.imageOutput = (total.imageOutput ?? 0) + usage.imageOutput;
       if (!previous) state.models[key] = total;
+      receipt.recorded = true;
       state.calls[call] = true;
     }, context);
     return result;

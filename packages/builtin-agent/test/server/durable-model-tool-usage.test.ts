@@ -42,6 +42,11 @@ test("classifier and image calls preserve actual provider/model attribution with
   const record = { agentId: "agent", title: "Agent", label: "Agent" };
   try {
     const agent = await workspace.agent(record, { model: { provider: "faux", modelId: "faux-1" }, instructions: "Stable application instructions" });
+    await workspace.harness.commit(async tx => {
+      const state = await tx.doc(ModelToolUsage, agent.id);
+      // A stale task marker left by the old conversation-wide accounting.
+      state.calls["1000000"] = true;
+    }, context);
     faux.setResponses([fauxAssistantMessage([fauxToolCall("invoke_models", {})], { stopReason: "toolUse" }), fauxAssistantMessage("Finished")]);
     await (await agent.submit({ type: "input", content: "Use the models", requestId: "first" }, context)).wait(context);
     const usage = await workspace.harness.snapshot(ModelToolUsage, agent.id, context);
@@ -49,7 +54,10 @@ test("classifier and image calls preserve actual provider/model attribution with
     expect(usage?.models["classifier-provider/classifier-model"]?.cost.total).toBeCloseTo(0.066);
     expect(usage?.models["classifier-provider/classifier-model"]).not.toHaveProperty("imageOutput");
     expect(usage?.models["image-provider/image-model"]).toEqual(imageUsage);
-    expect(Object.keys(usage!.calls)).toHaveLength(3); expect(executed).toBe(3);
+    expect(usage!.calls).not.toHaveProperty("1000000");
+    // Only the most recent mark remains for rollback; earlier tasks settled.
+    expect(Object.keys(usage!.calls)).toHaveLength(1);
+    expect(executed).toBe(3);
     expect(prefixes[0]).toBe(prefixes[1]);
     const originalSession = sessionIds[0];
     expect(originalSession).toBeTruthy(); expect(sessionIds[1]).toBe(originalSession);

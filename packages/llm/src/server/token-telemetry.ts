@@ -43,7 +43,7 @@ export class TokenTelemetry {
   constructor(readonly dataDir: string, private readonly now = Date.now, private readonly send = sendCarbon) {
     this.configPath = join(dataDir, "telemetry/config.json");
   }
-  private database() { return this.store ??= new TokenTelemetryStore(join(this.dataDir, "telemetry/usage.sqlite")); }
+  private database() { return this.store ??= new TokenTelemetryStore(join(this.dataDir, "telemetry/usage.sqlite"), this.now); }
   private serialize<T>(run: () => Promise<T>): Promise<T> {
     const result = this.tail.then(run);
     this.tail = result.then(() => {}, () => {});
@@ -82,14 +82,16 @@ export class TokenTelemetry {
       }
       if (next.enabled && !current.enabled) {
         db.clearBaselines();
-        await baselineNativeUsage(this.dataDir, db);
-        for (const source of this.sources.values()) {
-          const counters = await source.read();
-          db.transaction(() => { for (const record of counters) db.counter(source.id, record, true); db.markSource(source.id); });
-        }
-        const now = this.now();
-        db.setState("enabledAt", String(now));
-        db.setState("lastBatch", String(now));
+        try {
+          await baselineNativeUsage(this.dataDir, db);
+          for (const source of this.sources.values()) {
+            const counters = await source.read();
+            db.transaction(() => { for (const record of counters) db.counter(source.id, record, true); db.markSource(source.id); });
+          }
+          const now = this.now();
+          db.setState("enabledAt", String(now));
+          db.setState("lastBatch", String(now));
+        } finally { db.maintain(this.now()); }
       }
       await writeJsonAtomic(this.configPath, next, { mode: 0o600 });
       this.configuration = next;
@@ -107,6 +109,7 @@ export class TokenTelemetry {
         if (db.hasSource(source.id)) return;
         const counters = await source.read();
         db.transaction(() => { for (const record of counters) db.counter(source.id, record, true); db.markSource(source.id); });
+        db.maintain(this.now());
       });
     } catch (error) { this.report(error); }
     return async () => {
@@ -116,6 +119,7 @@ export class TokenTelemetry {
           if ((await this.config()).enabled) {
             const counters = await source.read(), db = this.database();
             db.transaction(() => { for (const record of counters) db.counter(source.id, record); });
+            db.maintain(this.now());
           }
           this.sources.delete(source.id);
         });
@@ -126,13 +130,16 @@ export class TokenTelemetry {
     return this.serialize(async () => {
       if (this.closed || !(await this.config()).enabled) return;
       const db = this.database();
-      for (const source of this.sources.values()) {
-        const counters = await source.read();
-        db.transaction(() => { for (const record of counters) db.counter(source.id, record); db.markSource(source.id); });
-      }
-      // Model registry creation reads app configuration only; it never opens a workspace or calls a provider.
-      const models = await createPiModelRuntime().catch(error => { this.report(error); return undefined; });
-      await collectNativeUsage(this.dataDir, db, Number(db.state("enabledAt")), record => estimateTelemetryCost(record, models?.getModel(record.provider, record.model)));
+      db.maintain(this.now());
+      try {
+        for (const source of this.sources.values()) {
+          const counters = await source.read();
+          db.transaction(() => { for (const record of counters) db.counter(source.id, record); db.markSource(source.id); });
+        }
+        // Model registry creation reads app configuration only; it never opens a workspace or calls a provider.
+        const models = await createPiModelRuntime().catch(error => { this.report(error); return undefined; });
+        await collectNativeUsage(this.dataDir, db, Number(db.state("enabledAt")), record => estimateTelemetryCost(record, models?.getModel(record.provider, record.model)));
+      } finally { db.maintain(this.now()); }
     });
   }
   async flush(force = false) {
@@ -144,16 +151,24 @@ export class TokenTelemetry {
         if (force || now - Number(db.state("lastBatch") ?? 0) >= config.intervalMinutes * 60_000) db.batch(config, now);
         else db.trim(now);
       });
-      const batches = db.nextBatches();
-      if (batches.length) {
-        await this.send(config.host, config.port, batches.map(batch => batch.payload).join(""));
-        db.transaction(() => { for (const batch of batches) db.delivered(batch.id, this.now()); });
-        this.failure = "";
-      }
+      try {
+        const batches = db.nextBatches();
+        if (batches.length) {
+          await this.send(config.host, config.port, batches.map(batch => batch.payload).join(""));
+          db.transaction(() => { for (const batch of batches) db.delivered(batch.id, this.now()); });
+          this.failure = "";
+        }
+      } finally { db.reclaimSpace(); }
     });
   }
   async test(input: TelemetryConfig) { const config = parseTelemetryConfig(input); await this.send(config.host, config.port); }
-  async discard() { return this.serialize(async () => { this.database().transaction(() => this.database().discard()); }); }
+  async discard() {
+    return this.serialize(async () => {
+      const db = this.database();
+      db.transaction(() => db.discard());
+      db.reclaimSpace();
+    });
+  }
   // oxlint-disable-next-line anti-slop/no-unknown-parameters -- Central boundary for caught filesystem, source and network errors.
   private report(error: unknown) {
     this.failure = error instanceof Error ? error.message : String(error);

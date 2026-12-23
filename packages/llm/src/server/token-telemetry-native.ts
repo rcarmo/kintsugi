@@ -264,6 +264,7 @@ export async function baselineNativeUsage(dataDir: string, store: TokenTelemetry
 /** Incremental bounded reads; cursor and counted events commit atomically, so a crash can safely replay a chunk. */
 export async function collectNativeUsage(dataDir: string, store: TokenTelemetryStore, cutoff: number, estimate: (record: TelemetryUsage) => void): Promise<void> {
   const files = await discoverNativeUsageFiles(dataDir);
+  const floor = store.nativeReplayFloor();
   const after = store.state("lastFile") ?? "";
   const ordered = [...files.filter(file => file.path > after), ...files.filter(file => file.path <= after)];
   let read = 0;
@@ -275,6 +276,7 @@ export async function collectNativeUsage(dataDir: string, store: TokenTelemetryS
     const { handle, stat, identity } = opened;
     try {
       const saved = store.cursor(file.path);
+      if (!saved && stat.mtimeMs <= floor) continue;
       const cursor: TelemetryFileCursor = saved && saved.identity === identity && saved.offset <= stat.size ? { ...saved } : { offset: 0, identity, skipping: false, metadata: JSON.stringify(emptyState()) };
       const state = Value.Parse(nativeStateSchema, JSON.parse(cursor.metadata));
       const buffer = Buffer.alloc(Math.min(maxReadBytes, stat.size - cursor.offset));
@@ -282,7 +284,14 @@ export async function collectNativeUsage(dataDir: string, store: TokenTelemetryS
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, cursor.offset);
       read += bytesRead;
       let consumed = 0;
-      const records: TelemetryUsage[] = [];
+      const records: { record: TelemetryUsage; occurred: number }[] = [];
+      const recordUsage = (row: JsonObject) => {
+        const occurred = date(row.timestamp);
+        // Old rows still rebuild branch/cumulative context on a cursor replay.
+        for (const record of nativeUsageRecords(file.format, row, state, Math.max(cutoff, floor), identity)) {
+          if (occurred > floor) records.push({ record, occurred });
+        }
+      };
       for (let index = 0; index < bytesRead; index++) {
         if (buffer[index] !== 10) continue;
         const line = buffer.subarray(consumed, index).toString("utf8");
@@ -290,7 +299,7 @@ export async function collectNativeUsage(dataDir: string, store: TokenTelemetryS
         if (cursor.skipping) { cursor.skipping = false; continue; }
         try {
           const row: unknown = JSON.parse(line);
-          if (isJsonObject(row)) records.push(...nativeUsageRecords(file.format, row, state, cutoff, identity));
+          if (isJsonObject(row)) recordUsage(row);
         } catch (error) { if (!(error instanceof SyntaxError)) throw error; store.increment("invalidRows"); }
       }
       // Grow a bounded read for a long complete row on the next pass, rather than allocating an entire history.
@@ -301,7 +310,7 @@ export async function collectNativeUsage(dataDir: string, store: TokenTelemetryS
         if (end >= 0) {
           consumed = end + 1;
           if (!cursor.skipping) {
-            try { const row: unknown = JSON.parse(extra.subarray(0, end).toString("utf8")); if (isJsonObject(row)) records.push(...nativeUsageRecords(file.format, row, state, cutoff, identity)); }
+            try { const row: unknown = JSON.parse(extra.subarray(0, end).toString("utf8")); if (isJsonObject(row)) recordUsage(row); }
             catch (error) { if (!(error instanceof SyntaxError)) throw error; store.increment("invalidRows"); }
           }
           cursor.skipping = false;
@@ -309,7 +318,7 @@ export async function collectNativeUsage(dataDir: string, store: TokenTelemetryS
         read += result.bytesRead;
       }
       store.transaction(() => {
-        for (const record of records) { estimate(record); store.event(record); }
+        for (const { record, occurred } of records) { estimate(record); store.event(record, occurred); }
         store.saveCursor(file.path, { ...cursor, offset: cursor.offset + consumed, metadata: JSON.stringify(state) });
         store.setState("lastFile", file.path);
       });

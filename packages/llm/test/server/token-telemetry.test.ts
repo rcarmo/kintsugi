@@ -182,6 +182,29 @@ test("waits for complete JSONL rows and survives rotation, truncation and copied
   store.delivered(store.nextBatch()!.id, cutoff); expect(store.nextBatch()!.payload).toContain(".tokens.total 38 ");
 });
 
+test("a copied native history cannot replay rows after their event IDs expire", async () => {
+  const dir = await directory();
+  let now = Date.parse(at);
+  const dbPath = join(dir, "telemetry/usage.sqlite");
+  let store = new TokenTelemetryStore(dbPath, () => now);
+  try {
+    await history(dir, "home/.claude/projects/-work/original.jsonl", [claudeRow("original")]);
+    await collectNativeUsage(dir, store, cutoff, noopEstimate);
+    expect(store.pending()).toBe(1);
+    store.discard();
+    now += maxTelemetrySpoolAgeMs + 1;
+    store.maintain(now);
+    expect(store.db.query<{ n: number }, []>("SELECT count(*) AS n FROM events").get()!.n).toBe(0);
+    store.close();
+    store = new TokenTelemetryStore(dbPath, () => now);
+    await history(dir, "home/.claude/projects/-work/copy.jsonl", [claudeRow("original"), claudeRow("fresh", new Date(now).toISOString())]);
+    await collectNativeUsage(dir, store, cutoff, noopEstimate);
+    store.batch(config, now);
+    expect(store.nextBatch()?.payload).toContain(".tokens.total 38 ");
+    expect(store.db.query<{ id: string }, []>("SELECT id FROM events").all()).toEqual([{ id: "claude:fresh" }]);
+  } finally { store.close(); }
+});
+
 test("skips oversized rows with diagnostics and processes the following valid record", async () => {
   const { dir, store } = await storeFixture();
   const path = await history(dir, "home/.claude/projects/-work/a.jsonl", []);
