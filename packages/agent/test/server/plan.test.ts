@@ -9,6 +9,28 @@ import { handlePlanRequest, planChannel } from "../../src/server/plan-web.ts";
 let directory: string;
 beforeEach(async () => { directory = await mkdtemp(join(tmpdir(), "agent-plan-")); });
 afterEach(async () => { await rm(directory, { recursive: true, force: true }); });
+test("discarding editable plans is idempotent and preserves Saved plans and other workspaces", async () => {
+  const store = createAgentPlanStore(directory);
+  store.change("workspace", "saved", { action: "write", markdown: "- [ ] Keep" });
+  store.retain("workspace", new Map([["saved", "Saved Agent"]]));
+  store.change("workspace", "closed", { action: "write", markdown: "- [ ] Discard" });
+  store.change("workspace", "other", { action: "write", markdown: "- [ ] Still active" });
+  store.change("elsewhere", "closed", { action: "write", markdown: "- [ ] Another workspace" });
+  store.discardUnretained("workspace", "closed");
+  store.discardUnretained("workspace", "closed");
+  store.discardUnretained("workspace", "saved");
+  const reopened = createAgentPlanStore(directory);
+  expect(reopened.read("workspace", "closed").revision).toBe(0);
+  expect(reopened.read("workspace", "other").markdown).toContain("Still active");
+  expect(reopened.read("elsewhere", "closed").markdown).toContain("Another workspace");
+  expect(reopened.retained("workspace").map(plan => plan.title)).toEqual(["Saved Agent"]);
+  reopened.discardUnretained("workspace");
+  expect(reopened.read("workspace", "other").revision).toBe(0);
+  expect(reopened.read("workspace", "saved").markdown).toContain("Keep");
+  reopened.discardUnretained("elsewhere", "closed");
+  expect(await Bun.file(join(directory, "workspaces/elsewhere/metadata/agent-plans.json")).exists()).toBe(false);
+});
+
 test("reset retains only saved plan text and moves it once to an empty replacement Agent", () => {
   const store = createAgentPlanStore(directory);
   store.change("workspace", "old", { action: "write", markdown: "# Objective\n\n- [-] Active\n- [x] Done" });
@@ -16,6 +38,8 @@ test("reset retains only saved plan text and moves it once to an empty replaceme
   store.change("workspace", "empty", { action: "write", markdown: "" });
   store.change("other", "old", { action: "write", markdown: "- [ ] Other workspace" });
   store.retain("workspace", new Map([["old", "Original Agent"]]));
+  store.discardUnretained("workspace");
+  expect(store.read("workspace", "empty").revision).toBe(0);
   store.change("workspace", "old", { action: "write", markdown: "# Objective\n\n- [x] Active\n- [x] Done" });
   const reopened = createAgentPlanStore(directory);
   expect(reopened.retained("workspace").map(({ agentId, title }) => [agentId, title])).toEqual([["child", "Plan from child"], ["old", "Original Agent"]]);
@@ -88,6 +112,34 @@ test("identifiers, payload limits and foreign target selectors are rejected", ()
   // External JSON is validated by the mutation boundary, including unknown target fields.
   expect(() => store.change("w", "a", JSON.parse('{"action":"read","agentId":"foreign"}'))).toThrow();
 });
+test("a plan write delayed in transit cannot recreate the plan of a closed Agent", async () => {
+  const previous = process.env.KINTSUGI_DATA_DIR; process.env.KINTSUGI_DATA_DIR = directory;
+  try {
+    const workspaceId = "plan-close-race", agentId = "closing";
+    await mkdir(join(directory, "workspaces", workspaceId, "metadata"), { recursive: true });
+    const store = agentPlanStore();
+    store.change(workspaceId, agentId, { action: "write", markdown: "- [ ] Before close" });
+    let active = true;
+    registerPlanAgentResolver("plan-close-race", async (workspace, id) => active && workspace === workspaceId && id === agentId ? { id, title: "Closing" } : undefined);
+    const body = new TransformStream<Uint8Array>();
+    const request = new Request(`http://fixture/workspaces/${workspaceId}/agent-plans/${agentId}`, {
+      method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json" }, body: body.readable,
+    });
+    const pending = handlePlanRequest(request, new URL(request.url), { openWorkView: async () => new Response(), renderModalPage: async () => new Response() });
+    await Bun.sleep(0);
+    active = false;
+    store.discardUnretained(workspaceId, agentId);
+    const writer = body.writable.getWriter();
+    await writer.write(new TextEncoder().encode(JSON.stringify({ action: "write", markdown: "- [ ] After close" })));
+    await writer.close();
+    expect((await pending)?.status).toBe(404);
+    expect(store.read(workspaceId, agentId).revision).toBe(0);
+  } finally {
+    if (previous === undefined) delete process.env.KINTSUGI_DATA_DIR;
+    else process.env.KINTSUGI_DATA_DIR = previous;
+  }
+});
+
 test("HTTP JSON reads/mutations are per-agent, revisioned and cannot start execution", async () => {
   const previous = process.env.KINTSUGI_DATA_DIR; process.env.KINTSUGI_DATA_DIR = directory;
   try {

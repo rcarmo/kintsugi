@@ -94,14 +94,14 @@ export const handlePlanRequest: NonNullable<WorkspaceModule["routes"]>[number]["
     const workspaceId = decodeURIComponent(saved[1]!), sourceId = decodeURIComponent(saved[2]!);
     const id = (await request.formData()).get("agentId");
     if (!Value.Check(planTargetSchema, id)) throw invalidArguments("Choose an Agent for this plan");
-    const target = await requirePlanAgent(workspaceId, id);
-    if (target.readOnly) return new Response("This Agent is read-only", { status: 403 });
     try {
       await requirePlanAgent(workspaceId, sourceId);
       return new Response("The original Agent is still available. Close it before moving the plan.", { status: 409 });
     } catch (error) {
       if (!(error instanceof KintsugiCoreError) || error.code !== "agent_not_found") throw error;
     }
+    const target = await requirePlanAgent(workspaceId, id);
+    if (target.readOnly) return new Response("This Agent is read-only", { status: 403 });
     try { agentPlanStore().moveRetained(workspaceId, sourceId, target.id); }
     catch (error) { if (error instanceof AgentPlanConflict) return new Response(error.message, { status: 409 }); throw error; }
     return new Response(null, { status: 303, headers: { Location: `/workspaces/${encodeURIComponent(workspaceId)}?${new URLSearchParams({ agent: target.id, workView: "saved-agent-plans:saved-agent-plans" })}` } });
@@ -111,15 +111,18 @@ export const handlePlanRequest: NonNullable<WorkspaceModule["routes"]>[number]["
   const workspaceId = decodeURIComponent(match[1]!), agentId = decodeURIComponent(match[2]!);
   const json = requestAcceptsJson(request);
   try {
+    if (request.method !== "GET" && request.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, POST" } });
+    // Read the body before resolving the Agent so a write delayed in transit
+    // cannot recreate a plan after the close operation discards it.
+    const input = request.method === "POST" ? await readJsonObject(request) : undefined;
     const agent = await requirePlanAgent(workspaceId, agentId);
     let plan: AgentPlan;
-    if (request.method === "GET") plan = agentPlanStore().read(workspaceId, agentId);
-    else if (request.method === "POST") {
+    if (input === undefined) plan = agentPlanStore().read(workspaceId, agentId);
+    else {
       if (agent.readOnly) return new Response("This Agent is read-only", { status: 403 });
-      const input = await readJsonObject(request);
       if (!Value.Check(agentPlanInputSchema, input)) throw invalidArguments("Invalid plan action or fields");
       plan = agentPlanStore().change(workspaceId, agentId, input);
-    } else return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, POST" } });
+    }
     const headers = { "x-kintsugi-plan-revision": String(plan.revision) };
     return json ? jsonResponse({ agent, plan }, { headers }) : stream(update(planContentId(workspaceId), planForm(workspaceId, agent, plan)), { headers });
   } catch (error) {

@@ -47,6 +47,16 @@ export function createAgentPlanStore(dataDir = getKintsugiRuntimeContext().kints
         ...plan, retainedTitle: titles.get(plan.agentId) ?? `Plan from ${plan.agentId.slice(0, 12)}`,
       } : plan) });
     },
+    // Agent close discards one editable plan. Successful workspace reset
+    // discards all editable records that retain() did not mark as Saved plans.
+    discardUnretained(workspaceId: string, agentId?: string): void {
+      validateIdentity(workspaceId, agentId ?? "plan");
+      const { plans } = storage.read(workspaceId);
+      const remaining = plans.filter(plan => plan.retainedTitle !== undefined || (agentId !== undefined && plan.agentId !== agentId));
+      if (remaining.length === plans.length) return;
+      if (remaining.length) storage.write(workspaceId, { plans: remaining });
+      else storage.delete(workspaceId);
+    },
     moveRetained(workspaceId: string, sourceId: string, agentId: string): AgentPlan {
       validateIdentity(workspaceId, sourceId);
       validateIdentity(workspaceId, agentId);

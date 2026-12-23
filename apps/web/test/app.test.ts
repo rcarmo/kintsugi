@@ -1,4 +1,5 @@
 import { KintsugiCoreError, createKintsugiEventBus, type KintsugiEventBus } from "@kintsugi/core";
+import { agentPlanStore } from "@kintsugi/agent/server/plan";
 import { type WorkspaceAgentTabProvider, type WorkspaceModule } from "@kintsugi/shared";
 import { describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -123,6 +124,28 @@ describe("Agent type app integration", () => {
       commands: [{ id: "test.command", execute() { return {}; } }],
       attachToWorkspace() { return { commands: [{ id: "test.command", label: "Test command", scope: "workspace", inputSchema }] }; },
     }]);
+  });
+
+  test("Agent close discards its editable plan only after provider cleanup succeeds", async () => {
+    await withTestApp([{ id: "closing", title: "Closing" }, { id: "active", title: "Active" }], async ({ app, agent, workspaceId }) => {
+      const plans = agentPlanStore();
+      plans.change(workspaceId, "saved", { action: "write", markdown: "- [ ] Keep the saved plan" });
+      plans.retain(workspaceId, new Map([["saved", "Saved Agent"]]));
+      plans.change(workspaceId, "closing", { action: "write", markdown: "- [ ] Remove after close" });
+      plans.change(workspaceId, "active", { action: "write", markdown: "- [ ] Keep active plan" });
+      const originalClose = agent.module.agentType!.tabs.close;
+      const close = () => app.fetch(new Request(`http://test.local/workspaces/${workspaceId}/agents/closing/close`, {
+        method: "POST", headers: { accept: "application/json", origin: "http://test.local" },
+      }));
+      agent.module.agentType!.tabs.close = async () => { throw new Error("Provider close failed"); };
+      expect((await close()).ok).toBe(false);
+      expect(plans.read(workspaceId, "closing").markdown).toContain("Remove after close");
+      agent.module.agentType!.tabs.close = originalClose;
+      expect((await close()).status).toBe(200);
+      expect(plans.read(workspaceId, "closing").revision).toBe(0);
+      expect(plans.read(workspaceId, "active").markdown).toContain("Keep active plan");
+      expect(plans.retained(workspaceId).map(plan => plan.title)).toEqual(["Saved Agent"]);
+    });
   });
 
   test("warning dismissal does not attach modules or list Agents", async () => {

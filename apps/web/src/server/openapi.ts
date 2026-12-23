@@ -48,7 +48,7 @@ export function kintsugiOpenApi(commands: WorkspaceModuleCommandHandler[], contr
   const commandSchemas = Object.fromEntries(commands.map((command) => [command.id, command.inputSchema ?? emptyWorkspaceCommandInputSchema]));
   const closeAgentPath = { post: {
     summary: "Close an Agent using its Agent type lifecycle",
-    description: "Closing retains the Agent transcript, but the closed Agent cannot be reopened or resumed.",
+    description: "Closing retains the Agent transcript and any Saved plan, and discards the editable plan. The closed Agent cannot be reopened or resumed.",
     parameters: [workspaceId, agentId],
     responses: {
       ...jsonResponse("Agent closed", { $ref: "#/components/schemas/AgentCloseResult" }),

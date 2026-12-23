@@ -1261,6 +1261,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     const before = await agentTabs.list({ workspaceId });
     if (!before.some(agent => agent.id === agentId)) throw new KintsugiCoreError("agent_not_found", `Agent not found: ${agentId}`);
     await agentTabs.close({ workspaceId, agentId });
+    agentPlanStore().discardUnretained(workspaceId, agentId);
     registry.clearSurfaceAttention(workspaceId, `agent:${agentId}`);
     if (requestAcceptsJson(request) && !wantsStream(request)) {
       const agents = await agentPaneContributions(workspaceId);
@@ -1314,6 +1315,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
           logError(`Agent reset in ${workspaceId} did not finish: ${errorMessage(error)}`);
           return failure(`Some Agent data may already have been deleted. Workspace files and plans were kept. ${errorMessage(error)}`);
         }
+        plans.discardUnretained(workspaceId);
         for (const tab of tabs) {
           registry.setAgentBusy(workspaceId, `agent:${tab.id}`, false);
           registry.clearSurfaceAttention(workspaceId, `agent:${tab.id}`);
