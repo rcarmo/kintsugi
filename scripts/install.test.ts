@@ -5,11 +5,11 @@ import { join } from "node:path";
 
 const installer = (await Bun.file(new URL("./install.sh", import.meta.url)).text()).replace("no_updater=0", "no_updater=1");
 
-function run(options: { healthRecovery?: "transient" | "persistent"; replacementDataVersion?: number; finalReplacementDataVersion?: number; replacementAppCompatibility?: string; resourceDataVersion?: number; finalResourceDataVersion?: number; appResourceCompatibility?: string; rememberedLimits?: string; hostMemoryAvailable?: number; currentMemoryPercent?: string; resourceLimits?: string; hostMemory?: number; hostCpus?: number; networkDataVersion?: number; systemCompatibility?: string; appNetworkCompatibility?: string; hostUpdater?: boolean; updaterAot?: "working" | "missing" | "mismatch"; systemd?: boolean; tmpfilesFails?: boolean; savedStorageDriver?: string; storageCompatible?: boolean; erofsMissing?: boolean; savedRepository?: string; savedHostname?: string; appPrepareFails?: boolean; savedRegistry?: boolean; rollbackAvailable?: boolean; installerCompatible?: boolean; promptRepository?: string; promptHostname?: string; systemState?: "restarting" | "exited"; portMappings?: string; nonRoot?: boolean; denySudo?: boolean; mac?: boolean; wsl?: boolean; installed?: boolean; old?: boolean; legacyAtelier?: boolean; legacyVolumeOnly?: boolean; legacyPreSystem?: boolean; legacyDownloadFails?: boolean; legacyDelegateFails?: boolean; pullFails?: boolean; pullDenied?: boolean; appFails?: boolean; retryUpdateRequest?: boolean; rejectUpdateRequest?: boolean; pendingHealth?: boolean; missingFilesystem?: boolean; loadable?: boolean; uninstallAnswer?: string; uninstallFails?: boolean; uninstallRequestFails?: boolean; inventoryFails?: boolean; volumeOnly?: boolean; volumeRemovalFails?: boolean; initiallyStopped?: boolean } = {}, args: string[] = []) {
+function run(options: { dockerInfoError?: string; dockerContext?: string; healthRecovery?: "transient" | "persistent"; replacementDataVersion?: number; finalReplacementDataVersion?: number; replacementAppCompatibility?: string; resourceDataVersion?: number; finalResourceDataVersion?: number; appResourceCompatibility?: string; rememberedLimits?: string; hostMemoryAvailable?: number; currentMemoryPercent?: string; resourceLimits?: string; hostMemory?: number; hostCpus?: number; networkDataVersion?: number; systemCompatibility?: string; appNetworkCompatibility?: string; hostUpdater?: boolean; updaterAot?: "working" | "missing" | "mismatch"; systemd?: boolean; tmpfilesFails?: boolean; savedStorageDriver?: string; storageCompatible?: boolean; erofsMissing?: boolean; savedRepository?: string; savedHostname?: string; appPrepareFails?: boolean; savedRegistry?: boolean; rollbackAvailable?: boolean; installerCompatible?: boolean; promptRepository?: string; promptHostname?: string; systemState?: "restarting" | "exited"; portMappings?: string; nonRoot?: boolean; denySudo?: boolean; mac?: boolean; wsl?: boolean; installed?: boolean; old?: boolean; legacyAtelier?: boolean; legacyVolumeOnly?: boolean; legacyPreSystem?: boolean; legacyDownloadFails?: boolean; legacyDelegateFails?: boolean; pullFails?: boolean; pullDenied?: boolean; appFails?: boolean; retryUpdateRequest?: boolean; rejectUpdateRequest?: boolean; pendingHealth?: boolean; missingFilesystem?: boolean; loadable?: boolean; uninstallAnswer?: string; uninstallFails?: boolean; uninstallRequestFails?: boolean; inventoryFails?: boolean; volumeOnly?: boolean; volumeRemovalFails?: boolean; initiallyStopped?: boolean } = {}, args: string[] = []) {
   const pinned = `sha256:${"c".repeat(64)}`;
   const logPath = `/tmp/kintsugi-install-test-${crypto.randomUUID()}.log`;
   const mock = `
-mktemp() { if [ "\${1:-}" = -d ]; then command mktemp "$@"; return; fi; if [[ "$*" == *atelier-legacy-uninstall* ]]; then echo "${logPath}.legacy"; else echo "${logPath}"; fi; }
+mktemp() { if [ "\${1:-}" = -d ]; then command mktemp "$@"; return; fi; if [[ "$*" == *atelier-legacy-uninstall* ]]; then : > "${logPath}.legacy"; echo "${logPath}.legacy"; else : > "${logPath}"; echo "${logPath}"; fi; }
 curl() { printf 'CURL %s\\n' "$*" >&2; return ${options.legacyDownloadFails ? 22 : 0}; }
 bash() { printf 'LEGACY BASH %s\\n' "$*" >&2; return ${options.legacyDelegateFails ? 1 : 0}; }
 sleep() { command sleep 0.01; }
@@ -41,7 +41,15 @@ awk() { if [[ "$*" == *MemAvailable* ]]; then echo ${options.hostMemoryAvailable
 module_loaded=0
 container_present=${options.installed ? 1 : 0}
 volume_present=${options.installed || options.volumeOnly ? 1 : 0}
-grep() { if [[ "$*" == *microsoft* ]]; then return ${options.wsl ? 0 : 1}; fi; if [[ "$*" == *erofs* ]] && [ "${options.erofsMissing ? 1 : 0}" -eq 1 ]; then return 1; fi; [ "$module_loaded" -eq 1 ] || return ${options.missingFilesystem ? 1 : 0}; }
+grep() {
+  case "\${*: -1}" in
+    /proc/sys/kernel/osrelease) return ${options.wsl ? 0 : 1} ;;
+    /proc/filesystems)
+      if [[ "$*" == *erofs* ]] && [ "${options.erofsMissing ? 1 : 0}" -eq 1 ]; then return 1; fi
+      [ "$module_loaded" -eq 1 ] || return ${options.missingFilesystem ? 1 : 0} ;;
+    *) command grep "$@" ;;
+  esac
+}
 modprobe() {
   printf 'MODPROBE %s\\n' "$*" >&2
   module_loaded=1
@@ -95,6 +103,9 @@ docker() {
       fi
       return 0 ;;
     'stats --no-stream') echo ${options.currentMemoryPercent ?? '0.00%'}; return 0 ;;
+    'info ')
+      if [ -n '${options.dockerInfoError ?? ''}' ]; then printf '%s\\n' '${options.dockerInfoError ?? ''}' >&2; return 1; fi
+      return 0 ;;
     'info --format') if [[ "$*" == *MemTotal* ]]; then echo ${options.hostMemory ?? 17179869184}; else echo ${options.hostCpus ?? 8}; fi; return 0 ;;
     'image inspect') if [[ "$*" == *'org.kintsugi.system-version'* ]]; then echo ${options.systemCompatibility ?? '0'}; elif [[ "$*" == *'host-updater-aot'* ]]; then echo ${options.updaterAot ? 1 : 0}; elif [[ "$*" == *'deployment-config'* || "$*" == *'host-updater'* ]]; then echo 1; elif [[ "$*" == *'storage-drivers'* ]]; then echo ${options.storageCompatible === false ? 'erofs' : 'erofs,overlayfs'}; elif [[ "$*" == *'installer-config'* ]]; then echo ${options.installerCompatible === false ? 0 : 1}; elif [[ "$*" == *'{{.Id}}'* ]]; then echo ${pinned}; fi; return 0 ;;
     'pull '*)
@@ -164,7 +175,7 @@ docker() {
       `if [ "$1" = action ]; then action=update; elif [ "$1" = source_repository ]; then source_repository=${JSON.stringify(options.promptRepository ?? "")}; elif [ "$1" = tailscale_hostname ]; then tailscale_hostname=${JSON.stringify(options.promptHostname ?? "")}; else answer=${JSON.stringify(options.uninstallAnswer ?? (options.installed ? "yes" : "1"))}; fi`,
     );
   const fixtureScript = options.healthRecovery === "persistent" ? script.replace('"$((SECONDS-recovery_start))" -ge 60', '"$((SECONDS-recovery_start))" -ge 0') : script;
-  const result = Bun.spawnSync([process.platform === "darwin" ? "/bin/bash" : "bash", "-c", mock + fixtureScript, "installer", ...args], { stdin: "ignore" });
+  const result = Bun.spawnSync([process.platform === "darwin" ? "/bin/bash" : "bash", "-c", mock + fixtureScript, "installer", ...args], { stdin: "ignore", env:{...process.env,DOCKER_HOST:"",DOCKER_CONTEXT:options.dockerContext ?? ""} });
   const log = Bun.spawnSync(["cat", logPath]).stdout.toString();
   const hostTrace = Bun.spawnSync(["cat", `${logPath}.host`]).stdout.toString();
   const tmpfiles = Bun.spawnSync(["cat", `${logPath}.tmpfiles`]).stdout.toString();
@@ -990,4 +1001,18 @@ test("installer rechecks resource compatibility after shutdown and retains the o
   expect(result.output).toContain("Workspace resource settings changed");
   expect(result.output).toContain("DOCKER start kintsugi-system");
   expect(result.output).not.toContain("DOCKER rm kintsugi-system");
+});
+
+for (const fixture of [
+  { name:"stopped local Linux Docker", error:"Cannot connect to the Docker daemon at unix:///var/run/docker.sock", expected:"On systemd Linux, run: sudo systemctl start docker" },
+  { name:"stopped macOS Docker", error:"failed to connect to the docker API at unix:///Users/agent/.colima/default/docker.sock", mac:true, expected:"Start Docker Desktop or Colima" },
+  { name:"local socket permissions", error:"permission denied while trying to connect at unix:///var/run/docker.sock", expected:"Docker access was denied" },
+  { name:"a named remote context", error:"Cannot connect to the Docker daemon", context:"remote", expected:"Cannot reach Docker in the current context" },
+  { name:"an unreachable remote endpoint", error:"failed to connect to the docker API at tcp://fixture.invalid:2376: connection refused", expected:"Cannot reach Docker in the current context" },
+  { name:"an unrecognised failure", error:"unexpected Docker exit", expected:"Checking Docker failed. See the bootstrap log" },
+]) test(`Docker preflight diagnoses ${fixture.name} without modifying the installation`, () => {
+  const result = run({dockerInfoError:fixture.error,dockerContext:fixture.context,mac:fixture.mac});
+  expect(result.status).toBe(1);
+  expect(result.output).toContain(fixture.expected);
+  expect(result.hostTrace.trim()).toBe("DOCKER info");
 });

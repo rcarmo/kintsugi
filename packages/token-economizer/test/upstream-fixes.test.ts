@@ -26,3 +26,15 @@ test("automatic observations honour authoritative outcomes rather than quoted lo
   expect(observeEnvironment([call("git remote -v","exit code: 0",1)],"/repo").obs[0].outcome).not.toBe("empty");
   expect(observeEnvironment([call("pytest","Example diagnostic: pytest: command not found",0)],"/repo").obs[0].not_found).toBe(false);
 });
+
+test("test discovery, setup and compile-only requests are not verification", () => {
+  for (const command of ["pytest --fixtures", "python -m pytest --cache-show=lastfailed", "pytest --setup-plan",
+    "npx jest --showConfig", "gradle --dry-run test", "go test -list TestFoo", "cargo test --no-run", "npx playwright test --list"]) {
+    expect(statusOfTests(command)).toBeNull();
+  }
+  for (const command of ["pytest -q", "npx jest", "gradle test", "cargo test --release", "pytest --fixtures && bun test"]) {
+    expect(statusOfTests(command)).toBe("own");
+  }
+  expect(statusOfTests("pytest --fixtures | tail -5")).toBeNull();
+  expect(statusOfTests("pytest -q | tail -5")).toBe("hidden");
+});

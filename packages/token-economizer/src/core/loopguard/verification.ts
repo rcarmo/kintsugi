@@ -3,7 +3,7 @@
 // Modified TypeScript port of Microsoft TokenEconomizer, revision 81e32e56bb3c4c1b4c9756b429be91e3960116ca; see ../../../LICENSE.
 import { unwrapShell } from "../microskills/observe.ts";
 import { splitHeredocs } from "./shell-edits.ts";
-import { rubyVerifyPattern, notRunPattern, prefixPattern, reportPattern, runFailedPattern, runPassedPattern, verifyPattern } from "./verification-patterns.ts";
+import { rubyVerifyPattern, notRunPattern, pytestInspectionPattern, pytestRunnerPattern, prefixPattern, reportPattern, runFailedPattern, runPassedPattern, verifyPattern } from "./verification-patterns.ts";
 function pieces(command: string) {
   command = splitHeredocs(unwrapShell(command)).shell;
   const parts = command.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g,"Q").replace(/[(){}]/g," ").split(/(&&|\|\||\|&|(?<!>)\||;|\n)/);
@@ -32,6 +32,7 @@ export function statusOfTests(command: string): TestStatus | null {
   for (let i = 0; i < parts.length; i += 2) {
     const stage = parts[i], stripped = stage.replace(prefixPattern,""), match = verifyPattern.exec(stripped) ?? rubyVerifyPattern.exec(stripped);
     if (!match || match.index !== 0 || notRunPattern.test(stage)) continue;
+    if (pytestRunnerPattern.test(match[0].trim()) && pytestInspectionPattern.test(stage)) continue;
     let status: TestStatus = "own";
     for (let j = i+1; j+1 < parts.length; j += 2) {
       const separator = parts[j], then = parts[j+1];

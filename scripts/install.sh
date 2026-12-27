@@ -376,13 +376,39 @@ if ! command -v docker >/dev/null; then
   fi
   run_quiet "Starting Docker" run_root systemctl enable --now docker
 fi
-if [ "$host_os" = Linux ] && [ "$(id -u)" -ne 0 ] && ! docker info >>"$log_file" 2>&1; then
-  request_root
-  docker_binary="$(command -v docker)"
-  docker() { sudo -n "$docker_binary" "$@"; }
-  docker_via_sudo=1
-fi
-run_quiet "Checking Docker" docker info
+check_docker() {
+  local start detail
+  start="$(($(wc -l <"$log_file") + 1))"
+  if run_quiet_status "Checking Docker" docker info; then return; fi
+  detail="$(tail -n "+$start" "$log_file" | LC_ALL=C tr '[:upper:]' '[:lower:]' | grep -E 'permission denied|access denied|cannot connect to the docker daemon|failed to connect to the docker api|connection refused|no such host|i/o timeout' || :)"
+  case "$detail" in
+    *'tcp://'*|*'ssh://'*|*'http://'*|*'https://'*)
+      fail "Cannot reach Docker in the current context. Check the endpoint, connection and credentials. See the bootstrap log." ;;
+  esac
+  if { [ -n "${DOCKER_CONTEXT:-}" ] && [ "${DOCKER_CONTEXT:-}" != default ]; } ||
+     { [ -n "${DOCKER_HOST:-}" ] && [ "${DOCKER_HOST:-}" != unix:///var/run/docker.sock ]; }; then
+    fail "Cannot reach Docker in the current context. Check the endpoint, connection and credentials. See the bootstrap log."
+  fi
+  case "$detail" in
+    *'permission denied'*|*'access denied'*)
+      if [ "$host_os" = Linux ] && [ "$(id -u)" -ne 0 ] && [[ "$detail" == *'/var/run/docker.sock'* ]]; then
+        request_root
+        docker_binary="$(command -v docker)"
+        docker() { sudo -n "$docker_binary" "$@"; }
+        if run_quiet_status "Checking Docker with administrator access" docker info; then docker_via_sudo=1; return; fi
+      fi
+      fail "Docker access was denied. Check the socket permissions or administrator access. See the bootstrap log." ;;
+    *'cannot connect to the docker daemon'*|*'failed to connect to the docker api'*|*'connection refused'*)
+      if [ "$host_os" = Darwin ] && [[ "$detail" == *'unix://'* ]]; then
+        fail "Cannot reach local Docker. Start Docker Desktop or Colima, then retry."
+      fi
+      if [ "$host_os" = Linux ] && [[ "$detail" == *'unix:///var/run/docker.sock'* ]]; then
+        fail "Cannot reach the local Docker daemon. On systemd Linux, run: sudo systemctl start docker. Then retry."
+      fi ;;
+  esac
+  fail "Checking Docker failed. See the bootstrap log for details."
+}
+check_docker
 
 installed=0
 if docker container inspect "$system_name" >/dev/null 2>&1; then installed=1; fi
